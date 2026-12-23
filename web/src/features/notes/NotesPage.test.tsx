@@ -20,7 +20,7 @@ const BOT = { agent: "default", label: "Default" };
 
 function backend(initial = seed()) {
   const calls: [string, Record<string, unknown>][] = [];
-  const st = { notes: initial, rules: [] as { agent: string; kind: string; target: string; level: string }[], fail: new Map<string, unknown>(), unsafe: false, truncated: false, next: 100 };
+  const st = { notes: initial, rules: [] as { agent: string; kind: string; target: string; level: string }[], fail: new Map<string, unknown>(), unsafe: false, truncated: false, unread: false, linked: false, next: 100, gone: null as N | null };
   const summary = (n: N) => ({ id: n.id, folder: n.folder, title: n.title, tags: n.tags, size: n.body.length, rev: String(n.rev) });
   const level = (n: N) => st.rules.find((r) => r.kind === "folder" && r.target === n.folder)?.level;
   const item = (n: N) => ({ ...summary(n), shared: n.shared, flagged: false, seenBy: n.shared && level(n) ? [{ agent: "default", level: level(n) }] : [] });
@@ -31,12 +31,12 @@ function backend(initial = seed()) {
       if (st.fail.has(cmd)) throw st.fail.get(cmd);
       const find = () => st.notes.find((n) => n.id === args.id)!;
       switch (cmd) {
-        case "note_list": return { notes: st.notes.map(item), bots: [BOT], bytes: 1, limit: 1000, truncated: st.truncated, accessUnsafe: st.unsafe } as T;
+        case "note_list": return { notes: st.notes.map(item), bots: [BOT], bytes: 1, limit: 1000, truncated: st.truncated, unread: st.unread, linked: st.linked, accessUnsafe: st.unsafe } as T;
         case "access_get": return { bots: [BOT], rules: st.rules, accessUnsafe: st.unsafe } as T;
         case "note_get": return { ...item(find()), body: find().body } as T;
         case "note_backlinks": return { linked: [], mentions: [] } as T;
         case "note_search": return st.notes.filter((n) => (n.title + n.body).toLowerCase().includes(String(args.query).toLowerCase())).map((n) => ({ note: summary(n), snippet: n.body.slice(0, 20) })) as T;
-        case "note_create": case "note_restore": {
+        case "note_create": {
           const n: N = { id: `n${st.next++}`, folder: String(args.folder), title: String(args.title), tags: [], body: String(args.body), shared: false, rev: 1 };
           st.notes.push(n);
           return summary(n) as T;
@@ -47,7 +47,14 @@ function backend(initial = seed()) {
           Object.assign(n, { title: args.title, body: args.body, rev: n.rev + 1 });
           return summary(n) as T;
         }
-        case "note_delete": { const n = find(); st.notes = st.notes.filter((x) => x !== n); return { ...summary(n), body: n.body } as T; }
+        case "note_delete": { const n = find(); st.notes = st.notes.filter((x) => x !== n); st.gone = n; return summary(n) as T; }
+        case "note_restore": {
+          if (!st.gone || st.gone.id !== args.id) throw { kind: "note_not_found", message: "x" };
+          const n: N = { ...st.gone, id: `n${st.next++}`, shared: false };
+          st.gone = null;
+          st.notes.push(n);
+          return summary(n) as T;
+        }
         case "note_share": { find().shared = args.shared as boolean; return item(find()) as T; }
         case "access_set": {
           st.rules = st.rules.filter((r) => !(r.target === args.target && r.agent === args.agent));
@@ -239,8 +246,26 @@ describe("writing", () => {
     await flush();
     const said = $(".note-banner.bad")!.textContent!;
     expect(said).toContain("too big, or a folder in it is nested more than 8 levels deep");
+    // the note that was left out of the list is not gone
+    expect(said).toContain("Their files are still on disk.");
     expect(said).not.toContain("SECRET english");
     expect(said).not.toContain("can’t be written right now"); // not the generic words
+  });
+
+  test("a note whose file Thoth can’t use is not called deleted, and the typed text stays", async () => {
+    const b = backend();
+    await mount(b.api);
+    await open("Test commands");
+    await click(btn("Edit"));
+    await type($<HTMLTextAreaElement>("textarea")!, "typed and not yet saved");
+    b.st.fail.set("note_update", { kind: "note_unreadable", message: "SECRET english" });
+    await click(btn("Save"));
+    await flush();
+    const said = $(".note-banner.bad")!.textContent!;
+    expect(said).toContain("Thoth can’t use this note’s file. It’s still on disk, but there may be two copies of it, or it may be over 128 KB or damaged. Fix it in the Notes folder, then try again.");
+    expect(said).not.toContain("deleted");
+    expect(said).not.toContain("SECRET english");
+    expect($<HTMLTextAreaElement>("textarea")!.value).toBe("typed and not yet saved");
   });
 
   test("a note that looks like a secret is not saved: said under the text, the text stays", async () => {
@@ -249,12 +274,151 @@ describe("writing", () => {
     await open("Test commands");
     await click(btn("Edit"));
     await type($<HTMLTextAreaElement>("textarea")!, "token sample-not-a-real-token-0000");
-    b.st.fail.set("note_update", { kind: "note_secret_detected", message: "SECRET english" });
+    b.st.fail.set("note_update", { kind: "note_secret_detected", message: "SECRET english", why: "text" });
     await click(btn("Save"));
     await flush();
     expect($(".field-err")!.textContent).toContain("looks like a key or token");
     expect($(".field-err")!.textContent).not.toContain("SECRET english");
     expect($<HTMLTextAreaElement>("textarea")!.value).toBe("token sample-not-a-real-token-0000");
+  });
+
+  test.each([
+    ["note_secret_detected", "folder", ".ed-folder", "Category"],
+    ["note_secret_detected", "title", ".ed-title", "Title"],
+    ["note_secret_detected", "text", "textarea", "Note text"],
+    ["note_invalid", "folder", ".ed-folder", "Category"],
+    ["note_invalid", "title", ".ed-title", "Title"],
+    ["note_invalid", "text", "textarea", "Note text"],
+  ])("%s in the %s: that box alone is marked and focused, the words name it, everything typed stays", async (kind, why, sel, name) => {
+    const b = backend();
+    await mount(b.api);
+    await click(btn("New note"));
+    const key = `ghp_${"Ab12".repeat(9)}`;
+    await field($<HTMLInputElement>(".ed-folder")!, `Work/${key}`);
+    await field($<HTMLInputElement>(".ed-title")!, "Deploy steps");
+    await type($<HTMLTextAreaElement>("textarea")!, "Made-up text");
+    b.st.fail.set("note_create", { kind, message: "SECRET english", why });
+    await click(btn("Save"));
+    await flush();
+    expect($$("[aria-invalid=true]")).toEqual([$(sel)]);
+    expect(document.activeElement).toBe($(sel));
+    const said = $(".field-err")!;
+    expect($(sel)!.getAttribute("aria-describedby")).toBe(said.id);
+    expect(said.textContent).toContain(name);
+    expect(said.textContent).not.toContain("ghp_");
+    expect(said.textContent).not.toContain("SECRET english");
+    expect($(".note-banner.bad")).toBeNull();
+    expect([$<HTMLInputElement>(".ed-folder")!.value, $<HTMLInputElement>(".ed-title")!.value, $<HTMLTextAreaElement>("textarea")!.value]).toEqual([`Work/${key}`, "Deploy steps", "Made-up text"]);
+    // the next refused Save takes focus back to the box
+    $<HTMLButtonElement>(".bar2 .act:not(.quiet)")!.focus();
+    await click(btn("Save"));
+    await flush();
+    expect(document.activeElement).toBe($(sel));
+  });
+
+  test("a refused tag has no box to mark: the banner says the tags and what to do", async () => {
+    const b = backend();
+    await mount(b.api);
+    await open("Test commands");
+    await click(btn("Edit"));
+    b.st.fail.set("note_update", { kind: "note_secret_detected", message: "SECRET english", why: "tags" });
+    await click(btn("Save"));
+    await flush();
+    expect($$("[aria-invalid=true]")).toEqual([]);
+    expect($(".note-banner.bad")!.textContent).toContain("A tag on this note looks like a key or token");
+    expect($(".field-err")).toBeNull();
+    expect(btn("Try again")).toBeNull(); // the same tags would be sent again
+  });
+
+  test("a folder with an empty level is told that this is why", async () => {
+    const b = backend();
+    await mount(b.api);
+    await click(btn("New note"));
+    b.st.fail.set("note_create", { kind: "note_invalid", message: "x", why: "folder" });
+    await click(btn("Save"));
+    await flush();
+    expect($(".field-err")!.textContent).toContain("no empty level");
+  });
+
+  test.each([
+    ["note_secret_detected", "title", "its Title looks like a key or token"],
+    ["note_secret_detected", "folder", "it uses this note’s Category, which looks like a key or token"],
+    ["note_invalid", "folder", "it uses this note’s Category, which can’t be used"],
+    ["note_invalid", "title", "its Title isn’t allowed"],
+  ])("a [[ new note refused (%s, %s): the page banner says so, no box of the note being edited is marked", async (kind, why, said) => {
+    const b = backend();
+    await mount(b.api);
+    await open("Test commands");
+    await click(btn("Edit"));
+    await type($<HTMLTextAreaElement>("textarea")!, "see [[sample-made-up-name");
+    b.st.fail.set("note_create", { kind, message: "SECRET english", why });
+    await click($$("[role=option]").find((o) => o.textContent!.startsWith("New note"))!);
+    await flush();
+    expect($(".note-banner.bad")!.textContent).toBe(`The linked note wasn’t created: ${said}.Dismiss`);
+    expect($$(".note-banner.bad")).toHaveLength(1);
+    expect($$("[aria-invalid=true]")).toEqual([]);
+    expect($(".field-err")).toBeNull();
+    expect(btn("Try again")).toBeNull(); // it would save the note being edited, not make the other one
+    expect($<HTMLTextAreaElement>("textarea")!.value).toBe("see [[sample-made-up-name");
+    expect(b.count("note_update")).toBe(0);
+    // saving the note itself takes the old line away
+    await click(btn("Save"));
+    await flush();
+    expect($(".note-banner.bad")).toBeNull();
+  });
+
+  test("Create on a [[link]] to a note not written yet: a refusal names the field", async () => {
+    const b = backend();
+    b.st.notes.find((n) => n.id === "d")!.body = "see [[sample-made-up-name]]";
+    await mount(b.api);
+    await open("Test commands");
+    b.st.fail.set("note_create", { kind: "note_secret_detected", message: "SECRET english", why: "title" });
+    await click(btn("Create"));
+    await flush();
+    expect($(".note-banner.bad")!.textContent).toBe("The linked note wasn’t created: its Title looks like a key or token.Dismiss");
+  });
+
+  test.each([
+    ["the editor’s Cancel", true, () => btn("Cancel")],
+    ["New note", false, () => btn("New note")],
+    ["Edit", false, () => btn("Edit")],
+    ["back to the list", false, () => btn(WORDS.back)],
+    ["Delete note", false, async () => { await click(btn("More for this note")); return btn("Delete note"); }],
+  ])("a refusal banner does not follow the owner: %s puts it away", async (_, editing, way) => {
+    const b = backend();
+    b.st.notes.find((n) => n.id === "d")!.body = "see [[sample-made-up-name]]";
+    await mount(b.api);
+    await open("Test commands");
+    b.st.fail.set("note_create", { kind: "note_secret_detected", message: "x", why: "title" });
+    if (editing) {
+      await click(btn("Edit"));
+      await type($<HTMLTextAreaElement>("textarea")!, "see [[sample-made-up-name");
+      await click($$("[role=option]").find((o) => o.textContent!.startsWith("New note"))!);
+    } else await click(btn("Create"));
+    await flush();
+    expect($(".note-banner.bad")).not.toBeNull();
+    await click(await way());
+    await flush();
+    expect($(".note-banner.bad")).toBeNull();
+  });
+
+  test("Undo that fails says so and can be tried again; a second press while it runs sends nothing", async () => {
+    const b = backend();
+    await mount(b.api);
+    await open("Test commands");
+    await click(btn("More for this note"));
+    await click(btn("Delete note"));
+    await flush();
+    b.st.fail.set("note_restore", { kind: "note_io", message: "SECRET english" });
+    await click(btn("Undo"));
+    await flush();
+    expect($(".note-banner.bad")!.textContent).toBe("The note wasn’t restored. Try Undo again before you open anything else.Dismiss");
+    b.st.fail.delete("note_restore");
+    await act(async () => { const u = btn("Undo")!; u.click(); u.click(); });
+    await flush();
+    expect(b.count("note_restore")).toBe(2); // the failed one and one more
+    expect($(".note-banner.bad")).toBeNull();
+    expect($("h2")!.textContent).toBe("Test commands");
   });
 
   test("a save over a changed note says so and offers no Try again; an other failure offers it", async () => {
@@ -681,6 +845,24 @@ describe("the shelf has a most (#183 I5)", () => {
     expect(alert()).toEqual([]);
   });
 
+  test("Discard changes after a blocked Cancel puts a refusal banner away too", async () => {
+    const b = backend();
+    b.st.fail.set("note_create", { kind: "note_secret_detected", message: "x", why: "title" });
+    const shelf = newShelf();
+    fill(shelf, SHELF_MAX);
+    await mount(b.api, shelf);
+    await open("Test commands");
+    await click(btn("Edit"));
+    await type($<HTMLTextAreaElement>("textarea")!, "see [[sample-made-up-name");
+    await click($$("[role=option]").find((o) => o.textContent!.startsWith("New note"))!);
+    await flush();
+    await click(btn("Cancel")); // no place on the shelf: the editor stays
+    await click(btn(WORDS.discardChanges));
+    await flush();
+    expect($("textarea")).toBeNull();
+    expect($(".note-banner.bad")).toBeNull();
+  });
+
   test("a refused draft whose changes are undone leaves, and the notice does not stay for the next editor", async () => {
     const b = backend();
     const shelf = newShelf();
@@ -748,7 +930,7 @@ describe("delete, share and who sees", () => {
     expect($(".note-gone")!.textContent).toContain("“Test commands” deleted.");
     await click(btn("Undo"));
     await flush();
-    expect(b.last("note_restore")).toEqual({ folder: "demo-app", title: "Test commands", tags: [], body: "npm test" });
+    expect(b.last("note_restore")).toEqual({ id: "d" }); // the id alone: no text goes back from the screen
     expect($("h2")!.textContent).toBe("Test commands");
   });
 
@@ -1138,5 +1320,248 @@ describe("a draft for an older version of the note (#183 I4)", () => {
     expect($$(".note-banner.bad[role=alert]").map((e) => e.textContent)).toEqual([`${WORDS.shelfFull(SHELF_MAX)}${WORDS.discardChanges}`]);
     expect(shelf.drafts.get("stale:d")?.text).toBe("my draft");
     expect(shelf.drafts.size).toBe(SHELF_MAX + 1);
+  });
+});
+
+describe("levels, an unread folder, and the way back", () => {
+  test("a subcategory shows the level its category really gives, and nothing lower can be chosen", async () => {
+    const b = backend(seed().map((n) => (n.id === "d" ? { ...n, folder: "demo-app/deep", shared: true } : n)));
+    b.st.rules = [{ agent: "default", kind: "folder", target: "demo-app", level: "relevant" }];
+    await mount(b.api);
+    await click(btn(WORDS.whoSees("demo-app/deep")));
+    await flush();
+    const level = (word: string) => $$(".lvl button").find((x) => x.textContent === word) as HTMLButtonElement;
+    expect(level("When relevant").getAttribute("aria-pressed")).toBe("true");
+    expect(level("Never").getAttribute("aria-pressed")).toBe("false");
+    expect(level("Never").disabled).toBe(true);
+    expect(level("Always").disabled).toBe(false);
+    expect($(".tbl small")!.textContent).toBe("When relevant, from demo-app. To lower it, change demo-app.");
+  });
+
+  test("no rows because a folder can't be seen: it says so instead of looking like no notes, and Try again reads again", async () => {
+    const b = backend([]);
+    b.st.unread = true;
+    await mount(b.api);
+    expect($(".notes-empty")).toBeNull();
+    expect($(".nl [role=alert]")!.textContent).toContain("The Notes folder can’t be read right now.");
+    expect($(".nl")!.textContent).not.toContain(WORDS.count(0));
+    b.st.unread = false;
+    b.st.notes = seed();
+    await click(btn("Try again"));
+    await flush();
+    expect(b.last("note_list")).toEqual({ refresh: true });
+    expect($$(".nrow")).toHaveLength(3);
+    expect($(".nl [role=alert]")).toBeNull();
+  });
+
+  test("Back from a note puts the focus on its row", async () => {
+    const b = backend();
+    await mount(b.api);
+    await open("Test commands");
+    await click(btn("All notes"));
+    await flush();
+    expect(document.activeElement?.textContent).toContain("Test commands");
+    expect(document.activeElement?.classList.contains("nrow")).toBe(true);
+  });
+
+  test("a note that can't be opened says read, not written; Try again opens it and brings the missing rows back", async () => {
+    const b = backend();
+    await mount(b.api);
+    b.st.unread = true;
+    const all = b.st.notes;
+    b.st.notes = all.slice(0, 2); // one row went: its folder can't be seen
+    b.st.fail.set("note_get", { kind: "note_unsafe", message: "x" });
+    await open("Reply style");
+    const banner = () => $(".notes-pane > .note-banner.bad");
+    expect(banner()!.querySelector("p")!.textContent).toBe("This note can’t be read right now.");
+    b.st.fail.delete("note_get");
+    b.st.unread = false;
+    b.st.notes = all;
+    await click(btn("Try again"));
+    await flush();
+    expect(banner()).toBeNull();
+    expect($("h2")!.textContent).toBe("Reply style");
+    expect($$(".nrow")).toHaveLength(3);
+  });
+
+  test("a damaged note file offers Try again; once repaired the note opens and the list is read again", async () => {
+    const b = backend();
+    await mount(b.api);
+    b.st.fail.set("note_get", { kind: "note_unreadable", message: "x" });
+    await open("Reply style");
+    const banner = () => $(".notes-pane > .note-banner.bad");
+    expect(banner()!.querySelector("p")!.textContent).toContain("Thoth can’t use this note’s file.");
+    expect(document.activeElement?.textContent).toBe("Try again");
+    b.st.fail.delete("note_get");
+    b.st.notes = b.st.notes.map((n) => (n.title === "Test commands" ? { ...n, title: "Test runs" } : n));
+    await click(btn("Try again"));
+    await flush();
+    expect(banner()).toBeNull();
+    expect($("h2")!.textContent).toBe("Reply style");
+    expect($$(".nrow .t").map((t) => t.textContent)).toContain("Test runs");
+  });
+
+  test("with rows missing, the next note that opens reads the list again", async () => {
+    const b = backend();
+    const all = b.st.notes;
+    b.st.unread = true;
+    b.st.notes = all.slice(0, 2);
+    await mount(b.api);
+    expect($$(".nrow")).toHaveLength(2);
+    b.st.unread = false;
+    b.st.notes = all;
+    await open("Reply style");
+    await flush();
+    expect($$(".nrow")).toHaveLength(3);
+  });
+
+  test("Delete and Save that are refused still say the folder can't be written", async () => {
+    const b = backend();
+    await mount(b.api);
+    await open("Test commands");
+    b.st.fail.set("note_delete", { kind: "note_unsafe", message: "x" });
+    await click(btn("More for this note"));
+    await click(btn("Delete note"));
+    await flush();
+    expect($(".notes-pane > .note-banner.bad p")!.textContent).toBe("The Notes folder can’t be written right now.");
+    expect(btn("Try again")).toBeNull();
+  });
+
+  test("a delete that failed and then worked leaves no old error beside Undo", async () => {
+    const b = backend();
+    await mount(b.api);
+    await open("Test commands");
+    b.st.fail.set("note_delete", { kind: "note_io", message: "x" });
+    await click(btn("More for this note"));
+    await click(btn("Delete note"));
+    await flush();
+    expect($(".note-banner.bad")).not.toBeNull();
+    b.st.fail.delete("note_delete");
+    await click(btn("More for this note"));
+    await click(btn("Delete note"));
+    await flush();
+    expect($(".note-gone")).not.toBeNull();
+    expect($(".note-banner.bad")).toBeNull();
+  });
+
+  test("with only some rows missing a quiet line says so, and it goes when all are back", async () => {
+    const b = backend();
+    await mount(b.api);
+    const line = () => $(".nl")!.textContent!.includes("Some notes can’t be read right now.");
+    expect(line()).toBe(false);
+    b.st.unread = true;
+    await open("Reply style");
+    await click(btn("All notes"));
+    await open("Test commands"); // the open before it did not read the list again: it was whole then
+    b.st.fail.set("note_get", { kind: "note_unsafe", message: "x" });
+    await open("Reply style");
+    expect(line()).toBe(true);
+    expect($(".nl [role=alert]")).toBeNull();
+    b.st.fail.delete("note_get");
+    b.st.unread = false;
+    await click(btn("Try again"));
+    await flush();
+    expect(line()).toBe(false);
+  });
+
+  test("an open that fails puts the focus on Try again, also the second time, and Dismiss goes back to the row", async () => {
+    const b = backend();
+    await mount(b.api);
+    b.st.fail.set("note_get", { kind: "note_unsafe", message: "x" });
+    await open("Reply style");
+    expect(document.activeElement?.textContent).toBe("Try again");
+    await click(btn("Try again"));
+    await flush();
+    expect(document.activeElement?.textContent).toBe("Try again");
+    await click(btn("Dismiss"));
+    await flush();
+    expect(document.activeElement?.classList.contains("nrow")).toBe(true);
+    expect(document.activeElement?.textContent).toContain("Reply style");
+  });
+
+  test("when Try again brings the list back the focus goes to the search box; while it can't, it stays", async () => {
+    const b = backend([]);
+    b.st.unread = true;
+    await mount(b.api);
+    const again = btn("Try again")!;
+    again.focus();
+    await click(again);
+    await flush();
+    expect(document.activeElement).toBe(btn("Try again"));
+    b.st.unread = false;
+    b.st.notes = seed();
+    await click(btn("Try again"));
+    await flush();
+    expect(document.activeElement).toBe($(".nl input"));
+  });
+});
+
+describe("an open or a list that comes late, and links", () => {
+  /** `cmd` answers only once the gate is opened */
+  const slow = (b: ReturnType<typeof backend>, cmd: string) => {
+    const gate = Promise.withResolvers<void>();
+    const orig = b.api.invoke;
+    b.api.invoke = async <T,>(c: string, a?: Record<string, unknown>) => { if (c === cmd) await gate.promise; return orig<T>(c, a); };
+    return gate;
+  };
+  const row = (title: string) => $$(".nrow").find((b) => b.querySelector(".t")?.textContent === title)!;
+
+  test("a failed open shows the focus ring when the row was pressed by keyboard, not by mouse", async () => {
+    const b = backend();
+    await mount(b.api);
+    b.st.fail.set("note_get", { kind: "note_unsafe", message: "x" });
+    await act(async () => { row("Reply style").dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 })); });
+    await flush();
+    expect((document.activeElement as HTMLElement).dataset.ring).toBe("off");
+    await act(async () => { row("Test commands").click(); }); // detail 0: Enter or Space
+    await flush();
+    expect(document.activeElement?.textContent).toBe("Try again");
+    expect((document.activeElement as HTMLElement).dataset.ring).toBe("on");
+  });
+
+  test("a slow open that fails leaves the focus in the search box being typed in", async () => {
+    const b = backend();
+    await mount(b.api);
+    const gate = slow(b, "note_get");
+    b.st.fail.set("note_get", { kind: "note_unsafe", message: "x" });
+    await open("Reply style");
+    $<HTMLInputElement>(".nl input")!.focus();
+    await act(async () => gate.resolve());
+    await flush();
+    expect($(".notes-pane > .note-banner.bad")).not.toBeNull();
+    expect(document.activeElement).toBe($(".nl input"));
+  });
+
+  test("a list that comes back late leaves the focus in the box being typed in", async () => {
+    const b = backend();
+    const all = b.st.notes;
+    b.st.unread = true;
+    b.st.notes = [];
+    await mount(b.api);
+    const gate = slow(b, "note_list");
+    await click(btn("Try again"));
+    await click(btn("New note"));
+    expect(document.activeElement).toBe($(".ed-title"));
+    b.st.unread = false;
+    b.st.notes = all;
+    await act(async () => gate.resolve());
+    await flush();
+    expect(document.activeElement).toBe($(".ed-title"));
+  });
+
+  test("notes that are links are said in a quiet line, with notes listed and with none", async () => {
+    const words = "Some notes aren’t shown. Their files are links to other files, and Thoth doesn’t open those.";
+    const b = backend();
+    b.st.linked = true;
+    await mount(b.api);
+    expect($(".nl [role=status]")!.textContent).toBe(words);
+    expect(btn("Try again")).toBeNull();
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    b.st.notes = [];
+    await mount(b.api);
+    expect($(".notes-empty [role=status]")!.textContent).toBe(words);
+    expect($("[role=alert]")).toBeNull();
+    expect(btn("Try again")).toBeNull();
   });
 });

@@ -447,7 +447,7 @@ impl Chats {
         let session = entry.claude.as_ref().ok_or_else(|| error("bad_model", "That Claude model or thinking level is not available"))?;
         let model = session.model().to_owned();
         let pick = session.effort().map(|level| Pick { model: model.clone(), effort: Some(level) });
-        Ok(ChatModel { pick, in_use: Some(InUse { model, effort: None }) })
+        Ok(ChatModel { pick, in_use: Some(InUse { model, effort: None }), bot: None })
     }
 
     pub(super) fn new_claude_chat(&self, since: u64, model: Option<&str>) -> Result<NewChat, ErrorPayload> {
@@ -477,7 +477,7 @@ impl Chats {
         let entry = Entry::new_claude(&chat, session, turn);
         entry.told.store(told, Ordering::SeqCst);
         entries.insert(chat.clone(), entry);
-        Ok(NewChat { chat, folder: None })
+        Ok(NewChat { chat, folder: None, folder_skipped: None, own_folder: false })
     }
 
     /// S17: a new read-only Claude chat in `folder`. The folder passes rule 3 first (`Guard::folder`: the real path is
@@ -521,7 +521,7 @@ impl Chats {
             }
         })?;
         let chat = session.thread_id().to_owned();
-        let cards = self.claude_approvals_for(&chat, emit);
+        let cards = self.approvals_for(&chat, emit);
         let mut entries = self.chats.lock().unwrap();
         if self.epoch() != since {
             session.close();
@@ -530,7 +530,7 @@ impl Chats {
         let entry = Entry::new_claude_folder(&chat, session, turn, cards);
         entry.told.store(told, Ordering::SeqCst);
         entries.insert(chat.clone(), entry);
-        Ok(NewChat { chat, folder: Some(real.to_string_lossy().into_owned()) })
+        Ok(NewChat { chat, folder: Some(real.to_string_lossy().into_owned()), folder_skipped: None, own_folder: false })
     }
 
     /// One provider holds a real folder (S17): a folder with a chat of Codex, or of a Claude chat not yet saved, is
@@ -560,9 +560,9 @@ impl Chats {
     }
 
     /// S17: the pane's empty chat (a Codex folder chat or a Claude chat, no message, never saved) becomes a new Claude
-    /// chat in `folder`. As [`Chats::replace_empty_claude`]: the new chat is made first (a refused folder leaves the old
+    /// chat in `folder` (`None`: without one, S35). As [`Chats::replace_empty_claude`]: the new chat is made first (a refused folder leaves the old
     /// chat as it was), the old one is let go after, and the old one does not count as holding the folder.
-    pub(super) fn replace_empty_with_claude_folder(&self, old: &str, folder: &Path, since: u64, model: Option<&str>, emit: impl Fn(ClosedPayload) + Send + Sync + 'static) -> Result<NewChat, ErrorPayload> {
+    pub(super) fn replace_empty_with_claude(&self, old: &str, folder: Option<&Path>, since: u64, model: Option<&str>, emit: impl Fn(ClosedPayload) + Send + Sync + 'static) -> Result<NewChat, ErrorPayload> {
         let lock = self.open_lock(old);
         let _open = lock.lock().unwrap();
         let in_chat = |e: ErrorPayload| e.in_chat(old);
@@ -578,7 +578,10 @@ impl Chats {
             ClaimError::Busy => in_chat(ErrorPayload::from(&CodexError::Busy)),
             ClaimError::Gone => in_chat(not_open()),
         })?;
-        let made = self.new_claude_folder_chat_but(folder, since, model, emit, Some(old))?;
+        let made = match folder {
+            Some(folder) => self.new_claude_folder_chat_but(folder, since, model, emit, Some(old))?,
+            None => self.new_claude_chat(since, model)?,
+        };
         // the old record would keep holding the folder: if it cannot go, the new chat goes and the old one stays as it was
         if recorded.is_some() {
             if let Err(e) = self.index.remove(old) {
@@ -686,12 +689,16 @@ impl Chats {
         let block = handoff::build(&self.said(&row.chat, &thread, since)).ok_or_else(|| in_chat(error("handoff_failed", "The talk so far could not be collected for Claude")))?;
         let engine = self.claude_engine(since).map_err(|e| in_chat(ErrorPayload::from(&e)))?;
         let turn = Arc::new(Turns::default());
-        let session = engine.new_session(model, self.claude_start_effort(model).as_deref(), turn.clone(), self.claude_instructions(None)).map_err(|e| {
+        // S33 I3: told what its own bot may see (a chat with no bot right sees no notes), text and taint from one read
+        let who = self.bot_of(&row.chat);
+        self.serve(&turn, &who);
+        let (told, told_tainted) = self.claude_told(None, &who);
+        let session = engine.new_session(model, self.claude_start_effort(model).as_deref(), turn.clone(), told).map_err(|e| {
             self.invalidate_claude_status();
             in_chat(start_error(e))
         })?;
         // S28: a chat that holds outside content keeps the mark when it moves here; a row with no mark (every Codex row) counts as marked
-        if row.is_tainted() && let Some(tools) = session.memory() {
+        if (row.is_tainted() || told_tainted) && let Some(tools) = session.memory() {
             tools.start_tainted();
         }
         let mut map = self.chats.lock().unwrap();
@@ -738,7 +745,7 @@ impl Chats {
         let thread = entry.thread.lock().unwrap().clone();
         let Some(row) = self.index.get(&thread).ok().flatten() else { return no("note_history_unknown") };
         if let Err(e) = self.check_handoff_notes(&key, &row, EngineId::Claude) {
-            let why = if e.note.is_some() { "note" } else { "note_history_unknown" };
+            let why = e.why.unwrap_or(if e.note.is_some() { "note" } else { "note_history_unknown" });
             return SwitchOptions { note: e.note, ..no(why) };
         }
         SwitchOptions { claude: true, why: None, note: None, busy: entry.turn.phase() != codex::Phase::Idle }
@@ -838,11 +845,15 @@ impl Chats {
             None => {
                 let turn = Arc::new(Turns::default());
                 turn.mark_saved();
+                // S33 I3: a reopened chat is told its own bot's notes (and no notes without a bot right), taint raised by what it is told
+                let who = self.bot_of(chat);
+                self.serve(&turn, &who);
+                let (told, told_tainted) = self.claude_told(folder.as_deref(), &who);
                 let session = engine
-                    .open_lazy_session(&native, &saved.model, folder.as_deref(), turn.clone(), self.claude_instructions(folder.as_deref()), tainted)
+                    .open_lazy_session(&native, &saved.model, folder.as_deref(), turn.clone(), told, tainted || told_tainted)
                     .map_err(in_chat)?;
                 let entry = match &folder {
-                    Some(_) => Entry::new_claude_folder(chat, session, turn, self.claude_approvals_for(chat, emit)),
+                    Some(_) => Entry::new_claude_folder(chat, session, turn, self.approvals_for(chat, emit)),
                     None => Entry::new_claude(chat, session, turn),
                 };
                 map.insert(chat.to_owned(), entry);
@@ -1121,13 +1132,14 @@ impl Chats {
                     | CodexError::Missing
                     | CodexError::Unsafe(_)
                     | CodexError::IndexFull
-                    | CodexError::UnsafeFolder(_) => ErrorPayload::from(&e),
+                    | CodexError::UnsafeFolder(_)
+                    // I93: it is the folder, whether Claude had started or not: the screen says so
+                    | CodexError::FolderRefused(_) => ErrorPayload::from(&e),
                     // Claude did not start (or its init did not pass) and never got the message: not an answer that failed
                     _ if !handed_over.get() => error(
                         "claude_start_failed",
                         "Claude couldn't start. Try sending again.",
                     ),
-                    CodexError::FolderRefused(_) => ErrorPayload::from(&e),
                     _ => error(
                         "claude_answer_failed",
                         "Claude couldn't answer. Try sending again.",
@@ -1145,7 +1157,7 @@ impl Chats {
     fn claude_folder_still(&self, folder: &Path) -> Result<(), CodexError> {
         let again = self.workspace()?.guard().folder(folder).map_err(CodexError::FolderRefused)?;
         if again != folder {
-            return Err(CodexError::Unsafe("the chat's folder is not the same folder any more"));
+            return Err(CodexError::FolderRefused(crate::workspace::folder::FolderRefusal::CannotCheck));
         }
         if self.folder_provider(folder)?.is_some_and(|p| p != EngineId::Claude) {
             return Err(CodexError::NotOurs);

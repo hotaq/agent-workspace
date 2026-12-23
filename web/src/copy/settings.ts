@@ -6,9 +6,9 @@ export const S = {
   close: "Close Settings",
   mcp: {
     title: "MCP servers",
-    lead: "Claude can use these servers’ tools in folder chats. It asks you before every tool call.",
+    lead: "Claude can use these servers’ tools in a project folder you choose. It asks you before every tool call.",
     empty: "No servers yet. Add one to let Claude use its tools, for example a notes server you run on this Mac.",
-    foot: "Changes reach new Claude chats. Open chats keep the servers they started with. Text-only chats use no servers.",
+    foot: "Turning off, removing or changing a server stops open chats from using it. New servers and changes reach new Claude chats. Text-only chats use no servers.",
     /** On: switched on, no chat uses it now. Running: a chat uses it now (Lead, 2026-12-19) */
     status: { on: "On", running: "Running", failed: "Failed", off: "Off" },
     /** Why a server failed: fixed words by kind, never the server's own text */
@@ -66,6 +66,7 @@ export const S = {
       too_many: "You can have up to 8 servers. Remove one to add another.",
       declined: "Not saved: you didn’t confirm it on your Mac.",
       wait: "Not saved. Wait a few seconds, then save again.",
+      bot_unsafe: "Bot settings can’t be read, so the server list can’t change until that’s fixed. You can still turn a server off.",
       other: "Couldn’t save. Nothing was changed.",
     } as Record<string, string>,
   },

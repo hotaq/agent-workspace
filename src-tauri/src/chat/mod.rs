@@ -68,6 +68,8 @@ use tauri::{AppHandle, Emitter, Runtime, State};
 mod payload;
 mod suggestions;
 mod library;
+mod botrows;
+mod botdelete;
 mod pick;
 mod commands;
 mod claude;
@@ -77,6 +79,8 @@ pub use notes::NoteSource;
 pub use payload::*;
 pub use pick::*;
 pub use commands::*;
+pub use botrows::*;
+pub use botdelete::*;
 pub use claude::*;
 
 pub const PIECE: &str = "chat://piece";
@@ -138,6 +142,8 @@ pub struct Chats {
     memory: Option<Arc<Memory>>,
     /// S28: what the model has saved (its own store, beside the owner's); with both, a chat has the three memory tools
     model_memory: Option<Arc<Memory>>,
+    /// S33: the bots, and which chat is tied to which; `None` (tests) means every chat is Default and no bot can be named
+    bots: Option<Arc<crate::bots::Bots>>,
     /// S26: the owner's `~/.claude`, whose `CLAUDE.md` a new Claude chat is told with the notes (Q4); `None` reads nothing (tests)
     claude_home: Option<PathBuf>,
     /// S26: the owner's Codex folder, whose `AGENTS.md` the Memory screen shows (nothing is sent from it); `None` reads nothing (tests)
@@ -155,7 +161,15 @@ pub struct Chats {
     models_ticket: AtomicU64,
     models_applied: Mutex<u64>,
     /// S14: the pick of an archived chat, kept (in memory) until it is opened again; a delete drops it
-    parked_picks: Mutex<HashMap<String, Pick>>,
+    parked_picks: Mutex<HashMap<String, (Option<Pick>, Option<String>)>>,
+    /// S33: one bot is deleted at a time
+    bot_deletes: Mutex<()>,
+    /// Test hook: see `Chats::fault`
+    #[cfg(test)]
+    fail_at: std::sync::atomic::AtomicUsize,
+    /// The thread of an archived chat whose screen id is not it (a new thread stood in): archive drops the chat's entry,
+    /// and the screen keeps that id (in memory, until a delete: after a restart the lists give the thread's own id)
+    stood: Mutex<HashMap<String, String>>,
     /// S18 L2: where chats find the vault and its rules; `None` gives no chat any note
     notes_from: Option<Arc<dyn NoteSource>>,
     /// S18 L2: the notes each chat has been sent
@@ -163,6 +177,8 @@ pub struct Chats {
     /// S18 L0b: ids of chats that were deleted. A turn that ends after its chat was deleted keeps nothing (the check and the
     /// write, and the delete and its removal, each happen under this lock).
     gone: Mutex<HashSet<String>>,
+    /// Chats that were answering when the page loaded again: the new page holds none of their turns ([`Chats::reclaim`])
+    stale: Mutex<HashSet<String>>,
     /// S18 L4 PR 3: a chat that moved to Claude -> the record of its talk, until Claude has been sent it with the first message
     handoffs: Mutex<HashMap<String, String>>,
     /// S18 L4 (I13): a chat may change engine. The menu and the command both check this gate.
@@ -201,6 +217,8 @@ struct Entry {
     suggestions: Mutex<Open>,
     /// S14: the model and effort picked for this chat's next messages (in memory only; see [`models`])
     pick: Mutex<Option<Pick>>,
+    /// S33: a Codex bot's thinking level that has no model yet ([`Chats::bot_level`])
+    level: Mutex<Option<String>>,
     /// S32: the writes of both memory stores ([`Chats::memory_writes`]) when a new chat was told its notes; 0 for a chat opened from the list
     told: AtomicU64,
 }
@@ -228,6 +246,7 @@ impl Entry {
             suggestions: Mutex::default(),
             pick: Mutex::default(),
             told: AtomicU64::new(0),
+            level: Mutex::default(),
         })
     }
 
@@ -254,6 +273,7 @@ impl Entry {
             suggestions: Mutex::default(),
             pick: Mutex::default(),
             told: AtomicU64::new(0),
+            level: Mutex::default(),
         })
     }
 
@@ -324,6 +344,7 @@ impl Chats {
             card_timeout: CARD_TIMEOUT,
             memory: None,
             model_memory: None,
+            bots: None,
             claude_home: None,
             codex_home: None,
             models: Mutex::new(None),
@@ -332,9 +353,14 @@ impl Chats {
             models_ticket: AtomicU64::new(0),
             models_applied: Mutex::new(0),
             parked_picks: Mutex::default(),
+            bot_deletes: Mutex::default(),
+            #[cfg(test)]
+            fail_at: Default::default(),
+            stood: Mutex::default(),
             notes_from: None,
             memo: Default::default(),
             gone: Mutex::default(),
+            stale: Mutex::default(),
             handoffs: Mutex::default(),
             engine_switch: true,
         }
@@ -383,6 +409,16 @@ impl Chats {
         self
     }
 
+    /// S33: [`Chats`] that know the owner's bots
+    pub fn with_bots(mut self, bots: crate::bots::Bots) -> Self {
+        let bots = Arc::new(bots);
+        if let Some(ws) = &self.workspace {
+            ws.set_bots(bots.clone());
+        }
+        self.bots = Some(bots);
+        self
+    }
+
     /// [`Chats`] that tell every new chat the owner's saved notes in `memory` (S11)
     pub fn with_memory(mut self, memory: Memory) -> Self {
         self.memory = Some(Arc::new(memory));
@@ -424,23 +460,32 @@ impl Chats {
     /// folder chat) and the owner's `CLAUDE.md` when it can be sent ([`crate::memory::claude_text`]). `None` when there is
     /// nothing, so no file is made and no flag is passed
     pub(crate) fn claude_instructions(&self, folder: Option<&Path>) -> Option<String> {
-        self.claude_told(folder).0
+        self.claude_told(folder, &crate::bots::Who::Default).0
     }
 
     /// What a new Claude chat is told, and whether that index holds a tagged memory (the chat then starts tainted: S28), from one read
-    pub(crate) fn claude_told(&self, folder: Option<&Path>) -> (Option<String>, bool) {
+    /// `who` (S33): the chat's bot; its memories are listed between All chats and the folder, and `NoBot` gets no memories at all.
+    pub(crate) fn claude_told(&self, folder: Option<&Path>, who: &crate::bots::Who) -> (Option<String>, bool) {
         let file = self.claude_home.as_deref().and_then(crate::memory::claude_file);
-        // the suggestion line only where the chat has a store to save into (S26 PR 2)
-        let line = if self.memory.is_some() { crate::memory::suggest::INSTRUCTION } else { "" };
-        // S28: a chat with the memory tools gets the short index instead (the owner's section, then the lower-trust one), and no suggestion line
-        let (text, tainted) = match self.memory_stores() {
-            Some((owner, model)) => {
-                let index = crate::memory::tools::Tools { owner: &owner, model: &model, folder, engine: "claude", chat_id: "" }.index();
-                (crate::memory::claude_text("", &index.text, file.as_ref()), index.tainted)
-            }
-            None => (crate::memory::claude_text(line, &self.notes(folder), file.as_ref()), false),
-        };
+        // the suggestion line only where the chat has a store to save into (S26 PR 2) and no memory tools (S28)
+        let line = if self.memory.is_some() && self.memory_stores().is_none() { crate::memory::suggest::INSTRUCTION } else { "" };
+        let bot = self.bot_told(who); // S33 I2: before the memory index
+        let (memory, tainted) = self.memory_told(folder, who);
+        let text = crate::memory::claude_text(line, &crate::memory::after_bot(&bot, &memory), file.as_ref());
         ((!text.is_empty()).then_some(text), tainted)
+    }
+
+    /// The memory text a new chat of `who` in `folder` is told, and whether it starts tainted. With the memory tools it is the short
+    /// index (S28: the owner's section, then the lower-trust one of the model's), the same text for both engines; else the owner's
+    /// saved notes. The preview shows this too (I82)
+    pub(crate) fn memory_told(&self, folder: Option<&Path>, who: &crate::bots::Who) -> (String, bool) {
+        match self.memory_stores() {
+            Some((owner, model)) => {
+                let index = crate::memory::tools::Tools { owner: &owner, model: &model, folder, engine: "claude", chat_id: "", who: who.clone() }.index();
+                (index.text, index.tainted)
+            }
+            None => (self.notes_for(folder, who), false),
+        }
     }
 
     /// The folder the owner's own Claude files are read from (the preview reads the same place the chats do)
@@ -455,7 +500,29 @@ impl Chats {
 
     /// The saved notes a new chat is told: all chats, plus `folder`'s in a folder chat (empty without a store)
     fn notes(&self, folder: Option<&Path>) -> String {
-        self.memory.as_ref().map(|m| m.section_for(folder)).unwrap_or_default()
+        self.notes_for(folder, &crate::bots::Who::Default)
+    }
+
+    /// [`Chats::notes`] for a chat of `who` (S33)
+    fn notes_for(&self, folder: Option<&Path>, who: &crate::bots::Who) -> String {
+        use crate::bots::Who;
+        let bot = match who {
+            Who::NoBot => return String::new(),
+            Who::Bot(id) => Some(id.as_str()),
+            Who::Default => None,
+        };
+        self.memory.as_ref().map(|m| m.section_for_bot(bot, folder)).unwrap_or_default()
+    }
+
+    /// S33: the bot block `who`'s new chats are told ([`crate::bots::Bots::told`])
+    fn bot_told(&self, who: &crate::bots::Who) -> String {
+        self.bots.as_ref().map_or_else(String::new, |b| b.told(who))
+    }
+
+    /// S33: `turns` serves `who`, the chat's bot from its own record: its memory tools, and what a thread it starts is told
+    fn serve(&self, turns: &Turns, who: &crate::bots::Who) {
+        turns.who_cell().set(who.clone());
+        turns.who_cell().set_instructions(self.bot_told(who));
     }
 
     /// S32: the writes so far of both stores (any change of a note: add, edit, delete, pin, Keep as mine, a model save)
@@ -474,15 +541,42 @@ impl Chats {
         let stale: Vec<_> = self.chats.lock().unwrap().iter().filter(|(_, e)| e.turns.load(Ordering::SeqCst) == 0 && e.told.load(Ordering::SeqCst) != writes).map(|(k, e)| (k.clone(), e.clone())).collect();
         for (key, entry) in stale {
             entry.told.store(writes, Ordering::SeqCst);
+            // S33: the chat's bot, from its own record, for what it is told now and for its tools (a Codex chat starts its next thread with it)
+            let who = self.bot_of(&key);
+            self.serve(&entry.turn, &who);
             match &entry.claude {
                 Some(claude) => {
-                    let (text, tainted) = self.claude_told(claude.folder());
+                    let (text, tainted) = self.claude_told(claude.folder(), &who);
                     claude.retell(text, tainted)
                 }
                 None if !entry.turn.saved() => self.release(&key),
                 None => {}
             }
         }
+    }
+
+    /// S33: a chat just tied to its bot was told its notes before the bot was known: the next [`Chats::refresh_empty`] tells it again
+    pub(crate) fn told_again(&self, chat: &str) {
+        if let Some(entry) = self.entry(chat) {
+            entry.told.store(u64::MAX, Ordering::SeqCst);
+        }
+    }
+
+    /// S33: the bot stores, for the `bot_*` commands
+    pub(crate) fn bots(&self) -> Option<Arc<crate::bots::Bots>> {
+        self.bots.clone()
+    }
+
+    /// S33 B3: the new thread `thread` stands in for chat `key`: it is recorded for the same bot before anything goes on it.
+    /// A record that cannot be read or written fails the send (never a bot chat left to come back as Default).
+    fn carry_bot(&self, key: &str, thread: &str) -> Result<(), CodexError> {
+        let Some(bots) = &self.bots else { return Ok(()) };
+        bots.carry(key, thread).map_err(|_| CodexError::Unsafe("the bot of this chat could not be recorded"))
+    }
+
+    /// S33 B1: the bot of `chat`, read from the chat's own record. Without a bot store every chat is Default.
+    pub fn bot_of(&self, chat: &str) -> crate::bots::Who {
+        self.bots.as_ref().map_or(crate::bots::Who::Default, |b| b.who(chat))
     }
 
     /// The store, for the `memory_*` commands
@@ -495,11 +589,26 @@ impl Chats {
         self.model_memory.clone()
     }
 
-    /// The scope a `memory_*` command names: all chats, or a work folder that passes rule 3 now (its real path)
-    pub(crate) fn memory_scope(&self, folder: Option<&str>) -> Result<Scope, CodexError> {
-        match folder {
-            None => Ok(Scope::All),
-            Some(path) => Ok(Scope::Folder(self.workspace()?.guard().folder(Path::new(path)).map_err(CodexError::FolderRefused)?)),
+    /// The scope a `memory_*` command names: all chats, a work folder that passes rule 3 now (its real path), or one bot (S33 M2).
+    /// A bot is named only when it is in `bots.json` and not being deleted (`default` is All chats, as today); a folder and a bot
+    /// together name nothing.
+    pub(crate) fn memory_scope(&self, folder: Option<&str>, bot: Option<&str>) -> Result<Scope, ErrorPayload> {
+        use crate::memory::{MemoryError, payload};
+        match (folder, bot) {
+            (None, None) => Ok(Scope::All),
+            (Some(path), None) => {
+                let ws = self.workspace().map_err(|e| ErrorPayload::from(&e))?;
+                let real = ws.guard().folder(Path::new(path)).map_err(|e| ErrorPayload::from(&CodexError::FolderRefused(e)))?;
+                Ok(Scope::Folder(real))
+            }
+            (None, Some(id)) if id == crate::bots::DEFAULT_ID => Ok(Scope::All),
+            (None, Some(id)) => {
+                let bots = self.bots.as_ref().ok_or_else(crate::bots::unavailable)?;
+                // a refused store is told as such (`bot_unsafe`), never as "no such bot": memory is off, and the screen says why
+                bots.check().map_err(|e| crate::bots::payload(&e))?;
+                if bots.usable(id) { Ok(Scope::Bot(id.to_owned())) } else { Err(payload(&MemoryError::NotAllowed)) }
+            }
+            (Some(_), Some(_)) => Err(payload(&MemoryError::BadArguments)),
         }
     }
 
@@ -551,6 +660,11 @@ impl Chats {
             return chat.to_owned();
         }
         map.iter().find(|(_, e)| *e.thread.lock().unwrap() == chat).map_or_else(|| chat.to_owned(), |(k, _)| k.clone())
+    }
+
+    /// The thread of chat `key` when this process knows it: its entry's, else the one it was archived with (`stood`)
+    fn thread_of(&self, key: &str) -> Option<String> {
+        self.entry(key).map(|e| e.thread.lock().unwrap().clone()).or_else(|| self.stood.lock().unwrap().get(key).cloned())
     }
 
     /// The running hub, or a new one (the folder is checked first; nothing starts if it is not safe). `since` is
@@ -634,7 +748,11 @@ impl Chats {
         let thread = entry.thread.lock().unwrap().clone();
         // the one lock a delete and an open of this chat take: its home thread (S18 L4)
         let key = self.chats.lock().unwrap().iter().find(|(_, e)| std::ptr::eq(Arc::as_ptr(e), entry)).map(|(k, _)| k.clone());
-        let lock = self.open_lock(&key.map_or_else(|| thread.clone(), |k| self.lock_thread(&k, &thread)));
+        // S33 I3: a thread that stands in for an unsaved chat is told what that chat's own bot may see, never Default's (a chat no
+        // longer in the map gets nothing)
+        let who = key.as_deref().map_or(crate::bots::Who::NoBot, |k| self.bot_of(k));
+        self.serve(&entry.turn, &who);
+        let lock = self.open_lock(&key.as_ref().map_or_else(|| thread.clone(), |k| self.lock_thread(k, &thread)));
         let _one = lock.lock().unwrap();
         if let Some(conv) = entry.live_since(since)? {
             return Ok(conv); // opened while this waited
@@ -645,10 +763,15 @@ impl Chats {
                 match ws.open_chat(&thread, entry.turn.clone(), DEFAULT_TIMEOUT, handle) {
                     Err(CodexError::Missing) if !entry.turn.saved() => {
                         let folder = entry.folder.as_ref().expect("folder").0.clone();
-                        ws.new_chat_in(&folder, entry.turn.clone(), DEFAULT_TIMEOUT, handle, |real| self.notes(Some(real))).map(|c| {
+                        ws.new_chat_in(&folder, entry.turn.clone(), DEFAULT_TIMEOUT, handle, |real| self.notes_for(Some(real), &who)).and_then(|c| {
+                            if let Some(key) = &key && let Err(e) = self.carry_bot(key, c.conversation.thread_id()) {
+                                c.conversation.close();
+                                let _ = ws.record().remove(c.conversation.thread_id());
+                                return Err(e);
+                            }
                             let _ = ws.record().remove(&thread);
                             *entry.thread.lock().unwrap() = c.conversation.thread_id().to_owned();
-                            (c, vec![])
+                            Ok((c, vec![]))
                         })
                     }
                     other => other,
@@ -669,7 +792,11 @@ impl Chats {
             // a new chat Codex never saved (no turn of it got a turn id, also when one was sent and Codex died before
             // answering): a new thread stands in for it. A saved one is never replaced.
             Err(CodexError::Missing | CodexError::NotOurs) if !entry.turn.saved() => {
-                let conv = hub.new_chat_in(entry.turn.clone(), DEFAULT_TIMEOUT, &self.notes(None))?;
+                let conv = hub.new_chat_in(entry.turn.clone(), DEFAULT_TIMEOUT, &self.notes_for(None, &who))?;
+                if let Some(key) = &key && let Err(e) = self.carry_bot(key, conv.thread_id()) {
+                    conv.close();
+                    return Err(e);
+                }
                 *entry.thread.lock().unwrap() = conv.thread_id().to_owned();
                 conv
             }
@@ -728,6 +855,22 @@ impl Chats {
         entry.turn.begin(label, DEFAULT_TIMEOUT)
     }
 
+    /// I93: a Codex folder chat's folder passes the guard before every message, and is still the same one: its process
+    /// may have run since the folder was last checked. Claude has its own check.
+    fn codex_folder_still(&self, entry: &Entry) -> Result<(), CodexError> {
+        let (EngineId::Codex, Some((folder, _)), Some(ws)) = (entry.engine, &entry.folder, &self.workspace) else { return Ok(()) };
+        // another real folder under the same path (a parent became a link) is said the same way: the screen names the folder
+        if ws.guard().folder(folder).map_err(CodexError::FolderRefused)? != *folder {
+            return Err(CodexError::FolderRefused(crate::workspace::folder::FolderRefusal::CannotCheck));
+        }
+        Ok(())
+    }
+
+    /// I89: whether folder chat `key` may list and call the owner's MCP servers, as it is now
+    fn owners_servers(&self, entry: &Entry, key: &str) -> bool {
+        entry.folder.as_ref().is_some_and(|(folder, _)| crate::bots::owners_servers(self.bots.as_deref(), &self.bot_of(key), folder))
+    }
+
     /// Runs the reserved `turn` in `entry`, for a command that came in at `since` (blocking)
     #[cfg(test)]
     fn run(&self, entry: &Entry, since: u64, turn: &TurnGuard, text: &str, on_piece: impl FnMut(&Piece)) -> Result<Vec<String>, CodexError> {
@@ -754,6 +897,7 @@ impl Chats {
         if self.epoch() != since {
             return Err(CodexError::Closed); // came in before a close (checked again when its conversation is found)
         }
+        self.codex_folder_still(entry)?;
         let previous = entry.folder.as_ref().and_then(|_| entry.live());
         let conv = self.conversation(entry, since)?;
         let (Some(approvals), Some(ws)) = (entry.approvals(), self.workspace.as_ref()) else {
@@ -786,6 +930,11 @@ impl Chats {
             Event::Request { request, responder, this_turn } => {
                 if !this_turn || conv.turns().phase() == codex::Phase::Stopping {
                     return responder.answer(approval::Answer::No); // a request of another turn (one that ended), or after a Stop
+                }
+                // I84: only Default's Codex chats have the owner's servers. In any other a call is declined with no card,
+                // by the bot as it is now (a bot file may have broken while the chat was open). Nor in a bot's folder.
+                if entry.engine == EngineId::Codex && matches!(request, approval::Request::Tool { .. }) && !self.owners_servers(entry, approvals.chat()) {
+                    return responder.answer(approval::Answer::No);
                 }
                 let items = items.borrow();
                 let cx = Context { guard: ws.guard(), label, items: &items };
@@ -853,10 +1002,61 @@ impl Chats {
 }
 
 impl Chats {
+    /// S33 B1: a chat just made whose bot could not be tied is let go as `replace_empty_with_claude` lets one go: no
+    /// process, no index row, no map entry, so no Default chat is left behind
+    fn discard_new(&self, chat: &str) -> bool {
+        if let Some(entry) = self.entry(chat) {
+            match &entry.claude {
+                Some(session) => session.close(),
+                None => {
+                    self.release(chat);
+                    if let Some((conv, _)) = entry.conv.lock().unwrap().take() {
+                        conv.close();
+                    }
+                }
+            }
+        }
+        // I4: a failed removal is tried once more, and a second failure is told to the caller, never ignored
+        let removed = self.index.remove(chat).or_else(|_| self.index.remove(chat)).is_ok();
+        self.chats.lock().unwrap().remove(chat);
+        removed
+    }
+
+    /// The page loaded again (also after its process died), so it holds no chat's turns: every idle chat is let go, and its
+    /// next open reads the saved turns. A chat that is answering is left alone and marked for [`Chats::reclaim`].
+    pub fn page_loaded(&self) {
+        let keys: Vec<String> = self.chats.lock().unwrap().keys().cloned().collect();
+        for key in keys {
+            if !self.let_go(&key) {
+                self.stale.lock().unwrap().insert(key);
+            }
+        }
+    }
+
+    /// Before an open: a chat marked by [`Chats::page_loaded`] is let go now. While it still answers, the open is refused
+    /// (`still_answering`): `loaded: true` would show the new page an empty chat.
+    fn reclaim(&self, chat: &str) -> Result<(), ErrorPayload> {
+        let key = self.key_of(chat);
+        if !self.stale.lock().unwrap().contains(&key) {
+            return Ok(());
+        }
+        if !self.let_go(&key) {
+            return Err(claude::error("still_answering", "This chat is still answering").in_chat(chat));
+        }
+        self.stale.lock().unwrap().remove(&key);
+        Ok(())
+    }
+
     fn release(&self, chat: &str) {
-        let Some(entry) = self.entry(chat) else { return };
+        self.let_go(chat);
+    }
+
+    /// Lets an idle chat go. `false`: it is answering, or starting to, and stays as it is.
+    fn let_go(&self, chat: &str) -> bool {
+        let Some(entry) = self.entry(chat) else { return true };
         if let Some(claude) = &entry.claude {
-            if claude.release() {
+            let idle = claude.release();
+            if idle {
                 entry.expire_suggestions();
                 entry.claude_loaded.store(false, Ordering::SeqCst);
                 if let Some(approvals) = entry.approvals() {
@@ -864,7 +1064,7 @@ impl Chats {
                     approvals.forget();
                 }
             }
-            return;
+            return idle;
         }
         let mut conv = entry.conv.lock().unwrap();
         // idle → released, decided under the turn's lock (never while a turn has begun, also one still opening). A
@@ -876,7 +1076,9 @@ impl Chats {
                 approvals.close_all(Closed::Released);
                 approvals.forget();
             }
+            return true;
         }
+        conv.is_none() && !entry.turn.is_busy()
     }
 }
 

@@ -133,6 +133,12 @@ pub struct NewChat {
     /// A folder chat's folder (its real path)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
+    /// S33 F1, S35: why the bot's folder was not used (the chat then has none)
+    #[serde(rename = "folderSkipped", skip_serializing_if = "Option::is_none")]
+    pub folder_skipped: Option<ErrorPayload>,
+    /// S35: `folder` is the bot's own
+    #[serde(rename = "ownFolder", skip_serializing_if = "std::ops::Not::not")]
+    pub own_folder: bool,
 }
 
 /// `chat_approve`: what the answer granted (`null` for a decline)
@@ -207,7 +213,7 @@ pub struct SteerModes {
 pub struct SwitchOptions {
     /// May the chat move to Claude now?
     pub claude: bool,
-    /// Why not: `folder` (a folder chat keeps its engine), `note` (see `note`), `note_history_unknown` (incomplete note history), `claude_not_ready`, `empty` (an empty chat is changed with `chat_new`), `claude` (it is on Claude already), `not_open`, `off` (changing engine is off). The limit of switches is not told here: `chat_engine_switch` answers `switch_limit`
+    /// Why not: `folder` (a folder chat keeps its engine), `note` (see `note`), `note_unlisted` (a note it used is not in the note list, so who may see it cannot be checked), `note_history_unknown` (incomplete note history), `claude_not_ready`, `empty` (an empty chat is changed with `chat_new`), `claude` (it is on Claude already), `not_open`, `off` (changing engine is off). The limit of switches is not told here: `chat_engine_switch` answers `switch_limit`
     #[serde(skip_serializing_if = "Option::is_none")]
     pub why: Option<&'static str>,
     /// `why` is `note`: the title of the note only Codex may see
@@ -232,7 +238,9 @@ pub struct ErrorPayload {
     /// `unsafe_folder`: the folder to clear
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
-    /// `folder_refused`: which rule refused it ([`FolderRefusal::code`]; the screen has the words)
+    /// `folder_refused`: which rule refused it ([`FolderRefusal::code`]; the screen has the words).
+    /// `note_secret_detected` / `note_invalid`: the name of the note's refused field.
+    /// `engine_not_allowed`: `note_unlisted`, and then no `note`
     #[serde(skip_serializing_if = "Option::is_none")]
     pub why: Option<&'static str>,
     /// `engine_not_allowed`: the title of the note that keeps the chat from the other engine (B11)

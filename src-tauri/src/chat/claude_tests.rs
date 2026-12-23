@@ -8,7 +8,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[derive(Default)]
-struct SpawnLog {
+pub(super) struct SpawnLog {
     calls: Mutex<Vec<(String, String, bool)>>,
     /// The `--effort` level each spawn was told (None = flag left out), in spawn order
     efforts: Mutex<Vec<Option<String>>>,
@@ -37,7 +37,7 @@ struct SpawnLog {
 }
 
 impl SpawnLog {
-    fn spawner(self: &Arc<Self>) -> TestSpawnFn {
+    pub(super) fn spawner(self: &Arc<Self>) -> TestSpawnFn {
         let log = Arc::clone(self);
         Arc::new(move |data, account, model, id, resume, effort| {
             log.calls
@@ -756,6 +756,45 @@ fn open_and_list_handle_missing_corrupt_huge_symlink_and_unsupported_model_files
 }
 
 #[test]
+fn after_a_page_load_a_claude_chat_opens_with_its_saved_turns_and_a_running_turn_goes_on() {
+    let data = new_data_dir("reload");
+    let _clean = DirCleanup(data.clone());
+    let hold = data.join("hold-mid");
+    let log = Arc::new(SpawnLog::default());
+    *log.hold_file.lock().unwrap() = Some(hold.clone());
+    let chats = make_chats("/nonexistent-codex", &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
+    let since = chats.epoch();
+    let chat = chats.new_claude_chat(since, Some("claude-haiku-5-5")).unwrap().chat;
+    send_claude_sync(&chats, &chat, "Remember lantern-93").unwrap();
+
+    chats.page_loaded();
+    let opened = chats.open(&chat, since).unwrap();
+    assert!(!opened.loaded);
+    assert_eq!(opened.turns.len(), 1);
+
+    std::fs::write(&hold, "1").unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (c, id) = (Arc::clone(&chats), chat.clone());
+    let worker = std::thread::spawn(move || {
+        let entry = c.entry(&id).unwrap();
+        let turn = entry.turns.fetch_add(1, Ordering::SeqCst) + 1;
+        let reserved = Chats::reserve(&entry, turn, "Remember harbor-42");
+        c.send_claude_with(&id, &entry, since, turn, reserved, "Remember harbor-42", |_| {
+            let _ = tx.send(());
+        }, |_| {}, |_| {}, |_| {})
+    });
+    rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    chats.page_loaded();
+    assert_eq!(chats.open(&chat, since).unwrap_err().kind, "still_answering");
+    std::fs::remove_file(&hold).unwrap();
+    worker.join().unwrap().expect("the running turn is not stopped");
+    let opened = chats.open(&chat, since).unwrap();
+    assert!(!opened.loaded);
+    assert_eq!(opened.turns.len(), 2, "each turn once");
+    chats.close();
+}
+
+#[test]
 fn quit_mid_answer_saves_interrupted_turn_and_resumes_after_restart() {
     let data = new_data_dir("midquit");
     let _clean = DirCleanup(data.clone());
@@ -1337,10 +1376,12 @@ impl FolderSetup {
             let home = data.join("fake-home/.claude");
             std::fs::create_dir_all(&home).unwrap();
             std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
-            chats = chats.with_memory(crate::memory::Memory::at(&data)).with_claude_home(Some(home));
+            // S33: the stores and the chats know the owner's bots (nothing is read or made until a bot exists)
+            let bots = Arc::new(crate::bots::Bots::at(&data));
+            chats = chats.with_bots(crate::bots::Bots::at(&data)).with_memory(crate::memory::Memory::at(&data).with_bots(Arc::clone(&bots))).with_claude_home(Some(home));
         }
         if model {
-            chats = chats.with_model_memory(crate::memory::Memory::model_at(&data));
+            chats = chats.with_model_memory(crate::memory::Memory::model_at(&data).with_bots(Arc::new(crate::bots::Bots::at(&data))));
         }
         let chats = Arc::new(chats);
         let spawns = Arc::new(AtomicUsize::new(0));
@@ -1525,7 +1566,7 @@ fn a_claude_and_a_codex_chat_made_at_once_in_one_folder_cannot_both_start() {
     assert_eq!(t.spawns.load(Ordering::SeqCst), 1, "the Claude start is in progress");
     let codex = {
         let (chats, folder) = (Arc::clone(&t.chats), t.folder.clone());
-        std::thread::spawn(move || chats.new_folder_chat(&folder, since, |_| {}))
+        std::thread::spawn(move || chats.new_folder_chat(&folder, &crate::bots::Who::Default, since, |_| {}))
     };
     std::thread::sleep(Duration::from_millis(300));
     assert!(!codex.is_finished(), "Codex's check waits for the Claude chat to be kept");
@@ -1544,14 +1585,14 @@ fn one_provider_holds_a_real_folder() {
     send_claude_sync(&t.chats, &made.chat, "hello").unwrap();
     // a second Claude chat in the same folder is fine; Codex is refused, before anything starts
     assert!(t.new_chat().is_ok());
-    let refused = t.chats.new_folder_chat(&t.folder, since, |_| {}).unwrap_err();
+    let refused = t.chats.new_folder_chat(&t.folder, &crate::bots::Who::Default, since, |_| {}).unwrap_err();
     assert_eq!(refused.kind, "folder_in_use");
     t.folder_fake.assert_none_running();
     assert!(t.chats.workspace().unwrap().record().chats().unwrap().is_empty());
 
     // and the other way round: a folder with a Codex chat in the record is refused to Claude, with no process
     let u = FolderSetup::new("one-provider-codex", serde_json::json!([]));
-    let codex = u.chats.new_folder_chat(&u.folder, u.chats.epoch(), |_| {}).unwrap();
+    let codex = u.chats.new_folder_chat(&u.folder, &crate::bots::Who::Default, u.chats.epoch(), |_| {}).unwrap();
     assert_eq!(codex.folder.as_deref(), Some(u.folder.to_str().unwrap()));
     let spawned = u.spawns.load(Ordering::SeqCst);
     assert_eq!(u.new_chat().unwrap_err().kind, "folder_in_use");
@@ -1596,9 +1637,23 @@ fn a_claude_folder_chat_is_refused_when_the_folder_changes_before_a_send() {
     std::fs::remove_dir_all(&t.folder).unwrap();
     std::os::unix::fs::symlink(&other, &t.folder).unwrap();
     let error = send_claude_sync(&t.chats, &made.chat, "hello").unwrap_err();
-    // Claude never got the message: the screen says it did not start, not that an answer failed
-    assert_eq!(error.kind, "claude_start_failed");
+    // Claude never got the message, and the screen is told it is the folder, not Claude
+    assert_eq!((error.kind, error.why), ("folder_refused", Some("symlink")));
     assert!(t.chats.index.get(&made.chat).unwrap().is_none(), "nothing is recorded for a chat that was refused");
+}
+
+#[test]
+fn a_claude_folder_chat_whose_parent_folder_became_a_link_says_it_is_the_folder() {
+    let t = FolderSetup::new("parent-moved", serde_json::json!([]));
+    let inner = t.folder.join("inner");
+    std::fs::create_dir(&inner).unwrap();
+    let made = t.chats.new_claude_folder_chat(&inner, t.chats.epoch(), Some("claude-haiku-5-5"), |_| {}).unwrap();
+    let moved = t.data.join("moved");
+    std::fs::rename(&t.folder, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &t.folder).unwrap();
+    let error = send_claude_sync(&t.chats, &made.chat, "hello").unwrap_err();
+    assert_eq!((error.kind, error.why), ("folder_refused", Some("cannot_check")));
+    assert!(t.chats.index.get(&made.chat).unwrap().is_none());
 }
 
 #[test]
@@ -1717,6 +1772,241 @@ fn s32_a_claude_chat_that_has_not_started_and_is_told_a_tagged_memory_starts_tai
     t.chats.close();
 }
 
+/// S33 M3 (also after `refresh_empty`): a new bot chat is told All chats, then its bot, then its folder, from one read, and a tagged
+/// line in the bot's section starts it tainted; another bot's notes never reach it
+#[test]
+fn s33_m3_a_new_bot_chat_is_told_its_bots_notes_after_the_tie_and_a_tagged_one_starts_it_tainted() {
+    use crate::bots::{Bot, Bots};
+    use crate::memory::Scope;
+    let t = FolderSetup::with_memory_tools("s33-m3", serde_json::json!([]));
+    let bots = Bots::at(&t.data);
+    let mk = |name: &str| bots.add(&Bot { name: name.into(), role: "Writer".into(), color: 3, ..Bot::default_bot() }).unwrap().id;
+    let (a, b) = (mk("Scribe"), mk("Other"));
+    let (memory, model) = (t.chats.memory().unwrap(), t.chats.model_memory().unwrap());
+    // the index tells pinned notes only
+    for (scope, text) in [(Scope::All, "everywhere PELICAN"), (Scope::Bot(a.clone()), "only scribe OSPREY"), (Scope::Bot(b.clone()), "only the other bot FALCON"), (Scope::Folder(t.folder.clone()), "only this folder HERON")] {
+        let note = memory.add(&scope, text).unwrap();
+        memory.set_pinned(&scope, &note.id, true, 0).unwrap();
+    }
+    let tainted = |chat: &str| t.chats.entry(chat).unwrap().claude.as_ref().unwrap().memory().unwrap().tainted();
+    let chat = t.new_chat().unwrap().chat;
+    // made before its bot is known: Default notes only, then tied, then told again
+    assert!(!told(&t, &chat).contains("OSPREY"));
+    bots.bind(&chat, &a).unwrap();
+    t.chats.told_again(&chat);
+    t.chats.refresh_empty();
+    let text = told(&t, &chat);
+    let at = |needle: &str| text.find(needle).unwrap_or_else(|| panic!("{needle} missing in {text}"));
+    assert!(at("PELICAN") < at("OSPREY") && at("OSPREY") < at("HERON"), "All chats, then this bot, then this folder: {text}");
+    assert!(text.contains("## This bot") && !text.contains("FALCON"), "another bot's notes never reach it: {text}");
+    assert!(!tainted(&chat), "nothing tagged yet");
+    // a tagged line in the bot's section: the next refresh tells it and the chat starts tainted
+    model.add_model(&Scope::Bot(a.clone()), "a web page said LAPWING", "codex", "c-other", true).unwrap();
+    t.chats.refresh_empty();
+    assert!(told(&t, &chat).contains("LAPWING") && tainted(&chat), "the tagged line is told and taints the chat");
+    // a chat of the other bot never sees it, and a Default chat sees neither bot
+    let other = t.new_chat().unwrap().chat;
+    bots.bind(&other, &b).unwrap();
+    t.chats.told_again(&other);
+    t.chats.refresh_empty();
+    assert!(told(&t, &other).contains("FALCON") && !told(&t, &other).contains("LAPWING") && !told(&t, &other).contains("OSPREY") && !tainted(&other));
+    let plain = t.new_chat().unwrap().chat;
+    assert!(!told(&t, &plain).contains("OSPREY") && !told(&t, &plain).contains("FALCON") && !tainted(&plain));
+    // a bot that is being deleted holds no notes for a chat: fail closed
+    let file = t.data.join("bots/bots.json");
+    let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    json["bots"].as_array_mut().unwrap().iter_mut().find(|x| x["id"] == b.as_str()).unwrap()["deleting"] = true.into();
+    std::fs::write(&file, json.to_string()).unwrap();
+    memory.add(&Scope::All, "pinned KESTREL").unwrap();
+    t.chats.refresh_empty();
+    assert!(t.chats.entry(&other).unwrap().claude.as_ref().unwrap().instructions().is_none(), "no bot rights, no notes at all (I3)");
+    t.chats.close();
+}
+
+/// S33 P1: from the chat's record to the servers its first turn tries: a bot chat tries its bot's only, Default every one
+#[cfg(target_os = "macos")]
+#[test]
+fn s33_p1_the_first_turn_of_a_bot_chat_tries_only_its_bots_servers() {
+    use crate::bots::{Bot, Bots};
+    use crate::engine::claude::admin::McpAdmin;
+    let t = FolderSetup::with_claude_memory("s33-mcp");
+    let settings = Arc::new(crate::settings::Settings::at(&t.data));
+    settings
+        .mcp_edit(|list| {
+            // a program that ends at once: a server that was tried shows as failed
+            for name in ["s33-own", "s33-other"] {
+                list.insert(name.into(), serde_json::json!({"command": "/usr/bin/true"}));
+            }
+            Ok(())
+        })
+        .unwrap();
+    let list = McpAdmin::new(settings, t.data.clone(), Arc::new(|_| true));
+    let status = || list.list().into_iter().map(|s| format!("{} {}", s.name, s.status)).collect::<Vec<_>>();
+    let bots = Bots::at(&t.data);
+    let bot = bots.add(&Bot { name: "Maker".into(), mcp: vec!["s33-own".into()], ..Bot::default_bot() }).unwrap().id;
+    let send = |chat: &str| {
+        let entry = t.chats.entry(chat).unwrap();
+        t.chats.serve(&entry.turn, &t.chats.bot_of(chat)); // as `chat_send` does
+        let _ = send_claude_sync(&t.chats, chat, "go");
+    };
+    let chat = t.new_chat().unwrap().chat;
+    bots.bind(&chat, &bot).unwrap();
+    send(&chat);
+    assert_eq!(status(), ["s33-other on", "s33-own failed"], "the other server was never tried");
+    send(&t.new_chat().unwrap().chat);
+    assert_eq!(status(), ["s33-other failed", "s33-own failed"], "Default is as before");
+    t.chats.close();
+}
+
+/// S33 I4: a chat let go whose index row cannot be removed (twice) is told to the caller, not ignored; once the folder works again
+/// the next call removes it
+#[test]
+fn s33_i4_discarding_a_new_chat_says_so_when_its_row_cannot_be_removed() {
+    let t = FolderSetup::with_memory_tools("s33-i4", serde_json::json!([]));
+    let chat = t.new_chat().unwrap().chat;
+    let dir = t.data.join("data/chat-index");
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let kept = t.chats.discard_new(&chat);
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(!kept, "the row stayed: the caller must not say the chat is gone");
+    assert!(t.chats.discard_new(&chat), "removed once the folder can be written");
+    t.chats.close();
+}
+
+/// S33 M2: the scope a `memory_*` command names (`bot` and `folder` together name nothing; an unknown bot is refused the way a missing note is)
+#[test]
+fn s33_m2_a_command_names_a_bot_only_if_it_exists_and_never_together_with_a_folder() {
+    use crate::bots::{Bot, Bots};
+    use crate::memory::Scope;
+    let t = FolderSetup::with_memory_tools("s33-scope", serde_json::json!([]));
+    let made = Bots::at(&t.data).add(&Bot { name: "Scribe".into(), role: "Writer".into(), color: 3, ..Bot::default_bot() }).unwrap().id;
+    assert_eq!(t.chats.memory_scope(None, None).unwrap(), Scope::All);
+    assert_eq!(t.chats.memory_scope(None, Some("default")).unwrap(), Scope::All, "Default's notes are All chats");
+    assert_eq!(t.chats.memory_scope(None, Some(&made)).unwrap(), Scope::Bot(made.clone()));
+    assert_eq!(t.chats.memory_scope(None, Some("fedcba9876543210")).unwrap_err().kind, "memory_not_allowed");
+    assert_eq!(t.chats.memory_scope(None, Some("Scribe")).unwrap_err().kind, "memory_not_allowed", "a name is not an id");
+    let folder = t.folder.to_str().unwrap();
+    assert_eq!(t.chats.memory_scope(Some(folder), Some(&made)).unwrap_err().kind, "memory_bad_arguments");
+    assert_eq!(t.chats.memory_scope(Some(folder), None).unwrap(), Scope::Folder(t.folder.clone()));
+    // no file is made for a bot that does not exist
+    let _ = t.chats.memory().unwrap().add(&Scope::Bot("fedcba9876543210".into()), "x");
+    assert!(!t.data.join("memory/bots").exists(), "no bots folder either");
+    t.chats.close();
+}
+
+/// S33 I3 (Lead): bot memory is never lost silently. A refused `bots.json` or `assign.json` is an error the screen can show
+/// (`bot_unsafe`), not "no such bot" and not an empty list
+#[test]
+fn s33_i3_a_refused_bot_store_is_an_error_the_screen_can_show_not_an_empty_answer() {
+    use crate::bots::{Bot, Bots};
+    use crate::memory::Scope;
+    let t = FolderSetup::with_memory_tools("s33-i3-err", serde_json::json!([]));
+    let made = Bots::at(&t.data).add(&Bot { name: "Scribe".into(), role: "Writer".into(), color: 3, ..Bot::default_bot() }).unwrap().id;
+    assert_eq!(t.chats.memory_scope(None, Some(&made)).unwrap(), Scope::Bot(made.clone()));
+    assert!(t.chats.bots().unwrap().check().is_ok());
+    for name in ["assign.json", "bots.json"] {
+        let file = t.data.join("bots").join(name);
+        let before = std::fs::read(&file).ok();
+        std::fs::write(&file, "{\"version\":99}").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(t.chats.memory_scope(None, Some(&made)).unwrap_err().kind, "bot_unsafe", "{name}");
+        assert_eq!(t.chats.bots().unwrap().check().unwrap_err().kind(), "bot_unsafe", "{name}");
+        assert_eq!(t.chats.memory_scope(None, Some("default")).unwrap(), Scope::All, "Default's notes need no bot store");
+        match before {
+            Some(b) => std::fs::write(&file, b).unwrap(),
+            None => std::fs::remove_file(&file).unwrap(),
+        }
+    }
+    t.chats.close();
+}
+
+/// What the owner's bots are for a test: A and B, a pinned note in All chats, one in each bot
+fn s33_bots_with_pinned_notes(data: &Path, memory: &crate::memory::Memory) -> (String, String) {
+    use crate::bots::{Bot, Bots};
+    use crate::memory::Scope;
+    let bots = Bots::at(data);
+    let mk = |name: &str| bots.add(&Bot { name: name.into(), role: "Writer".into(), color: 3, ..Bot::default_bot() }).unwrap().id;
+    let (a, b) = (mk("Scribe"), mk("Other"));
+    for (scope, text) in [(Scope::All, "everywhere PELICAN"), (Scope::Bot(a.clone()), "only scribe OSPREY"), (Scope::Bot(b.clone()), "only the other bot FALCON")] {
+        let note = memory.add(&scope, text).unwrap();
+        memory.set_pinned(&scope, &note.id, true, 0).unwrap();
+    }
+    (a, b)
+}
+
+/// The record of the owner's bots as a test leaves it: `gone` is no longer listed (an assign entry for an unknown id)
+fn s33_forget_bot(data: &Path, gone: &str) {
+    let file = data.join("bots/bots.json");
+    let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    json["bots"].as_array_mut().unwrap().retain(|x| x["id"] != gone);
+    std::fs::write(&file, json.to_string()).unwrap();
+}
+
+/// S33 I3 (Tester M1 on #310): a saved Claude chat that is opened again is told what its own bot may see: its bot's notes, and
+/// no notes at all when it has no bot right (an unknown id)
+#[test]
+fn s33_a_reopened_claude_chat_is_told_its_own_bots_notes_and_a_chat_with_no_bot_right_none() {
+    use crate::bots::Bots;
+    let t = FolderSetup::with_memory_tools("s33-reopen", serde_json::json!([]));
+    let (a, b) = s33_bots_with_pinned_notes(&t.data, &t.chats.memory().unwrap());
+    let bots = Bots::at(&t.data);
+    let since = t.chats.epoch();
+    let (mine, lost, plain) = ("66666666-6666-4666-8666-666666666666", "77777777-7777-4777-8777-777777777777", "88888888-8888-4888-8888-888888888888");
+    for id in [mine, lost, plain] {
+        t.chats.index.put(crate::store::Entry::claude_text(id)).unwrap();
+        write_session(&t.data, id, "{\"type\":\"user\",\"timestamp\":\"2026-12-07T10:00:00Z\",\"message\":{\"role\":\"user\",\"content\":\"Saved\"}}\n{\"type\":\"assistant\",\"timestamp\":\"2026-12-07T10:00:01Z\",\"message\":{\"role\":\"assistant\",\"model\":\"claude-haiku-5-5\",\"content\":[{\"type\":\"text\",\"text\":\"OK\"}]}}\n");
+    }
+    bots.bind(mine, &a).unwrap();
+    bots.bind(lost, &b).unwrap();
+    s33_forget_bot(&t.data, &b); // its bot is not in bots.json any more
+    for id in [mine, lost, plain] {
+        t.chats.open(id, since).unwrap();
+    }
+    let text = told(&t, mine);
+    assert!(text.contains("everywhere PELICAN") && text.contains("only scribe OSPREY") && text.contains("## This bot") && !text.contains("FALCON"), "{text}");
+    assert!(t.chats.entry(lost).unwrap().claude.as_ref().unwrap().instructions().is_none(), "no bot right, no notes (I3)");
+    let plain_text = told(&t, plain);
+    assert!(plain_text.contains("PELICAN") && !plain_text.contains("OSPREY") && !plain_text.contains("FALCON"), "a Default chat as before: {plain_text}");
+    t.chats.close();
+}
+
+/// S33 I3 (Security L1 on #310): a Codex chat that moves to Claude is told what its own bot may see, not Default's
+#[test]
+fn s33_a_codex_chat_that_moves_to_claude_is_told_its_own_bots_notes_and_a_chat_with_no_bot_right_none() {
+    use crate::bots::Bots;
+    use std::os::unix::fs::PermissionsExt;
+    for (name, forget) in [("bot", false), ("nobot", true)] {
+        let data = new_data_dir(&format!("s33-switch-{name}"));
+        let _clean = DirCleanup(data.clone());
+        let home_dir = data.join("fake-home/.claude");
+        std::fs::create_dir_all(&home_dir).unwrap();
+        std::fs::set_permissions(&home_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let memory = crate::memory::Memory::at(&data).with_bots(Arc::new(Bots::at(&data)));
+        let (a, _) = s33_bots_with_pinned_notes(&data, &memory);
+        let fake = HubFake::new("ok", (1, 0), &[]);
+        let log = Arc::new(SpawnLog::default());
+        let chats = Arc::new(Chats::new(&fake.program(), data.join("codex-chats")).with_bots(Bots::at(&data)).with_memory(memory).with_claude_home(Some(home_dir)));
+        chats.set_claude_test(ClaudeStatus::Ready, Duration::from_secs(60), log.spawner());
+        let since = chats.epoch();
+        let (home, _) = open_tracked_codex_chat(&chats);
+        Bots::at(&data).bind(&home, &a).unwrap();
+        if forget {
+            s33_forget_bot(&data, &a);
+        }
+        chats.switch_to_claude(&home, since, HAIKU).unwrap();
+        let told = chats.entry(&home).unwrap().claude.as_ref().unwrap().instructions().map(|t| t.to_owned());
+        if forget {
+            // only the owner-reviewed suggestion line (no store write by the model): none of the notes
+            let told = told.unwrap_or_default();
+            assert!(!told.contains("PELICAN") && !told.contains("OSPREY") && !told.contains("FALCON"), "no bot right: no notes at all: {told}");
+        } else {
+            let told = told.expect("told");
+            assert!(told.contains("everywhere PELICAN") && told.contains("only scribe OSPREY") && !told.contains("FALCON"), "{told}");
+        }
+        chats.close();
+    }
+}
+
 /// A saved session of a chat in `folder` (the folder's own project directory)
 fn write_folder_session(t: &FolderSetup, id: &str, first: &str) -> PathBuf {
     write_folder_session_saying(&t.data, &t.folder, id, first, "OK")
@@ -1759,20 +2049,20 @@ fn a_saved_claude_folder_chat_is_listed_reopens_without_a_process_and_delete_rem
     assert_eq!((opened.folder.as_deref(), opened.engine, opened.turns.len()), (Some(t.folder.to_str().unwrap()), Some(EngineId::Claude), 1));
     assert_eq!(t.spawns.load(Ordering::SeqCst), 0);
     // the folder is held by Claude: Codex is refused
-    assert_eq!(t.chats.new_folder_chat(&t.folder, since, |_| {}).unwrap_err().kind, "folder_in_use");
+    assert_eq!(t.chats.new_folder_chat(&t.folder, &crate::bots::Who::Default, since, |_| {}).unwrap_err().kind, "folder_in_use");
     // archive moves it to the archived list and back; the session file stays
     t.chats.manage(id, since, ChatCommand::Archive).unwrap();
     assert!(session.exists());
     assert!(t.chats.folder_list_filtered(since, Duration::from_secs(5), false).unwrap().chats.iter().all(|c| c.info.chat != id));
     assert!(t.chats.folder_list_filtered(since, Duration::from_secs(5), true).unwrap().chats.iter().any(|c| c.info.chat == id));
-    assert_eq!(t.chats.new_folder_chat(&t.folder, since, |_| {}).unwrap_err().kind, "folder_in_use", "an archived chat still holds the folder");
+    assert_eq!(t.chats.new_folder_chat(&t.folder, &crate::bots::Who::Default, since, |_| {}).unwrap_err().kind, "folder_in_use", "an archived chat still holds the folder");
     t.chats.manage(id, since, ChatCommand::Unarchive).unwrap();
     // delete removes the session file and the index row, so the folder is free for Codex
     t.chats.manage(id, since, ChatCommand::Delete { archived: false }).unwrap();
     assert!(!session.exists());
     assert!(t.chats.index.get(id).unwrap().is_none());
     assert!(t.chats.folder_list_filtered(since, Duration::from_secs(5), false).unwrap().chats.iter().all(|c| c.info.chat != id));
-    assert!(t.chats.new_folder_chat(&t.folder, since, |_| {}).is_ok(), "Codex can use the folder after the last Claude chat is deleted");
+    assert!(t.chats.new_folder_chat(&t.folder, &crate::bots::Who::Default, since, |_| {}).is_ok(), "Codex can use the folder after the last Claude chat is deleted");
 }
 
 #[test]
@@ -1797,27 +2087,27 @@ fn an_empty_codex_folder_chat_becomes_a_claude_chat_in_its_folder_and_a_chat_wit
     let t = FolderSetup::new("folder-replace", serde_json::json!([]));
     let since = t.chats.epoch();
     let model = Some("claude-haiku-5-5");
-    let codex = t.chats.new_folder_chat(&t.folder, since, |_| {}).unwrap();
+    let codex = t.chats.new_folder_chat(&t.folder, &crate::bots::Who::Default, since, |_| {}).unwrap();
     // the pane's own empty Codex chat holds the folder: a plain new Claude chat is refused, a replacing one is not
     assert_eq!(t.new_chat().unwrap_err().kind, "folder_in_use");
     // a refused folder leaves the old chat as it was
     let bad = t.data.join("missing");
-    assert_eq!(t.chats.replace_empty_with_claude_folder(&codex.chat, &bad, since, model, |_| {}).unwrap_err().kind, "folder_refused");
+    assert_eq!(t.chats.replace_empty_with_claude(&codex.chat, Some(&bad), since, model, |_| {}).unwrap_err().kind, "folder_refused");
     assert!(t.chats.entry(&codex.chat).is_some());
-    let made = t.chats.replace_empty_with_claude_folder(&codex.chat, &t.folder, since, model, |_| {}).unwrap();
+    let made = t.chats.replace_empty_with_claude(&codex.chat, Some(&t.folder), since, model, |_| {}).unwrap();
     assert_eq!(made.folder.as_deref(), Some(t.folder.to_str().unwrap()));
     assert!(t.chats.entry(&codex.chat).is_none() && t.chats.index.get(&codex.chat).unwrap().is_none(), "the empty Codex chat and its record are gone");
     t.folder_fake.assert_none_running();
-    assert_eq!(t.chats.new_folder_chat(&t.folder, since, |_| {}).unwrap_err().kind, "folder_in_use", "the folder is Claude's now");
+    assert_eq!(t.chats.new_folder_chat(&t.folder, &crate::bots::Who::Default, since, |_| {}).unwrap_err().kind, "folder_in_use", "the folder is Claude's now");
     // a Claude folder chat with no message goes to another folder, the old one is let go
     let other = std::fs::canonicalize({ std::fs::create_dir_all(t.data.join("other")).unwrap(); t.data.join("other") }).unwrap();
-    let moved = t.chats.replace_empty_with_claude_folder(&made.chat, &other, since, model, |_| {}).unwrap();
+    let moved = t.chats.replace_empty_with_claude(&made.chat, Some(&other), since, model, |_| {}).unwrap();
     assert_eq!(moved.folder.as_deref(), Some(other.to_str().unwrap()));
     assert!(t.chats.entry(&made.chat).is_none());
     assert_eq!(t.chats.claude_live_processes(), 1);
     // once it has a message it can not be replaced
     send_claude_sync(&t.chats, &moved.chat, "hello").unwrap();
-    assert_eq!(t.chats.replace_empty_with_claude_folder(&moved.chat, &t.folder, since, model, |_| {}).unwrap_err().kind, "chat_not_empty");
+    assert_eq!(t.chats.replace_empty_with_claude(&moved.chat, Some(&t.folder), since, model, |_| {}).unwrap_err().kind, "chat_not_empty");
     assert!(t.chats.entry(&moved.chat).is_some());
 }
 
@@ -2039,7 +2329,7 @@ fn a_chat_that_cannot_move_stays_exactly_as_it_was_and_the_screen_is_told_why() 
 fn a_folder_chat_keeps_its_engine_and_the_menu_says_so() {
     let t = FolderSetup::new("switch-folder", serde_json::json!([]));
     let since = t.chats.epoch();
-    let made = t.chats.new_folder_chat(&t.folder, since, |_| {}).unwrap();
+    let made = t.chats.new_folder_chat(&t.folder, &crate::bots::Who::Default, since, |_| {}).unwrap();
     assert_eq!(t.chats.switch_to_claude(&made.chat, since, HAIKU).unwrap_err().kind, "claude_text_only");
     assert_eq!(t.chats.switch_options(&made.chat).why, Some("folder"));
     assert_eq!(t.chats.entry(&made.chat).unwrap().engine, EngineId::Codex);
@@ -2075,6 +2365,38 @@ fn a_chat_that_was_sent_a_note_only_codex_may_see_cannot_move_and_the_note_is_na
     assert!(chats.switch_to_claude(&home, since, HAIKU).unwrap().changed);
     assert!(chats.memo.seen(&home).sent.is_empty());
     assert!(send_claude_sync(&chats, &home, "pasta").unwrap().text.contains("## Pasta plan"));
+    chats.close();
+}
+
+#[test]
+fn a_chat_sent_a_note_the_cut_index_left_out_cannot_move_and_the_note_is_not_called_deleted() {
+    let data = new_data_dir("switch-cut-index");
+    let _clean = DirCleanup(data.clone());
+    let fake = HubFake::new("ok", (1, 0), &[]);
+    let log = Arc::new(SpawnLog::default());
+    let fx = Fixture::new();
+    let note = fx.vault.create("", "Pasta plan", &[], "pasta pasta pasta").unwrap();
+    fx.grant(&note.id);
+    let chats = Arc::new(Chats::new(&fake.program(), data.join("codex-chats")).with_notes(fx.clone()));
+    chats.set_claude_test(ClaudeStatus::Ready, Duration::from_secs(60), log.spawner());
+    let since = chats.epoch();
+    let (home, _) = open_tracked_codex_chat(&chats);
+    chats.index.remember_notes(&home, std::slice::from_ref(&note.id)).unwrap();
+    // the note's file goes below the depth limit: still on disk, no longer in the index
+    let notes = fx.dir.join("notes");
+    let deep = notes.join("1/2/3/4/5/6/7/8/9");
+    std::fs::create_dir_all(&deep).unwrap();
+    let name = format!("{}.md", note.id);
+    std::fs::rename(notes.join(&name), deep.join(&name)).unwrap();
+    fx.vault.reindex().unwrap();
+    assert!(fx.vault.truncated());
+    let options = chats.switch_options(&home);
+    // a reason of its own, and no name in quotes: who may see it cannot be checked
+    assert_eq!((options.claude, options.why, options.note.as_deref()), (false, Some("note_unlisted"), None));
+    let refused = chats.switch_to_claude(&home, since, HAIKU).unwrap_err();
+    assert_eq!((refused.kind, refused.why, refused.note.as_deref()), ("engine_not_allowed", Some("note_unlisted"), None));
+    assert_eq!(chats.entry(&home).unwrap().engine, EngineId::Codex);
+    assert!(log.last().is_none(), "no Claude process was started");
     chats.close();
 }
 
@@ -2817,7 +3139,7 @@ fn a_switched_chat_stops_before_reading_the_archived_list_when_the_active_list_f
     let home_archived = home.clone();
     let in_archived = FakeListEngine::new(move |archived, _, _| {
         if archived {
-            Ok((vec![crate::codex::ChatInfo { chat: home_archived.clone(), title: String::new(), created_at: 0, updated_at: 0, engine: EngineId::Codex, now: None }], None))
+            Ok((vec![crate::codex::ChatInfo { chat: home_archived.clone(), title: String::new(), created_at: 0, updated_at: 0, engine: EngineId::Codex, now: None, bot: None }], None))
         } else {
             Ok((Vec::new(), None))
         }
@@ -2828,7 +3150,7 @@ fn a_switched_chat_stops_before_reading_the_archived_list_when_the_active_list_f
     let home_active = home.clone();
     let in_active = FakeListEngine::new(move |archived, _, _| {
         if !archived {
-            Ok((vec![crate::codex::ChatInfo { chat: home_active.clone(), title: String::new(), created_at: 0, updated_at: 0, engine: EngineId::Codex, now: None }], None))
+            Ok((vec![crate::codex::ChatInfo { chat: home_active.clone(), title: String::new(), created_at: 0, updated_at: 0, engine: EngineId::Codex, now: None, bot: None }], None))
         } else {
             Ok((Vec::new(), None))
         }
@@ -4305,3 +4627,135 @@ fn s28_a_file_read_before_a_save_tags_the_note_and_marks_the_row_in_the_same_mes
         t.chats.close();
     }
 }
+
+/// S33 PR 6a: each bot's row and pages hold its own chats; with a refused file no bot chat is shown as Default's, not in
+/// the rows, not in a page, and not in the lists a search looks through
+#[test]
+fn s33_bot_rows_and_pages_never_give_a_bot_chat_to_default() {
+    use crate::bots::{Bot, Bots};
+    let t = FolderSetup::with_claude_memory("s33-rows");
+    let since = t.chats.epoch();
+    let bots = Bots::at(&t.data);
+    let bot = bots.add(&Bot { name: "Scribe".into(), role: "Writer".into(), color: 3, model: Some("claude-opus-5-5".into()), engine: Some("claude".into()), ..Bot::default_bot() }).unwrap().id;
+    let (mine, plain) = ("77777777-7777-4777-8777-777777777777", "88888888-8888-4888-8888-888888888888");
+    for (id, title) in [(mine, "Bot chat"), (plain, "Owner chat")] {
+        t.chats.index.put(crate::store::Entry::claude_folder(id, &t.folder)).unwrap();
+        write_folder_session(&t, id, title);
+    }
+    bots.bind(mine, &bot).unwrap();
+
+    let rows = t.chats.bot_rows(since).unwrap();
+    assert_eq!((rows.bots.len(), rows.bots[0].bot.id.as_str(), rows.refused.clone(), rows.hidden, rows.broken.len()), (2, "default", None, 0, 0));
+    let latest = rows.bots[1].latest.as_ref().unwrap();
+    assert_eq!((rows.bots[1].chats, latest.info.chat.as_str(), latest.info.title.as_str(), latest.folder.as_deref()), (1, mine, "Bot chat", t.folder.to_str()));
+    assert!(rows.bots[0].latest.as_ref().is_some_and(|c| c.info.chat != mine));
+    assert_eq!(rows.bots[1].unread, 0, "a chat never on screen is not unread");
+    let of_default = rows.bots[0].chats;
+    // a reply since the chat was last on screen is unread; opening it again reads it
+    bots.see(mine, 1).unwrap();
+    let rows = t.chats.bot_rows(since).unwrap();
+    assert_eq!((rows.bots[1].unread, rows.bots[1].latest.as_ref().unwrap().unread), (1, true));
+    bots.see(mine, u64::MAX >> 2).unwrap();
+    assert_eq!(t.chats.bot_rows(since).unwrap().bots[1].unread, 0);
+
+    let page = t.chats.bot_page(since, &bot, false, None).unwrap();
+    assert_eq!((page.total, page.next, page.chats[0].info.chat.as_str()), (1, None, mine));
+    let page = t.chats.bot_page(since, "default", false, None).unwrap();
+    assert_eq!(page.total, of_default);
+    assert!(page.chats.iter().all(|c| c.info.chat != mine));
+    assert_eq!(t.chats.bot_page(since, &bot, true, None).unwrap().total, 0, "nothing archived");
+    assert_eq!(t.chats.bot_page(since, "fedcba9876543210", false, None).unwrap_err().kind, "bot_unknown");
+    assert_eq!(t.chats.bot_page(since, "default", false, Some("x")).unwrap_err().kind, "bot_bad_value");
+
+    // the model in use is not the bot's, and why
+    let why = |claude, used| t.chats.bot_model(mine, claude, used).map(|m| m.why);
+    assert_eq!(why(true, Some("claude-opus-5-5")), None);
+    assert_eq!(why(true, Some("claude-sonnet-5-5")), Some("chosen"));
+    assert_eq!(why(false, Some("gpt-x")), Some("engine"));
+    assert_eq!(t.chats.bot_model(plain, true, Some("claude-sonnet-5-5")), None);
+
+    crate::bots::Bots::at(&t.data).folder(crate::bots::FolderEdit::New { name: "Work".into(), bot: Some(bot.clone()) }).unwrap();
+    assert_eq!(t.chats.bot_rows(since).unwrap().folders[0].bots, [bot.clone()]);
+    let file = t.data.join("bots/bots.json");
+    let kept = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, "{}").unwrap();
+    let rows = t.chats.bot_rows(since).unwrap();
+    assert!(rows.folders[0].bots.is_empty(), "a folder names only the bots that are listed");
+    assert_eq!((rows.refused.as_deref(), rows.bots.len(), rows.hidden, rows.bots[0].chats), (Some("bots.json"), 1, 1, of_default));
+    assert!(rows.bots[0].latest.as_ref().is_some_and(|c| c.info.chat != mine));
+    let folders = t.chats.screen_folders(since, false).unwrap();
+    assert!(folders.chats.iter().any(|c| c.info.chat == plain) && folders.chats.iter().all(|c| c.info.chat != mine));
+    assert!(t.chats.screen_list(None, since, false).unwrap().chats.iter().all(|c| c.chat != mine));
+    assert!(t.chats.bot_page(since, "default", false, None).unwrap().chats.iter().all(|c| c.info.chat != mine));
+    let refused = t.chats.bot_page(since, &bot, false, None).unwrap_err();
+    assert_eq!((refused.kind, refused.path.as_deref()), ("bot_unsafe", Some("bots.json")));
+    std::fs::write(&file, kept).unwrap();
+
+    std::fs::write(t.data.join("bots/assign.json"), "{}").unwrap();
+    let rows = t.chats.bot_rows(since).unwrap();
+    assert_eq!((rows.refused.as_deref(), rows.bots.len()), (Some("assign.json"), 2));
+    assert!(rows.bots.iter().all(|r| r.chats == 0 && r.latest.is_none()), "whose chat is whose is not known");
+    assert_eq!(t.chats.bot_page(since, "default", false, None).unwrap_err().kind, "bot_unsafe");
+    let folders = t.chats.screen_folders(since, false).unwrap();
+    assert_eq!(folders.chats.len(), 2, "All chats still has every chat");
+    t.chats.close();
+}
+
+/// S33 I7 and I14: a chat line's bot and a replacement chat's bot are the chat's own, not what the screen says
+#[test]
+fn s33_i7_i14_the_bot_of_a_chat_is_its_own_record_not_the_screens_word() {
+    use crate::bots::{Bot, Bots};
+    use crate::memory::{Scope, line_bot, undo_line};
+    let t = FolderSetup::with_memory_tools("s33-i7", serde_json::json!([]));
+    let bots = Bots::at(&t.data);
+    let bot = bots.add(&Bot { name: "Scribe".into(), role: "Writer".into(), color: 3, ..Bot::default_bot() }).unwrap().id;
+    bots.bind("mine", &bot).unwrap();
+    assert_eq!(line_bot(&t.chats, "mine", None).unwrap(), Some(bot.clone()));
+    assert_eq!(line_bot(&t.chats, "mine", Some(&bot)).unwrap(), Some(bot.clone()));
+    assert_eq!(line_bot(&t.chats, "plain", Some("default")).unwrap(), None);
+    for (chat, named) in [("mine", "default"), ("mine", "fedcba9876543210"), ("plain", bot.as_str())] {
+        assert_eq!(line_bot(&t.chats, chat, Some(named)).unwrap_err().kind, "bot_mismatch", "{chat} {named}");
+    }
+    let model = t.chats.model_memory().unwrap();
+    let own = model.add_model(&Scope::Bot(bot.clone()), "the bot's", "claude", "mine", false).unwrap();
+    let all = model.add_model(&Scope::All, "from a card", "claude", "mine", false).unwrap();
+    // the screen names All chats (or the folder) for both lines
+    assert_eq!(undo_line(&model, Some(&bot), &Scope::All, &own.id, false), Ok(true));
+    assert_eq!(undo_line(&model, Some(&bot), &Scope::All, &all.id, false), Ok(true));
+    assert!(model.list(&Scope::Bot(bot.clone())).unwrap().notes.is_empty() && model.list(&Scope::All).unwrap().notes.is_empty());
+
+    assert_eq!(replaced_bot(Some(bot.clone()), None).unwrap(), Some(bot.clone()));
+    assert_eq!(replaced_bot(Some(bot.clone()), Some(bot.clone())).unwrap(), Some(bot.clone()));
+    assert_eq!(replaced_bot(None, None).unwrap(), None);
+    assert_eq!(replaced_bot(None, Some("default".into())).unwrap(), None);
+    for (owner, named) in [(Some(bot.clone()), "default"), (None, bot.as_str())] {
+        assert_eq!(replaced_bot(owner, Some(named.into())).unwrap_err().kind, "bot_mismatch");
+    }
+    t.chats.close();
+}
+
+/// S33 L1 (#316): with a refused `assign.json` the old chat's bot is not known, so no chat replaces it
+#[test]
+fn s33_l1_a_refused_assign_file_replaces_no_chat() {
+    use crate::bots::{Bot, Bots};
+    let log = Arc::new(SpawnLog::default());
+    let t = TestApp::build(move |data| {
+        let chats = Chats::new("/nonexistent-codex", data.join("chats")).with_bots(Bots::at(data));
+        chats.set_claude_test(ClaudeStatus::Ready, Duration::from_secs(60), log.spawner());
+        crate::app_with(mock_builder(), chats)
+    });
+    let mut new = json!({ "engine": "claude", "model": "claude-haiku-5-5" });
+    let old = t.call("chat_new", new.clone()).unwrap()["chat"].as_str().unwrap().to_owned();
+    let bots = Bots::at(&t.data);
+    let bot = bots.add(&Bot { name: "Scribe".into(), role: "Writer".into(), color: 3, ..Bot::default_bot() }).unwrap().id;
+    bots.bind(&old, &bot).unwrap();
+    std::fs::write(t.data.join("bots/assign.json"), "{}").unwrap();
+    let ids = || t.app.state::<Arc<Chats>>().index.all().unwrap().into_iter().map(|e| e.chat).collect::<Vec<_>>();
+    let before = ids();
+    new["replace"] = json!(old);
+    assert_eq!(t.call("chat_new", new).unwrap_err()["kind"], "bot_unsafe");
+    assert_eq!(ids(), before);
+}
+
+#[path = "botdelete_tests.rs"]
+mod botdelete_tests;

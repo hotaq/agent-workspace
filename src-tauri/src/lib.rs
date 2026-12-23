@@ -1,3 +1,4 @@
+pub mod bots;
 pub mod chat;
 pub mod codex;
 pub mod engine;
@@ -43,6 +44,14 @@ fn with_commands<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
         // The plugin's own click script is off: it would open any link, not only the ones the screen checked.
         .plugin(tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build())
         .plugin(stay_on_app_page())
+        // A new page (a reload, or the page's process died) holds no chat's turns: chats read them from disk again
+        .on_page_load(|webview, payload| {
+            if matches!(payload.event(), tauri::webview::PageLoadEvent::Started)
+                && let Some(chats) = webview.try_state::<std::sync::Arc<chat::Chats>>()
+            {
+                chats.page_loaded();
+            }
+        })
         // S10 "Choose folder…": the folder dialog is opened by `chat_choose_folder` in Rust only. capabilities/main.json
         // grants the webview no dialog permission, so the plugin's own commands stay refused.
         .plugin(tauri_plugin_dialog::init())
@@ -77,7 +86,17 @@ fn with_commands<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
             chat::chat_model,
             chat::chat_model_set,
             chat::chat_choose_folder,
+            chat::bot_list,
+            chat::default_folder,
+            chat::bot_chats,
+            chat::bot_create,
+            chat::bot_save,
+            chat::bot_delete,
+            chat::bot_pin,
+            chat::bot_folder,
+            chat::bot_seen,
             memory::memory_list,
+            memory::memory_folders,
             memory::memory_add,
             memory::memory_edit,
             memory::memory_delete,
@@ -115,6 +134,15 @@ fn with_commands<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
         ])
 }
 
+/// S35: bot folders are made under this as `Thoth/Bots/<name>`. A debug build takes it from `THOTH_DEV_BOT_ROOT` only,
+/// so a test app never touches the real `~/Thoth`; with no value it makes none.
+fn bot_home() -> Option<std::path::PathBuf> {
+    #[cfg(debug_assertions)]
+    return std::env::var_os("THOTH_DEV_BOT_ROOT").map(Into::into);
+    #[cfg(not(debug_assertions))]
+    workspace::folder::account_home(codex::user_id())
+}
+
 /// The app's commands and state on any runtime. `codex` is the Codex executable; the chats folder is
 /// `<app data>/codex-chats` (S8). Folder chats (S10) record their chats in the app data folder, which they (and the
 /// chats folder) can never use as a work folder; where they are not available (not macOS) only text-only chats run.
@@ -127,10 +155,10 @@ pub fn app<R: Runtime>(builder: tauri::Builder<R>, codex: &str) -> tauri::Builde
         // S18 L3: the notes page; always managed, a vault that cannot open answers `notes_unavailable`. The chats read the
         // same vault and the same rules (L2): a chat is told of a note only as far as the page lets its bot see it.
         let notes = std::sync::Arc::new(notes::Notes::in_background(&data));
-        let mut chats = chat::Chats::with_workspace(&codex, folder, workspace).with_memory(memory::Memory::at(&data)).with_claude_home(memory::claude_home()).with_codex_home(memory::codex_home());
+        let mut chats = chat::Chats::with_workspace(&codex, folder, workspace).with_memory(memory::Memory::at(&data).with_bots(std::sync::Arc::new(bots::Bots::at(&data)))).with_bots(bots::Bots::at(&data).with_home(bot_home())).with_claude_home(memory::claude_home()).with_codex_home(memory::codex_home());
         // S28: model memory is behind one build switch (on since PR 4, which has its UI)
         if let Some(model) = memory::tools::model_store(&data) {
-            chats = chats.with_model_memory(model);
+            chats = chats.with_model_memory(model.with_bots(std::sync::Arc::new(bots::Bots::at(&data))));
         }
         // S26: a notes file that a crash left behind is removed now (no Claude process is running yet)
         memory::prompt_file::sweep(&data.join("accounts").join(chat::CLAUDE_ACCOUNT));

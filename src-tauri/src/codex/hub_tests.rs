@@ -471,7 +471,7 @@ fn g1_a_chat_of_a_hub_without_the_tools_answers_every_call_with_an_error() {
 #[test]
 fn g2_a_call_with_no_running_turn_or_after_a_stop_is_refused() {
     let data = Data::new();
-    let host = memory_link(&data).host("th-1", None, Some(false));
+    let host = memory_link(&data).host("th-1", None, Some(false), Arc::default());
     let call = |turn: &str, id: &str| json!({ "threadId": "th-1", "turnId": turn, "callId": id, "tool": "memory_read", "namespace": null, "arguments": { "ref": "a1234567" } });
     let turns = Turns::default();
     assert!(host.answer(&turns, "th-1", true, &call("t1", "c1")).is_none(), "no turn runs");

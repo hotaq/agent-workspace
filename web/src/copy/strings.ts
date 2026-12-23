@@ -83,6 +83,7 @@ export const T = {
     // a Claude turn found the sign-in revoked while the app still said Ready (copy: UX/UI, 2026-12-14; role=alert)
     claude_signed_out: "You’re signed out of Claude. Your message is back in the box. Sign in, then send it again.",
     steer_back: "Couldn’t add it to the reply. Your message is back in the box.",
+    steer_folder: "Not added: this chat’s folder can’t be used. Your message is back in the box.", // S35: a folder refusal
     // S19: the box's `/compact` (copy: UX/UI, S19-slash-menu)
     // S25 (copy: UX/UI, S25-claude-compact-copy): `/compact` works in Claude chats, except folder chats (R7)
     compact_claude: "/compact isn’t available in folder chats yet. Nothing was sent.", // Enter in a folder chat
@@ -129,11 +130,15 @@ export const T = {
     other: { title: "Something went wrong talking to Codex", body: "Try restarting Codex. Everything on screen is kept." },
     openTitle: "Couldn’t open this chat",
     openAgain: "The chat is still on this Mac. Click Try again.",
+    stillAnswering: "This chat is still answering. Try again when the reply ends.",
+    stop: "Stop",
     missing: "This chat’s file is no longer on this Mac.",
     notOurs: "This chat wasn’t made by this app.",
     unsafe: "Codex refused this app’s safe settings for this chat.",
     /** S10: a saved folder chat whose folder no longer passes (moved, now a link, …): the folder first, then why (UX/UI) */
     folderRefused: (why: string, path: string) => `This chat’s work folder ${path} can’t be used now. ${why} Fix the folder, then click Try again.`,
+    folderGoneTitle: "This chat’s folder can’t be used",
+    folderGone: (why: string) => `Your message was not sent. ${why} Fix the folder, then send again.`,
   },
 
   // the chat list (S8)
@@ -242,6 +247,8 @@ export const T = {
     lock: {
       started: (provider: string) => `To use ${provider}, start a new chat.`,
       history: (provider: string) => `${provider} can’t join this chat: it has no record of which notes it was sent (it may be from before an update). Start a new chat to use ${provider}.`,
+      /** I73: a note it was sent is not in the note list, so there is no permission the owner could give */
+      unlisted: (provider: string) => `${provider} can’t join this chat: a note it used isn’t listed, so Thoth can’t check who may see it. Start a new chat to use ${provider}, or fix the Notes folder first.`,
       /** S18 L4: a chat that works in a folder keeps its engine */
       folder: "This chat works in a folder, so it stays on Codex. Folder chats can’t switch.",
       /** S18 L4 (B11): a note it was sent that only Codex may see; the note's name sits between the two parts, in bold */
@@ -284,9 +291,30 @@ export const T = {
     lastUsed: "last used",
     choose: "Choose folder…",
     noneNote: "Text only: no files, no commands",
-    emptyFolder: (name: string) => `Codex reads and edits files and runs commands in ${name} without asking. Commands have no network. It asks before it goes outside the folder.`,
+    /** `place`: a project folder's short name, or the path of a bot's own folder (S35) */
+    emptyFolder: (place: string) => `Codex edits files and runs commands in ${place}, and can read other files on this Mac, without asking. It asks before it changes a file outside the folder. Commands have no network.`,
     /** S17, S21 copy A: what Claude does in a folder chat (commands on in every build since the S21 flip) */
     emptyFolderClaude: (name: string) => `Claude reads and edits files and runs commands in ${name} without asking. Commands can change or delete files there and have no network. Claude asks first before it changes files that other tools run, like AGENTS.md, and can’t use files outside the folder.`,
+    /** S35: the bot's own folder, and Default before its first message */
+    own: {
+      note: "this bot’s own",
+      memory: "Memory for this folder…",
+      chip: "Own folder",
+      title: "Work folder: Default’s own, in ~/Thoth/Bots",
+      sub: "In ~/Thoth/Bots. Made when you send the first message.",
+      place: "Default’s own folder in ~/Thoth/Bots",
+      mcp: "It can also use the MCP servers from your Codex setup, and asks you before it uses a tool.",
+      later: "The folder is made when you send the first message.",
+      /** The line when the bot's own folder could not be made or used; `why`: one of the sentences below */
+      skipped: (bot: string, why: string) => `Couldn’t use ${bot}’s folder, so this chat has no folder. ${why}`,
+      why: {
+        parent: "~/Thoth/Bots must be a normal folder you own, not a link or a file.",
+        replaced: (path: string) => `${path} is now a link or a file.`,
+        make: "Thoth couldn’t make it in ~/Thoth/Bots.",
+        inUse: (other: string) => `${other} chats already use it. To work with files here, choose another folder.`,
+        record: "Thoth couldn’t read its list of bot folders.",
+      },
+    },
     /** S17: one provider holds a folder (`other`: the one that has chats in it) */
     inUse: (other: string) => `${other} chats already use this folder. Choose another folder, or delete those chats first.`,
     refused: (name: string, path: string, why: string) => `${name} (${path}). ${why}`,
@@ -296,6 +324,7 @@ export const T = {
     /** Why a folder was refused (Rust `FolderRefusal::code`) */
     why: {
       cannot_check: "This folder couldn’t be checked.",
+      missing: "This folder can’t be found.",
       not_directory: "Choose a folder.",
       symlink: "Symbolic links can’t be used as a work folder.",
       not_owned: "Choose a folder you own.",
@@ -305,6 +334,8 @@ export const T = {
       app_data: "The app’s data folders, their parents and their subfolders can’t be used.",
       temporary: "System temporary folders can’t be used.",
       system: "System folders can’t be used.",
+      private_name: "Codex can’t start here: a private folder in your home folder has a name Thoth can’t protect.",
+      pattern_name: "Codex can’t work in a folder whose path has [ ] * ? { } or \\. Rename it, or choose another folder.",
       other: "Codex couldn’t start in this folder.",
       otherClaude: "Claude couldn’t start in this folder.",
       case_sensitive: "This disk treats capital and small letters as different names, so Claude can’t work here. Choose a folder on the Mac’s main disk.",
@@ -382,6 +413,8 @@ export const T = {
   ask: {
     readFile: (folder: string) => `Read a file outside ${folder}`,
     writeFile: (folder: string) => `Write a file outside ${folder}`,
+    readFileIn: (folder: string) => `Read a file in ${folder}`,
+    writeFileIn: (folder: string) => `Write a file in ${folder}`,
     cut: (lines: number, size: string, by = "Claude will write") => `… ${lines} more line${lines === 1 ? "" : "s"} (${size}) not shown. ${by} this part too. Decline if you need to see it first.`,
     /** Characters the screen would not show (controls, bidi, zero-width, tag characters) are shown as ⟨U+XXXX⟩ */
     hidden: (n: number) => `This text has ${n} hidden character${n === 1 ? "" : "s"}, shown as ⟨U+…⟩.`,
@@ -398,11 +431,15 @@ export const T = {
     showLess: "Show fewer lines",
     everyPlace: "Replaces every place the old text appears.",
     empty: "Empty",
+    /** The name in `noteAlways` when a card covers more than one file */
+    someFile: "one of these files",
     noteAlways: {
       agents: (name: string) => `Asks every time: other agents read ${name} as instructions.`,
       runs: (name: string) => `Asks every time: other tools read or run ${name} on their own.`,
     },
     useFiles: (n: number, folder: string) => `Use ${n} files outside ${folder}`,
+    /** Some or all of them are inside the folder */
+    useSomeFiles: (n: number) => `Use ${n} files`,
     tool: "Use a tool on an MCP server",
     file: "File",
     read: "Read",
@@ -419,6 +456,84 @@ export const T = {
     status: "Needs you",
     placeholder: (provider: string) => `Reply to decline and tell ${provider} why`,
     sendDecline: "Decline and send",
+  },
+  /** The Memory page, one list (docs/design/memory-simple). The words about trust were agreed with Security: don't change one
+   *  without asking */
+  memoryPage: {
+    title: "What your bots remember",
+    add: "Add a memory",
+    lead: "Tell a bot “remember that…” in any chat and it shows up here. Click a memory to change or delete it.",
+    newChats: "New chats use your changes. Chats already open don’t.",
+    loading: "Loading memories…",
+    fileKept: (file: string) => `The file is ${file}. No memories were deleted.`,
+    cantLoad: "Couldn’t load your memories.",
+    cantLoadGroup: "Couldn’t load everything here.",
+    cantReadFolders: "Some folder memories couldn’t be read.",
+    hidden: (n: number) => n === 1
+      ? "Memories for 1 folder are saved but not shown. The folder may have been moved or deleted."
+      : `Memories for ${n} folders are saved but not shown. The folders may have been moved or deleted.`,
+    cantOpenFolder: (folder: string) => `Couldn’t open the ${folder}.`,
+    tryAgain: "Try again",
+    empty: "Nothing yet. Tell any bot what to remember, in your own words, and it shows up here.",
+    forExample: "For example",
+    example: "Remember that I use pnpm, not npm.",
+    nothingHere: "Nothing yet.",
+    everyBot: (one: boolean) => `Every bot uses ${one ? "this" : "these"}`,
+    onlyBot: (bot: string, one: boolean) => `Only ${bot} uses ${one ? "this" : "these"}`,
+    anyBot: (folder: string, one: boolean) => `Any bot in the ${folder} uses ${one ? "this" : "these"}`,
+    /** a folder's name on this page; `above` tells two of the same name apart. Never a path */
+    folder: (name: string, above: string[]) => `${name} folder${above.map((a) => ` in ${a}`).join("")}`,
+    almostFullOwn: "Almost full. Delete one you added to make room.",
+    almostFullBot: "Almost full. Delete one a bot saved to make room.",
+    notChecked: "Saved after reading a file or web page. Not checked yet.",
+    check: "Check",
+    readFirst: "Read first",
+    field: "Memory",
+    addLabel: "Remember that…",
+    who: "Who uses it",
+    forEvery: "For every bot",
+    forBot: (bot: string) => `Only for ${bot}`,
+    forFolder: (folder: string) => `For any bot in the ${folder}`,
+    chooseWho: "Choose who uses it",
+    botGone: "That bot was deleted. Choose who uses this.",
+    folderGone: (folder: string) => `Couldn’t open the ${folder}. Choose who uses this.`,
+    changeThis: "Change this memory",
+    checkThis: "Check this memory",
+    deleteThis: "Delete this memory",
+    byYou: (date: string) => `Saved by you · ${date}`,
+    bySaver: (engine: string, chat: string | null, date: string) => `Saved by ${engine}${chat ? ` in “${chat}”` : ""} · ${date}`,
+    outside: "That chat had read a file or web page, so these may not be your words. Trust it only if you agree with all of it. New chats will no longer be told where it came from.",
+    outsidePinned: "It is pinned, so new chats read it first.",
+    unpinned: "New chats no longer read it first. To turn this on again, trust it first.",
+    switch: "Read this first in every new chat",
+    pinsFull: (n: number) => `${n} memories are read first here already. Turn one off to use this.`,
+    delete: "Delete",
+    cancel: "Cancel",
+    save: "Save",
+    trust: "Trust it",
+    count: (n: number) => `${n} / 500`,
+    ask: "Delete this memory? It can’t be undone.",
+    deleted: "Memory deleted.",
+    undo: "Undo",
+    finishFirst: "Save or cancel this one first.",
+    error: {
+      secret_detected: "This looks like a password or key, so it wasn’t saved. Bots would read it in every new chat.",
+      memory_full: "There’s no room for this one. Delete one you no longer need, or make this shorter.",
+      memory_store_full: "Memory on this Mac is full. Delete one you no longer need.",
+      memory_not_found: "This memory was already deleted.",
+      memory_too_long: "This is too long. Keep it under 500 characters.",
+      memory_not_allowed: "This bot was deleted, so this can’t be saved. Copy your words if you need them.",
+    } as Record<string, string>,
+    saveFailed: "Couldn’t save this. Your words are still here.",
+    pinFailed: "Saved, but couldn’t change what’s read first.",
+    switchFailed: "Couldn’t change this. Try again.",
+    switchUnreadable: "The memory file can’t be used right now. Nothing was changed.",
+    deleteFailed: "Couldn’t delete this. Try again.",
+    undoFailed: "Couldn’t bring it back. Try again.",
+    trustFailed: "Couldn’t save this. Try again.",
+    reads: "Show what a new chat reads",
+    readsFor: (bot: string | undefined, folder: string | undefined) =>
+      `For a new chat${bot ? ` with ${bot}` : ""}${folder ? ` in ${folder}` : ""}. Long or older memories are shortened here. The chat can look up the rest.`,
   },
   /** S11: the card for a note Codex suggests (docs/design/S11-memory/spec.md, Copy) */
   /** The context ring's name and tooltip (S13): the share used, then the tokens as "108k of 258k" */

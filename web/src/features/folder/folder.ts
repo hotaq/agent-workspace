@@ -31,7 +31,7 @@ export type Shows = { old?: Part; new: Part; all: boolean };
 /** Rust `Card` (`chat://approval`) */
 export type Card = { chat?: string; turn: number; nonce: string; expiresInMs: number } & (
   | ({ kind: "files"; reason: string | null; paths: Grant[]; shown?: Shows; always?: "agents" | "runs" } & Seen)
-  | ({ kind: "patch"; reason: string | null; paths: string[]; diff: string } & Seen)
+  | ({ kind: "patch"; reason: string | null; paths: string[]; diff: string; always?: "agents" | "runs" } & Seen)
   | ({ kind: "mcp"; server: string; tool: string; arguments: string } & Seen)
 );
 /** Rust `Seen`: what the card could not show of its other texts: characters shown as ⟨U+XXXX⟩, and what a cut left out (absent: 0) */
@@ -278,6 +278,8 @@ const foundIn = (t: string | null | undefined) => t === "findInPage" || t === "f
 
 /** The last part of a path, as the line names a file and the chip a folder */
 export const baseName = (path: string) => path.replace(/\/+$/, "").split("/").pop() || path;
+/** A path as the screen shows it: the home folder is `~`, never its full path */
+export const tilde = (path: string) => path.replace(/^\/Users\/[^/]+/, "~");
 
 /** What one line says: its verb, what it acted on, and the end note (`bad`: the note shows as an error) */
 export type StepView = { verb: string; target: string; meta: string; bad: boolean; add?: number; del?: number };
@@ -376,6 +378,19 @@ const notes = (s: Seen, verb: "use" | "write" | "send"): { notes?: string[] } =>
 };
 const partNotes = (p: Part): string[] => [p.hidden ? T.ask.hidden(p.hidden) : null, cutLine(p)].filter((l): l is string => l !== null);
 
+/** No "Allow for this chat", and why: the file's name, or "one of these files" */
+const asked = (why: "agents" | "runs" | undefined, paths: string[]): Pick<CardView, "always"> =>
+  why ? { always: { why, name: paths.length === 1 ? baseName(paths[0]) : T.ask.someFile } } : {};
+
+/** A file card's title says "outside <folder>" only when none of its files is inside the chat's folder */
+function filesTitle(paths: string[], access: "read" | "write", folder: string, folderPath: string | null): string {
+  const inside = paths.some((p) => shownPath(p, folderPath) !== p);
+  const A = T.ask;
+  if (paths.length > 1) return inside ? A.useSomeFiles(paths.length) : A.useFiles(paths.length, folder);
+  if (access === "write") return (inside ? A.writeFileIn : A.writeFile)(folder);
+  return (inside ? A.readFileIn : A.readFile)(folder);
+}
+
 export function cardView(c: Card, folder: string, folderPath: string | null = null): CardView {
   const A = T.ask;
   if (c.kind === "mcp") {
@@ -384,10 +399,11 @@ export function cardView(c: Card, folder: string, folderPath: string | null = nu
   if (c.kind === "patch") {
     const one = c.paths.length === 1;
     return {
-      title: one ? A.writeFile(folder) : A.useFiles(c.paths.length, folder),
+      title: filesTitle(c.paths, "write", folder, folderPath),
       rows: c.paths.map((p) => [A.write, p]),
       diff: c.diff,
       ...notes(c, "write"),
+      ...asked(c.always, c.paths),
       why: c.reason,
       scope: one ? A.scope.file : A.scope.files,
       kind: "edit",
@@ -419,11 +435,11 @@ export function cardView(c: Card, folder: string, folderPath: string | null = nu
       target: full,
     };
   }
-  const title = !one ? A.useFiles(c.paths.length, folder) : c.paths[0].access === "write" ? A.writeFile(folder) : A.readFile(folder);
   return {
-    title,
+    title: filesTitle(c.paths.map((g) => g.path), c.paths[0].access, folder, folderPath),
     rows: c.paths.map((g) => [g.access === "write" ? A.write : A.read, g.path]),
     ...notes(c, "use"),
+    ...asked(c.always, c.paths.map((g) => g.path)),
     why: c.reason,
     scope: one ? A.scope.file : A.scope.files,
     kind: "file",
@@ -459,12 +475,28 @@ export function addCard(cards: Card[], c: Card, done: ReadonlySet<string>): Card
 // ---- the folder chip ----
 
 /** The line under the chip when a folder was refused, or could not be used */
-export function refusedText(path: string, e: { kind?: string; why?: string } | undefined, provider: "codex" | "claude" = "codex", current: string | null = null): string {
+/** Why a folder could not be used, as one sentence */
+export function refusedWhy(e: { kind?: string; why?: string } | undefined, provider: "codex" | "claude" = "codex"): string {
   const W = T.folder.why as Record<string, string>;
   const other = provider === "claude" ? T.engine.codex : T.engine.claude; // S17: who holds a folder in use
-  const why = e?.kind === "folder_in_use" ? T.folder.inUse(other) : e?.kind === "folder_refused" && e.why && Object.hasOwn(W, e.why) ? W[e.why] : provider === "claude" ? W.otherClaude : W.other;
-  const line = T.folder.refused(baseName(path), path, why);
+  return e?.kind === "folder_in_use" ? T.folder.inUse(other) : e?.kind === "folder_refused" && e.why && Object.hasOwn(W, e.why) ? W[e.why] : provider === "claude" ? W.otherClaude : W.other;
+}
+
+export function refusedText(path: string, e: { kind?: string; why?: string } | undefined, provider: "codex" | "claude" = "codex", current: string | null = null): string {
+  const other = provider === "claude" ? T.engine.codex : T.engine.claude;
+  const why = refusedWhy(e, provider);
+  const line = T.folder.refused(baseName(path), tilde(path), why);
   return current ? `${line} ${path === current ? T.folder.stays(other) : T.folder.still(baseName(current))}` : line;
+}
+
+/** S35: why the bot's own folder was not used. A refusal for its name (private_name, pattern_name) keeps its own words */
+export function ownWhy(e: { kind?: string; why?: string; path?: string }, provider: "codex" | "claude" = "codex"): string {
+  if (e.kind !== "bot_folder") return refusedWhy(e, provider);
+  const W = T.folder.own.why;
+  if (e.why === "parent") return W.parent;
+  if (e.why === "replaced" && e.path) return W.replaced(tilde(e.path));
+  if (e.why === "in_use") return W.inUse(provider === "claude" ? T.engine.codex : T.engine.claude);
+  return e.why === "record" ? W.record : W.make;
 }
 
 // ---- saved folder chats in the list (`chat_folders`) ----

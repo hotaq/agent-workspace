@@ -23,3 +23,4 @@ One row per idea we take. We write our own code for each; we do not copy.
 | 2026-12-22 | Stepping dots while the engine runs | Stack Overflow Thinking Indicator (memorabl.es) | Stepping, not spinning | Three square dots inside the Find links button; still under reduced motion | proposed (S34 design) |
 | 2026-12-22 | Groups as overlapping circles | Spatial / Planar Exploration (memorabl.es) | Large sets shown as groups | No morph or 3D; static circles sized by item count | proposed (S34 design) |
 | 2026-12-22 | Agent failure with Retry | Agentic Toasts (memorabl.es) | Say what failed and offer Retry | Inline above the filters, not a toast; old results stay | proposed (S34 design) |
+| 2026-12-22 | Same mark, frame shape per bot role | Microsoft Agent Characters (memorabl.es) | One face, different outline per version | Ibis mark stays; fixed shape per role, no shape hopping; Thoth tokens | proposed (S33 avatar round 2) |

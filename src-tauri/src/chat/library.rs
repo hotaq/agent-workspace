@@ -13,7 +13,7 @@ impl Chats {
         entry.told.store(told, Ordering::SeqCst);
         self.inherit_pick(&entry);
         self.chats.lock().unwrap().insert(chat.clone(), entry);
-        Ok(NewChat { chat, folder: None })
+        Ok(NewChat { chat, folder: None, folder_skipped: None, own_folder: false })
     }
 
     /// Starts a folder process with `start`, so a close that comes meanwhile stops it: after a close since `since`
@@ -47,15 +47,8 @@ impl Chats {
         Approvals::new(chat, self.card_timeout, move |nonce, turn, why| emit(ClosedPayload { chat: key.clone(), turn, nonce: nonce.to_owned(), reason: why.as_str() }))
     }
 
-    /// The cards of Claude folder chat `chat`: as [`Chats::approvals_for`], and an edit of an instruction file (`AGENTS.md`,
-    /// `CLAUDE.md`) is asked every time, never remembered by "Allow for this chat"
-    pub(super) fn claude_approvals_for(&self, chat: &str, emit: impl Fn(ClosedPayload) + Send + Sync + 'static) -> Arc<Approvals> {
-        let key = chat.to_owned();
-        Approvals::new_asking_for_instructions(chat, self.card_timeout, move |nonce, turn, why| emit(ClosedPayload { chat: key.clone(), turn, nonce: nonce.to_owned(), reason: why.as_str() }))
-    }
-
-    /// A new folder chat in `folder` (rule 3 first)
-    pub(super) fn new_folder_chat(&self, folder: &Path, since: u64, emit: impl Fn(ClosedPayload) + Send + Sync + 'static) -> Result<NewChat, ErrorPayload> {
+    /// A new folder chat of `who` in `folder` (rule 3 first)
+    pub(super) fn new_folder_chat(&self, folder: &Path, who: &crate::bots::Who, since: u64, emit: impl Fn(ClosedPayload) + Send + Sync + 'static) -> Result<NewChat, ErrorPayload> {
         // S17: a folder a Claude chat holds is not given to Codex (one provider per real folder); the check, the start
         // and the keep are one step under the creation lock Claude's new folder chat takes too
         let _creating = self.folder_create.lock().unwrap_or_else(|e| e.into_inner());
@@ -66,8 +59,10 @@ impl Chats {
         {
             return Err(claude::error("folder_in_use", "Another assistant already has chats in this folder"));
         }
+        let turns: Arc<Turns> = Arc::default();
+        self.serve(&turns, who);
         let (conv, real) = self
-            .start_folder(since, |ws, handle| ws.new_chat(folder, DEFAULT_TIMEOUT, handle, |real| self.notes(Some(real))).map(|c| {
+            .start_folder(since, |ws, handle| ws.new_chat_in(folder, turns, DEFAULT_TIMEOUT, handle, |real| self.notes_for(Some(real), who)).map(|c| {
                 let real = c.folder.clone();
                 (c, real)
             }))
@@ -88,6 +83,7 @@ impl Chats {
             suggestions: Mutex::default(),
             pick: Mutex::default(),
             told: AtomicU64::new(told),
+            level: Mutex::default(),
         });
         self.inherit_pick(&entry);
         #[cfg(test)]
@@ -101,16 +97,11 @@ impl Chats {
             return Err(ErrorPayload::from(&CodexError::Closed));
         }
         map.insert(chat.clone(), entry);
-        Ok(NewChat { chat, folder: Some(real.to_string_lossy().into_owned()) })
+        Ok(NewChat { chat, folder: Some(real.to_string_lossy().into_owned()), folder_skipped: None, own_folder: false })
     }
 
-    /// The app's saved folder chats, newest first: in the record, listed by Codex in their folder (so saved, with
-    /// that folder as `cwd`), and the folder passes rule 3 again
-    pub(super) fn folder_list(self: &Arc<Self>, since: u64) -> Result<FolderList, ErrorPayload> {
-        self.folder_list_within(since, FOLDER_LIST_BUDGET)
-    }
-
-    /// [`Chats::folder_list`] with paging allowed for `budget` in all
+    #[cfg(test)]
+    /// The app's saved folder chats that are not archived, newest first, with paging allowed for `budget` in all
     pub(super) fn folder_list_within(self: &Arc<Self>, since: u64, budget: Duration) -> Result<FolderList, ErrorPayload> {
         self.folder_list_filtered(since, budget, false)
     }
@@ -124,10 +115,12 @@ impl Chats {
             Err(_) if !claude.is_empty() => FolderList { chats: vec![], partial: true },
             Err(e) => return Err(e),
         };
+        self.under_screen_ids(list.chats.iter_mut().map(|c| &mut c.info));
         if !claude.is_empty() {
             list.chats.extend(claude);
             list.chats.sort_by_key(|c| std::cmp::Reverse(c.info.updated_at));
         }
+        self.mark_bots(list.chats.iter_mut().map(|c| &mut c.info));
         Ok(list)
     }
 
@@ -196,11 +189,12 @@ impl Chats {
     /// Opens a recorded folder chat (rule 3 again, a new folder process, its settings checked).
     /// When `retry_sign_in` is true, a signed-out folder process is retired and replaced.
     pub(super) fn open_folder_with(&self, chat: &str, since: u64, retry_sign_in: bool, emit: impl Fn(ClosedPayload) + Send + Sync + 'static) -> Result<Opened, ErrorPayload> {
+        self.reclaim(chat)?;
         let in_chat = |e: CodexError| {
             let mut p = ErrorPayload::from(&e).in_chat(chat);
             if matches!(e, CodexError::FolderRefused(_)) {
                 // its folder was moved, replaced by a link or refused now: the screen names it with the reason (Tester #76)
-                p.path = self.workspace.as_ref().and_then(|ws| ws.record().folder_of(chat).ok().flatten()).map(|f| f.to_string_lossy().into_owned());
+                p.path = self.workspace.as_ref().and_then(|ws| ws.record().folder_of(&self.thread_of(chat).unwrap_or_else(|| chat.to_owned())).ok().flatten()).map(|f| f.to_string_lossy().into_owned());
             }
             p
         };
@@ -228,18 +222,26 @@ impl Chats {
             }
         }
         let turn = known.as_ref().map_or_else(Arc::default, |e| e.turn.clone());
-        let thread = known.as_ref().map_or_else(|| chat.to_owned(), |e| e.thread.lock().unwrap().clone());
+        // S33 I3: a thread that stands in for an unsaved chat is told what that chat's own bot may see, never Default's
+        let who = self.bot_of(chat);
+        self.serve(&turn, &who);
+        let thread = self.thread_of(chat).unwrap_or_else(|| chat.to_owned());
         let unsaved_folder = known.as_ref().filter(|e| !e.turn.saved()).and_then(|e| e.folder.as_ref().map(|(f, _)| f.clone()));
         let (conv, (folder, turns, new_thread)) = self
             .start_folder(since, |ws, handle| {
                 match ws.open_chat(&thread, turn.clone(), DEFAULT_TIMEOUT, handle) {
                     Err(CodexError::Missing) if unsaved_folder.is_some() => {
                         let folder = unsaved_folder.as_deref().expect("folder");
-                        ws.new_chat_in(folder, turn.clone(), DEFAULT_TIMEOUT, handle, |real| self.notes(Some(real))).map(|c| {
+                        ws.new_chat_in(folder, turn.clone(), DEFAULT_TIMEOUT, handle, |real| self.notes_for(Some(real), &who)).and_then(|c| {
                             let real = c.folder.clone();
                             let new_id = c.conversation.thread_id().to_owned();
+                            if let Err(e) = self.carry_bot(chat, &new_id) {
+                                c.conversation.close();
+                                let _ = ws.record().remove(&new_id);
+                                return Err(e);
+                            }
                             let _ = ws.record().remove(&thread);
-                            (c, (real, vec![], Some(new_id)))
+                            Ok((c, (real, vec![], Some(new_id))))
                         })
                     }
                     other => other.map(|(c, history)| {
@@ -266,8 +268,8 @@ impl Chats {
             }
             None => {
                 let approvals = self.approvals_for(chat, emit);
-                let entry = Entry { engine: EngineId::Codex, thread: Mutex::new(new_thread.unwrap_or_else(|| chat.to_owned())), conv: Mutex::new(Some((conv, since))), claude: None, claude_loaded: std::sync::atomic::AtomicBool::new(false), turn, turns: AtomicU64::new(0), folder: Some((folder, approvals)), claude_cards: None, suggestions: Mutex::default(), pick: Mutex::default(), told: AtomicU64::new(0) };
-                self.restore_pick(chat, &entry);
+                let entry = Entry { engine: EngineId::Codex, thread: Mutex::new(new_thread.unwrap_or_else(|| thread.clone())), conv: Mutex::new(Some((conv, since))), claude: None, claude_loaded: std::sync::atomic::AtomicBool::new(false), turn, turns: AtomicU64::new(0), folder: Some((folder, approvals)), claude_cards: None, suggestions: Mutex::default(), pick: Mutex::default(), told: AtomicU64::new(0), level: Mutex::default() };
+                self.restore_pick(&thread, &entry);
                 map.insert(chat.to_owned(), Arc::new(entry));
                 0
             }
@@ -294,10 +296,11 @@ impl Chats {
         let ws = self.workspace.as_ref()?;
         let mut tried: Vec<PathBuf> = vec![];
         for (_, folder) in ws.record().chats().ok()? {
-            if tried.contains(&folder) {
+            // S35: never a bot's own folder, by where it is: also after its bot is deleted
+            if tried.contains(&folder) || self.bots.as_ref().map_or_else(|| crate::bots::in_bot_folders(&folder), |b| b.never_last(&folder)) {
                 continue;
             }
-            if ws.guard().folder(&folder).ok().as_ref() == Some(&folder) {
+            if ws.guard().folder(&folder).ok().as_ref() == Some(&folder) && ws.codex_refusal(&folder).is_none() {
                 return Some(folder);
             }
             tried.push(folder);
@@ -308,10 +311,27 @@ impl Chats {
     /// True when `chat` is one of the app's recorded folder chats
     pub(super) fn is_folder_chat(&self, chat: &str) -> bool {
         self.entry(chat).is_some_and(|e| e.folder.is_some())
-            || self.workspace.as_ref().is_some_and(|ws| codex::valid_id(chat) && ws.record().location(chat).ok().flatten().is_some())
+            || self.workspace.as_ref().is_some_and(|ws| {
+                let thread = self.thread_of(chat).unwrap_or_else(|| chat.to_owned());
+                codex::valid_id(&thread) && ws.record().location(&thread).ok().flatten().is_some()
+            })
     }
 
     pub(super) fn manage(&self, chat: &str, since: u64, action: ChatCommand) -> Result<(), CodexError> {
+        // S33 I25: a deleted chat's `mcp.json` entry goes with it (its names, read before the chat is gone)
+        let deleted = matches!(action, ChatCommand::Delete { .. }).then(|| {
+            let key = self.key_of(chat);
+            [chat.to_owned(), self.thread_of(&key).unwrap_or_else(|| key.clone()), key]
+        });
+        let result = self.manage_one(chat, since, action);
+        // `NotListed` and `RecordUpdate`: the chat is gone from the app all the same
+        if let (Some(names), Some(bots), Ok(()) | Err(CodexError::NotListed | CodexError::RecordUpdate)) = (&deleted, &self.bots, &result) {
+            let _ = bots.drop_chat_mcp(names); // only names are left behind when this cannot be written
+        }
+        result
+    }
+
+    fn manage_one(&self, chat: &str, since: u64, action: ChatCommand) -> Result<(), CodexError> {
         if !codex::valid_id(chat) {
             return Err(CodexError::BadId);
         }
@@ -319,7 +339,7 @@ impl Chats {
         let indexed = self.index.get(&key).ok().flatten();
         // S18 L4: a Codex-home chat that changed engine is managed by its home thread, whichever session is open now
         let home = indexed.as_ref().filter(|r| r.engine == EngineId::Codex && !r.later.is_empty()).map(|r| r.native.clone());
-        let thread = home.clone().unwrap_or_else(|| self.entry(&key).map_or_else(|| key.clone(), |e| e.thread.lock().unwrap().clone()));
+        let thread = home.clone().unwrap_or_else(|| self.thread_of(&key).unwrap_or_else(|| key.clone()));
         let lock = self.open_lock(&self.lock_thread(&key, &thread));
         let _one = lock.lock().unwrap();
         if self.epoch() != since {
@@ -451,6 +471,11 @@ impl Chats {
                 if let Some(claude) = gone.as_ref().and_then(|g| g.claude.as_ref()) {
                     claude.close(); // S18 L4: a Codex chat that changed engine may be in a Claude session
                 }
+                match action {
+                    ChatCommand::Archive if home.is_none() && thread != key => drop(self.stood.lock().unwrap().insert(key.clone(), thread.clone())),
+                    ChatCommand::Delete { .. } => drop(self.stood.lock().unwrap().remove(&key)),
+                    _ => {}
+                }
                 match (&action, &gone) {
                     // under Codex's own thread id: the screen's id may be one of a chat that a new thread stands in for
                     (ChatCommand::Archive, Some(gone)) => self.park_pick(&thread, gone),
@@ -499,6 +524,34 @@ impl Chats {
         }
     }
 
+    /// S33: tells each listed chat its bot (`assign.json`). Reads nothing when there is no `bots/` folder; a refused file marks none
+    /// (the list is not where rights are decided: `Bots::who` is).
+    fn mark_bots<'a>(&self, infos: impl Iterator<Item = &'a mut ChatInfo>) {
+        let Some(bots) = &self.bots else { return };
+        let assigned = bots.assigned();
+        if assigned.is_empty() {
+            return;
+        }
+        for info in infos {
+            info.bot = assigned.get(&info.chat).cloned();
+        }
+    }
+
+    /// A chat that stands in for another (see `Entry`) shows under the id the screen knows: in the chat list and the folder list
+    fn under_screen_ids<'a>(&self, infos: impl Iterator<Item = &'a mut ChatInfo>) {
+        let mut stand_ins: HashMap<String, String> = self.stood.lock().unwrap().iter().map(|(key, thread)| (thread.clone(), key.clone())).collect();
+        stand_ins.extend(self.chats.lock().unwrap().iter().filter_map(|(key, e)| {
+            let thread = e.thread.lock().unwrap().clone();
+            (thread != *key).then(|| (thread, key.clone()))
+        }));
+        for info in infos {
+            if let Some(key) = stand_ins.get(&info.chat) {
+                info.chat = key.clone();
+            }
+        }
+    }
+
+    #[cfg(test)]
     pub(super) fn list(&self, cursor: Option<&str>, since: u64) -> Result<ChatPage, ErrorPayload> {
         self.list_filtered(cursor, since, false)
     }
@@ -518,22 +571,7 @@ impl Chats {
                 c.now = rows.iter().find(|e| e.chat == c.chat && !e.later.is_empty()).map(|e| e.active().0);
             }
         }
-        // a chat that stands in for another (see `Entry`) shows under the id the screen knows
-        let stand_ins: HashMap<String, String> = self
-            .chats
-            .lock()
-            .unwrap()
-            .iter()
-            .filter_map(|(key, e)| {
-                let thread = e.thread.lock().unwrap().clone();
-                (thread != *key).then(|| (thread, key.clone()))
-            })
-            .collect();
-        for c in &mut list {
-            if let Some(key) = stand_ins.get(&c.chat) {
-                c.chat = key.clone();
-            }
-        }
+        self.under_screen_ids(list.iter_mut());
         if cursor.is_none() {
             let mut more = self.claude_list_rows(archived);
             if !archived {
@@ -544,6 +582,7 @@ impl Chats {
                 list.sort_by_key(|c| std::cmp::Reverse(c.updated_at));
             }
         }
+        self.mark_bots(list.iter_mut());
         Ok(ChatPage { chats: list, next })
     }
 
@@ -589,7 +628,7 @@ impl Chats {
                 EngineId::Codex => active.get(native).cloned(),
             };
             // a session that cannot be read is still listed, with no title: the chat must stay deletable
-            let mut info = summary.unwrap_or(ChatInfo { chat: String::new(), title: String::new(), created_at: 0, updated_at: 0, engine: EngineId::Codex, now: None });
+            let mut info = summary.unwrap_or(ChatInfo { chat: String::new(), title: String::new(), created_at: 0, updated_at: 0, engine: EngineId::Codex, now: None, bot: None });
             info.chat.clone_from(&row.chat);
             info.engine = EngineId::Codex;
             info.now = Some(engine);
@@ -607,13 +646,14 @@ impl Chats {
 
     /// [`Chats::open`]; `emit` tells the screen when a saved Claude folder chat's card closes
     pub(super) fn open_with(&self, chat: &str, since: u64, emit: impl Fn(ClosedPayload) + Send + Sync + 'static) -> Result<Opened, ErrorPayload> {
+        self.reclaim(chat)?;
         let key = self.key_of(chat);
         if self.is_claude_chat(&key) {
             return self.open_claude(&key, since, emit);
         }
         let loaded = |entry: &Entry| Opened { chat: key.clone(), loaded: true, turns: vec![], last_turn: entry.turns.load(Ordering::SeqCst), folder: None, engine: None, model: None, earlier: vec![] };
         let open_in = |entry: &Entry| entry.live_since(since).map_err(|e| ErrorPayload::from(&e).in_chat(&key)).map(|c| c.is_some());
-        let thread = self.entry(&key).map_or_else(|| self.codex_native(&key), |e| e.thread.lock().unwrap().clone());
+        let thread = self.thread_of(&key).unwrap_or_else(|| self.codex_native(&key));
         // one lock for the chat, the same a delete takes (`manage`): its home thread, whichever session is open now
         let lock = self.open_lock(&self.lock_thread(&key, &thread));
         let _one = lock.lock().unwrap();

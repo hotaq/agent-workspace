@@ -39,6 +39,8 @@ impl CanonicalFolder {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FolderRefusal {
     CannotCheck,
+    /// Nothing is at the path (NotFound only; any other failure to look is `CannotCheck`)
+    Missing,
     NotDirectory,
     Symlink,
     NotOwned,
@@ -48,12 +50,17 @@ pub enum FolderRefusal {
     AppData,
     Temporary,
     System,
+    /// I102: not about the chosen folder: a folder the guard keeps from Codex has a name Codex would read as a pattern
+    PrivateName,
+    /// The chosen folder's path has a character Codex reads as a pattern (Codex only)
+    PatternName,
 }
 
 impl std::fmt::Display for FolderRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::CannotCheck => "This folder couldn't be checked.",
+            Self::Missing => "This folder can't be found.",
             Self::NotDirectory => "Choose a folder.",
             Self::Symlink => "Symbolic links can't be used as a work folder.",
             Self::NotOwned => "Choose a folder you own.",
@@ -65,6 +72,8 @@ impl std::fmt::Display for FolderRefusal {
             }
             Self::Temporary => "System temporary folders can't be used.",
             Self::System => "System folders can't be used.",
+            Self::PrivateName => "Codex can't start here: a private folder in your home folder has a name Thoth can't protect.",
+            Self::PatternName => "Codex can't work in a folder whose path has [ ] * ? { } or \\. Rename it, or choose another folder.",
         })
     }
 }
@@ -74,6 +83,7 @@ impl FolderRefusal {
     pub fn code(self) -> &'static str {
         match self {
             Self::CannotCheck => "cannot_check",
+            Self::Missing => "missing",
             Self::NotDirectory => "not_directory",
             Self::Symlink => "symlink",
             Self::NotOwned => "not_owned",
@@ -83,6 +93,8 @@ impl FolderRefusal {
             Self::AppData => "app_data",
             Self::Temporary => "temporary",
             Self::System => "system",
+            Self::PrivateName => "private_name",
+            Self::PatternName => "pattern_name",
         }
     }
 }
@@ -168,7 +180,7 @@ fn check_folder_with(
 
     // A trailing slash or /. would make lstat follow a link. Keep .. for the filesystem.
     let path = path.components().collect::<PathBuf>();
-    let original = fs::symlink_metadata(&path).map_err(|_| CannotCheck)?;
+    let original = fs::symlink_metadata(&path).map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { Missing } else { CannotCheck })?;
     if original.file_type().is_symlink() {
         return Err(Symlink);
     }
@@ -383,10 +395,12 @@ mod tests {
             f.check(&alias.join("child")),
             Err(FolderRefusal::HiddenHome)
         );
+        // not there is said as such; any other failure to look (here: a file on the way) is not
         assert_eq!(
             f.check(&allowed.join("missing")),
-            Err(FolderRefusal::CannotCheck)
+            Err(FolderRefusal::Missing)
         );
+        assert_eq!(f.check(&file.join("inner")), Err(FolderRefusal::CannotCheck));
     }
 
     #[test]

@@ -1,5 +1,7 @@
 // What the screen needs from Tauri (S3 commands and events) and the copy for each error kind (spec.md 5; words in copy.ts).
 import { type GroupKey, T } from "../../copy/strings.ts";
+import { B } from "../../copy/bots.ts";
+import { refusedWhy } from "../folder/folder.ts";
 import type { ActivityPayload } from "../folder/folder.ts";
 
 /** `chat_*` commands reject with this (S3 `ErrorPayload`); `message` is English for logs and never shown.
@@ -95,15 +97,20 @@ const COPY: Record<string, ErrorCopy> = {
   turn_failed: { ...E.turn_failed, action: "resend", label: E.resend },
   text_too_long: { ...E.text_too_long, action: "none" },
 };
+/** S33 M1: a bot's chat was not made */
+COPY.bot_unsafe = { title: B.cantStart, body: B.unsafe, action: "start", label: E.retry };
+COPY.bots_unavailable = { title: B.cantStart, body: B.listFailed, action: "start", label: E.retry };
 const OTHER: ErrorCopy = { ...E.other, action: "start", label: E.restart };
 
 export const OPEN_AGAIN = E.openAgain;
-/** S8: opening a saved chat failed for one of these. No button: trying again gives the same answer (UX/UI, #53) */
+/** S8: opening a saved chat failed for one of these. No button where trying again gives the same answer (UX/UI, #53) */
 const OPEN: Record<string, ErrorCopy> = {
   missing: { title: E.openTitle, body: E.missing, action: "none" },
   not_ours: { title: E.openTitle, body: E.notOurs, action: "none" },
   bad_id: { title: E.openTitle, body: E.notOurs, action: "none" },
   unsafe: { title: E.openTitle, body: E.unsafe, action: "none" },
+  // the page loaded again while this chat was answering: it opens, with all its turns, once the reply has ended
+  still_answering: { title: E.openTitle, body: E.stillAnswering, action: "start", label: E.retry },
 };
 
 /**
@@ -120,6 +127,8 @@ export function errorCopy(kind: string, opening = false, why?: string, path?: st
   }
   // other kinds (timeout, Codex stopped, …) while opening: the chat is still on this Mac; try again
   if (opening) return { title: E.openTitle, body: OPEN_AGAIN, action: "start", label: E.retry };
+  // I93: the folder is checked before every message; the text was not sent, and it is not Codex that is broken
+  if (kind === "folder_refused") return { title: E.folderGoneTitle, body: E.folderGone(refusedWhy({ kind, why })), action: "resend", label: E.resend };
   if (kind === "context_lost") return { ...T.claude.closed.lost, action: "none" };
   if (kind === "claude_stop_failed") return { ...T.claude.closed.stopfail, action: "none" };
   if (kind === "claude_start_failed") return { ...T.claude.startFailedCard, action: "resend", label: E.resend };
@@ -201,11 +210,15 @@ export function queueLines(a: QueuePart[], b: QueuePart[]): QueuePart[] {
 
 /** Saved chats (S8) */
 /** `folder`: a saved folder chat's folder (S10, from `chat_folders`); `engine`: missing means Codex */
-export type ChatRow = { chat: string; title: string; createdAt: number; updatedAt: number; folder?: string; engine?: "codex" | "claude"; now?: "codex" | "claude" };
+export type ChatRow = { chat: string; title: string; createdAt: number; updatedAt: number; folder?: string; engine?: "codex" | "claude"; now?: "codex" | "claude"; bot?: string };
 /** S10: a saved folder chat's steps come back as `step` items, each the activity its live end sent */
 export type HistoryTurn = { status: string; items: ({ kind: "user" | "steer" | "answer"; text: string } | { kind: "step"; text: string; step: Omit<ActivityPayload, "chat" | "turn"> })[] };
 /** `folder`: a folder chat's folder (S10); `engine` and `model`: a saved Claude chat's */
-export type Opened = { chat: string; loaded: boolean; turns: HistoryTurn[]; lastTurn: number; folder?: string; engine?: "codex" | "claude"; model?: string; earlier?: { engine: "codex" | "claude"; turns: HistoryTurn[] }[] };
+/** Why a chat has no folder of its bot's (S33 F1, S35) */
+export type FolderSkipped = { kind?: string; why?: string; path?: string };
+/** S35 `default_folder`: Default's own folder, once made, and why this engine will not get it */
+export type DefaultFolder = { path?: string; skipped?: FolderSkipped };
+export type Opened = { chat: string; loaded: boolean; turns: HistoryTurn[]; lastTurn: number; folder?: string; folderSkipped?: FolderSkipped; /** S35: `folder` is the bot's own */ ownFolder?: boolean; engine?: "codex" | "claude"; model?: string; earlier?: { engine: "codex" | "claude"; turns: HistoryTurn[] }[] };
 /** S24 `chat_capabilities`: what a message sent in a running turn does. `midturn`: it joins the answer (Enter) and can also queue (Tab);
  *  `queue`: it waits and goes as the next turn (Tab only); `unavailable`: neither */
 export type SteerMode = "midturn" | "queue" | "unavailable";

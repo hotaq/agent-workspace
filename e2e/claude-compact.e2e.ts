@@ -2,7 +2,7 @@
 // The row is open, the pending line, the divider with the ring, each way it can end, and the rows and lines that wait or refuse.
 // Sample text only. SHOTS_DIR keeps a screenshot of each state (file names start with "S25-mock").
 import { expect, test, type Page } from "@playwright/test";
-import { emit, fakeTauri, settle } from "./fake-tauri.ts";
+import { emit, fakeTauri, settle, openChats } from "./fake-tauri.ts";
 
 const SHOTS = process.env.SHOTS_DIR;
 const pane = "section.pane:not([hidden])";
@@ -22,7 +22,7 @@ async function open(page: Page, width: number, { folder, hold = false }: { folde
   await settle(page, "chat_list", true, { chats: [{ chat: "c", title: "A saved Claude chat", createdAt: at, updatedAt: at, engine: "claude", ...(folder ? { folder } : {}) }], next: null });
   await settle(page, "chat_folders", true, { chats: [], partial: false });
   await settle(page, "chat_new", true, { chat: "c1" });
-  if (width === 420) await page.locator("button.list-toggle:visible").click();
+  await openChats(page);
   await page.locator('li[data-managed-chat="c"] button.row').click();
   if (hold) return;
   const turns = [{ status: "completed", items: [{ kind: "user", text: "Summarise the demo table" }, { kind: "answer", text: "Here is the summary." }] }];

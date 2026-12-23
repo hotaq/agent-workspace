@@ -51,16 +51,158 @@ pub(super) fn closed_emitter<R: Runtime>(app: &AppHandle<R>) -> impl Fn(ClosedPa
     move |payload| drop(app.emit(APPROVAL_CLOSED, payload))
 }
 
+/// A new chat. S33 B1: `bot` is the one place a caller names a bot. Rust checks it is `default` or in `bots.json` (an
+/// unknown id is refused, never turned into Default) before the chat is made, and writes `assign.json` before the id
+/// reaches the screen, so the chat cannot send before it is tied. `default`, or no `bot`, writes nothing (G1). A chat
+/// made to `replace` one is its bot's (I14). `no_folder`: the owner chose no folder, so the bot's own is not used.
 #[tauri::command]
-pub async fn chat_new<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>>, folder: Option<String>, last: Option<bool>, engine: Option<String>, model: Option<String>, retry_sign_in: Option<bool>, replace: Option<String>) -> Result<NewChat, ErrorPayload> {
+pub async fn chat_new<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>>, folder: Option<String>, last: Option<bool>, engine: Option<String>, model: Option<String>, retry_sign_in: Option<bool>, replace: Option<String>, bot: Option<String>, no_folder: Option<bool>, own_folder: Option<bool>) -> Result<NewChat, ErrorPayload> {
+    let bot = match replace.clone() {
+        Some(old) => {
+            let c = chats(&state);
+            // L1: strict read. A refused `assign.json` is `bot_unsafe`, never "Default", so the new chat keeps no wrong owner
+            let owner = work(move || match c.bots() {
+                Some(b) => b.assignments().map(|mut all| all.remove(&old)).map_err(|e| crate::bots::payload(&e)),
+                None => Ok(None),
+            })
+            .await?;
+            replaced_bot(owner, bot)?
+        }
+        None => bot,
+    };
+    let Some(bot) = bot.filter(|b| b != crate::bots::DEFAULT_ID) else {
+        if own_folder == Some(true) {
+            return default_chat(app, state, engine, model, retry_sign_in, replace).await;
+        }
+        return chat_made(app, state, folder, last, engine, model, retry_sign_in, replace, None).await;
+    };
+    let chats = chats(&state);
+    let (c, id) = (chats.clone(), bot.clone());
+    let own = work(move || {
+        let bots = c.bots().ok_or_else(crate::bots::unavailable)?;
+        bots.check_new(&id).and_then(|()| bots.find(&id)).map_err(|e| crate::bots::payload(&e))
+    })
+    .await?;
+    // S33: the bot's defaults, only for what the owner did not choose; a replaced chat keeps the choice that replaces it
+    let fresh = replace.is_none();
+    let engine = engine.or_else(|| own.engine.clone().filter(|_| fresh));
+    let claude = engine.as_deref() == Some("claude");
+    // its model and thinking level belong to its engine (Codex when it names none)
+    let same = fresh && claude == (own.engine.as_deref() == Some("claude"));
+    let own_model = own.model.clone().filter(|m| same && (!claude || crate::engine::claude::protocol::MODELS.contains(&m.as_str())));
+    let own_effort = own.effort.clone().filter(|_| same && model.is_none()); // a model the owner names drops the bot's level
+    // a Claude chat must name its model: Sonnet when neither the owner nor the bot does
+    let model = model.or_else(|| own_model.clone()).or_else(|| (claude && fresh).then(|| crate::engine::claude::protocol::MODELS[1].to_owned()));
+    // F1: the owner's folder, else the bot's project folder, else (S35) the bot's own, made now (same guard; refused or held
+    // elsewhere: none, and why). A bot chat never takes `last`, which is the newest folder of any chat
+    // (`own_folder`: the empty chat that is replaced by another engine's had the bot's own, and asks for it again)
+    let wants = (fresh || own_folder == Some(true)) && folder.is_none() && no_folder != Some(true);
+    let mut theirs = own.folder.clone().filter(|_| wants);
+    let project = theirs.is_some();
+    let mut skipped = None;
+    if wants && !project {
+        let (c, id) = (chats.clone(), bot.clone());
+        match work(move || c.bots().ok_or_else(crate::bots::unavailable)?.home_folder(&id)).await {
+            Ok(home) => theirs = home,
+            Err(why) if why.kind == "bot_folder" => skipped = Some(why),
+            Err(e) => return Err(e),
+        }
+    }
+    let from_bot = theirs.is_some();
+    let made = chat_made(app.clone(), state.clone(), folder.or(theirs), None, engine.clone(), model.clone(), retry_sign_in, replace.clone(), Some(bot.clone())).await;
+    let mut made = match made {
+        Err(why) if from_bot && matches!(why.kind, "folder_refused" | "folder_in_use") => {
+            // the screen has words for a project folder's own refusal; for the bot's own folder the reason is one of five
+            let why = if project { why } else { own_reason(why) };
+            NewChat { folder_skipped: Some(why), ..chat_made(app, state, None, None, engine, model.clone(), retry_sign_in, replace, None).await? }
+        }
+        made => made?,
+    };
+    made.folder_skipped = made.folder_skipped.or(skipped);
+    let (c, id, of) = (chats.clone(), made.chat.clone(), bot.clone());
+    let bound = work(move || {
+        let bots = c.bots().ok_or_else(crate::bots::unavailable)?;
+        bots.bind(&id, &of).map_err(|e| crate::bots::payload(&e))?;
+        Ok(bots.homes().ok().and_then(|mut all| all.remove(&of)))
+    })
+    .await;
+    match bound {
+        // S35: the screen is told when the folder is the bot's own
+        Ok(home) => made.own_folder = made.folder.is_some() && made.folder == home,
+        Err(e) => {
+            // never a chat left as Default: the new chat is let go, and its id is never returned. When its index row cannot be removed
+            // (I4), that is said: the chat stays in the list and the owner can delete it. It has no bot then (a plain chat), except
+            // when `assign.json` was written and `mcp.json` was not: that one is the bot's chat with no server (I27).
+            let id = made.chat;
+            let gone = work(move || Ok(chats.discard_new(&id))).await.unwrap_or(false);
+            return Err(if gone { e } else { crate::bots::payload_chat_left() });
+        }
+    }
+    // S33: the new chat was told its notes before its bot was known: it is told again, with the bot's own memories, before its first message
+    chats.told_again(&made.chat);
+    chats.bot_pick(&made.chat, own_model.filter(|m| model.as_ref() == Some(m)).as_deref(), own_effort.as_deref());
+    Ok(made)
+}
+
+/// The screen has words for a project folder's own refusal; for a bot's own folder the reason is one of five, or (I104)
+/// a refusal for a name, which keeps its own
+fn own_reason(why: ErrorPayload) -> ErrorPayload {
+    match (why.kind, why.why) {
+        (_, Some("private_name" | "pattern_name")) => why,
+        ("folder_in_use", _) => crate::bots::no_home("in_use", None),
+        ("folder_refused", _) => crate::bots::no_home("make", None),
+        _ => why,
+    }
+}
+
+/// S35: Default's first send. Its own folder is made now and the chat works in it; else there is no chat, the reason
+/// comes back and the message stays in the box.
+async fn default_chat<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>>, engine: Option<String>, model: Option<String>, retry_sign_in: Option<bool>, replace: Option<String>) -> Result<NewChat, ErrorPayload> {
+    let c = chats(&state);
+    let home = work(move || c.bots().ok_or_else(crate::bots::unavailable)?.home_folder(crate::bots::DEFAULT_ID)).await?;
+    let Some(home) = home else { return Err(crate::bots::no_home("make", None)) };
+    let made = chat_made(app, state, Some(home), None, engine, model, retry_sign_in, replace, None).await;
+    made.map(|made| NewChat { own_folder: true, ..made }).map_err(own_reason)
+}
+
+/// `default_folder`'s answer: the folder once it is made, and why this engine will not get it
+#[derive(serde::Serialize)]
+pub struct DefaultFolder {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    skipped: Option<ErrorPayload>,
+}
+
+/// S35: what a Default chat with no message yet may say about its own folder; `null`: Default has none here. Asking makes
+/// and starts nothing.
+#[tauri::command]
+pub async fn default_folder(state: State<'_, Arc<Chats>>, engine: Option<String>) -> Result<Option<DefaultFolder>, ErrorPayload> {
+    let chats = chats(&state);
+    let engine = if engine.as_deref() == Some("claude") { EngineId::Claude } else { EngineId::Codex };
+    work(move || {
+        let Some(bots) = chats.bots().filter(|_| chats.workspace().is_ok()) else { return Ok(None) };
+        Ok(bots.default_home().map(|home| match home {
+            Err(why) => DefaultFolder { path: None, skipped: Some(why) },
+            Ok(path) => {
+                let held = path.as_deref().is_some_and(|p| chats.folder_provider(Path::new(p)).ok().flatten().is_some_and(|by| by != engine));
+                DefaultFolder { skipped: held.then(|| crate::bots::no_home("in_use", None)), path }
+            }
+        }))
+    })
+    .await
+}
+
+async fn chat_made<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>>, folder: Option<String>, last: Option<bool>, engine: Option<String>, model: Option<String>, retry_sign_in: Option<bool>, replace: Option<String>, bot: Option<String>) -> Result<NewChat, ErrorPayload> {
     let chats = chats(&state);
     let since = chats.epoch();
     work(move || {
         // S16: an empty Claude chat goes back to Codex, or to another Claude model (a text chat in the same pane)
         if let Some(old) = replace.as_deref() {
             // S17: the empty chat becomes a Claude chat in a folder (the folder is checked and the old chat let go there)
-            if let (Some(folder), None, Some("claude")) = (folder.as_deref(), last, engine.as_deref()) {
-                return chats.replace_empty_with_claude_folder(old, &PathBuf::from(folder), since, model.as_deref(), closed_emitter(&app));
+            // S35: also an empty Codex folder chat whose bot's folder Claude cannot have: a Claude chat without one
+            if last.is_none() && engine.as_deref() == Some("claude") && (folder.is_some() || chats.is_folder_chat(old)) {
+                return chats.replace_empty_with_claude(old, folder.as_deref().map(Path::new), since, model.as_deref(), closed_emitter(&app));
             }
             if folder.is_some() || last == Some(true) || engine.as_deref().is_some_and(|e| e != "codex" && e != "claude") {
                 return Err(claude::error("claude_text_only", "Only a text chat can replace an empty Claude chat"));
@@ -83,7 +225,11 @@ pub async fn chat_new<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>
         // `last`: the folder of the newest folder chat, if it still passes rule 3; else a text-only chat (S10 default)
         let folder = folder.map(PathBuf::from).or_else(|| last.unwrap_or(false).then(|| chats.last_folder()).flatten());
         match folder {
-            Some(folder) => chats.new_folder_chat(&folder, since, closed_emitter(&app)),
+            Some(folder) => {
+                // I84: known before the first process starts. No id is no chat's: Default, or `NoBot` while a bot file is refused
+                let who = bot.map_or_else(|| chats.bot_of(""), crate::bots::Who::Bot);
+                chats.new_folder_chat(&folder, &who, since, closed_emitter(&app))
+            }
             None => {
                 if retry_sign_in == Some(true) { chats.retry_sign_in(since); }
                 chats.new_chat(since)
@@ -134,10 +280,7 @@ pub async fn chat_check_account(state: State<'_, Arc<Chats>>, chat: String) -> R
 pub async fn chat_folders(state: State<'_, Arc<Chats>>, archived: Option<bool>) -> Result<FolderList, ErrorPayload> {
     let chats = chats(&state);
     let since = chats.epoch();
-    work(move || {
-        if archived == Some(true) { chats.folder_list_filtered(since, FOLDER_LIST_BUDGET, true) }
-        else { chats.folder_list(since) }
-    }).await
+    work(move || chats.screen_folders(since, archived == Some(true))).await
 }
 
 /// "Choose folder…" (S10, owner: tauri-plugin-dialog from Rust only): the native folder dialog, then rule 3 on the
@@ -169,7 +312,7 @@ pub fn chat_approve(state: State<'_, Arc<Chats>>, chat: String, turn: u64, nonce
 pub async fn chat_list(state: State<'_, Arc<Chats>>, cursor: Option<String>, archived: Option<bool>) -> Result<ChatPage, ErrorPayload> {
     let chats = chats(&state);
     let since = chats.epoch();
-    work(move || if archived == Some(true) { chats.list_filtered(cursor.as_deref(), since, true) } else { chats.list(cursor.as_deref(), since) }).await
+    work(move || chats.screen_list(cursor.as_deref(), since, archived == Some(true))).await
 }
 
 pub(super) async fn manage(state: State<'_, Arc<Chats>>, chat: String, action: ChatCommand) -> Result<(), ErrorPayload> {
@@ -226,9 +369,14 @@ pub async fn chat_send<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats
     let since = chats.epoch();
     let entry = chats.entry(&chat).ok_or_else(|| not_open().in_chat(&chat))?;
     chats.refresh_empty(); // S32: before this chat's first message, so it is told the notes as they are now
+    chats.serve(&entry.turn, &chats.bot_of(&chat)); // S33: the bot the memory tools of this message serve (from the chat's own record)
     let turn = entry.turns.fetch_add(1, Ordering::SeqCst) + 1;
     // reserved here, before the worker: a Stop that comes after this finds the turn (one before it is kept by number)
     let reserved = Chats::reserve(&entry, turn, &text);
+    // S33 DL3: after the turn is reserved, so a delete that marked the bot either is seen here or finds this turn
+    if let Some(refused) = chats.refused_deleting(&chat) {
+        return Err(refused);
+    }
     // S11: a Stop or release from here on drops this turn's suggestions. Taken here, before the turn starts (not when it ends):
     // a count read late would hide a Stop that came during the turn, and its cards would be offered (Security I29)
     let expiries = entry.expiries();
@@ -247,7 +395,8 @@ pub async fn chat_send<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats
             // none without a pick or a list. Read when `turn/start` goes out, after the chat was opened again (resumed),
             // so a list that failed meanwhile sends nothing.
             let picker = chats.clone();
-            guard.set_pick(Arc::new(move || picker.pick_for(chosen.as_ref())));
+            let of = Arc::downgrade(&entry); // S33: a bot's level still waiting for its model
+            guard.set_pick(Arc::new(move || of.upgrade().and_then(|e| picker.bot_level(&e)).or_else(|| picker.pick_for(chosen.as_ref()))));
             // S18 L2: the notes this chat's bot may have go in with the turn (nothing without a vault)
             if let Some(source) = chats.note_source(&chat, EngineId::Codex, &text) {
                 guard.set_notes(source);
@@ -317,6 +466,9 @@ pub async fn chat_compact<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Ch
     let since = chats.epoch();
     let entry = chats.entry(&chat).ok_or_else(|| not_open().in_chat(&chat))?;
     let turn = entry.turns.load(Ordering::SeqCst);
+    if let Some(refused) = chats.refused_deleting(&chat) {
+        return Err(refused);
+    }
     work(move || {
         if entry.engine == EngineId::Claude {
             let compacted = || drop(app.emit(COMPACTED, CompactedPayload { chat: chat.clone(), turn }));
@@ -348,12 +500,16 @@ pub fn chat_capabilities() -> SteerModes {
 #[tauri::command]
 pub async fn chat_steer(state: State<'_, Arc<Chats>>, chat: String, text: String, turn: u64) -> Result<Steered, ErrorPayload> {
     let entry = chats(&state).entry(&chat).ok_or_else(not_open)?;
+    if let Some(refused) = chats(&state).refused_deleting(&chat) {
+        return Err(refused);
+    }
     if entry.engine.steer() != Steer::Midturn { return Err(claude::error("claude_unsupported", "Claude cannot steer an active answer")); }
     // S19: turn 0 is a manual compaction's label (the screen numbers its messages from 1): a steer for it is refused as
     // busy, like a compaction during a turn, and never reaches Codex (Security I24)
     if turn == 0 { return Err(ErrorPayload::from(&CodexError::Busy)); }
     let Some(conv) = entry.live() else { return Err(ErrorPayload::from(&CodexError::NotRunning)) };
-    work(move || conv.steer(turn, &text, STEER_TIMEOUT).map(|s| Steered { turn: s.turn, after: s.after }).map_err(|e| ErrorPayload::from(&e))).await
+    let chats = chats(&state);
+    work(move || chats.codex_folder_still(&entry).and_then(|()| conv.steer(turn, &text, STEER_TIMEOUT)).map(|s| Steered { turn: s.turn, after: s.after }).map_err(|e| ErrorPayload::from(&e))).await
 }
 
 /// How long listing a chat's MCP servers may take (31 ms on the real Codex; it never waits for a server to start)
@@ -365,7 +521,15 @@ pub(super) const MCP_LIST_TIMEOUT: Duration = Duration::from_secs(5);
 pub async fn chat_mcp_servers(state: State<'_, Arc<Chats>>, chat: String) -> Result<Vec<codex::McpServer>, ErrorPayload> {
     let entry = chats(&state).entry(&chat).filter(|e| e.folder.is_some()).ok_or_else(not_open)?;
     let Some(conv) = entry.live() else { return Err(ErrorPayload::from(&CodexError::NotRunning)) };
-    work(move || conv.mcp_servers(MCP_LIST_TIMEOUT).map_err(|e| ErrorPayload::from(&e))).await
+    let chats = chats(&state);
+    work(move || {
+        // I89: a chat that started with none of the owner's servers lists none, and Codex is not asked
+        if !chats.owners_servers(&entry, &chat) {
+            return Ok(vec![]);
+        }
+        conv.mcp_servers(MCP_LIST_TIMEOUT).map_err(|e| ErrorPayload::from(&e))
+    })
+    .await
 }
 
 /// The models Codex lists (S14): asks Codex now and keeps the answer as the latest list
@@ -390,12 +554,16 @@ pub async fn chat_model(state: State<'_, Arc<Chats>>, chat: String) -> Result<Ch
     let chats = chats(&state);
     let entry = chats.entry(&chat).ok_or_else(|| not_open().in_chat(&chat))?;
     if entry.engine == EngineId::Claude {
-        return chats.claude_chat_model(&entry).map_err(|e| e.in_chat(&chat));
+        let mut model = chats.claude_chat_model(&entry).map_err(|e| e.in_chat(&chat))?;
+        model.bot = chats.bot_model(&chat, true, model.in_use.as_ref().map(|u| u.model.as_str()));
+        return Ok(model);
     }
     work(move || {
-        let pick = chats.sendable_pick(&entry);
+        let pick = chats.bot_level(&entry).or_else(|| chats.sendable_pick(&entry));
         let in_use = entry.live().and_then(|conv| conv.in_use(MODELS_TIMEOUT));
-        Ok(ChatModel { pick, in_use })
+        let used = pick.as_ref().map(|p| p.model.as_str()).or(in_use.as_ref().map(|u| u.model.as_str()));
+        let bot = chats.bot_model(&chat, false, used);
+        Ok(ChatModel { pick, in_use, bot })
     })
     .await
 }

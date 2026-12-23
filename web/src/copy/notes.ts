@@ -48,6 +48,8 @@ export const N = {
   textField: "Note text",
   hint: (size: string) => `${size} · Markdown · [[ links a note`,
   cancel: "Cancel",
+  /** Closes a banner that only says what happened */
+  dismiss: "Dismiss",
   /** #183 I5: the shelf holds `n` drafts, the most; the editor stays open until this draft is saved or discarded */
   shelfFull: (n: number) => `You have ${n} notes with unsaved changes, the most Thoth can keep. Save this one, or discard its changes, to leave.`,
   discardChanges: "Discard changes",
@@ -57,17 +59,54 @@ export const N = {
   pickLabel: "Link to a note",
   pickNew: (q: string) => `New note “${q}”`,
   pickKeys: "↑↓ to choose · Enter links · Esc closes",
-  /** invoke error kinds (Dev 2, note_* commands): FIELD_ERRORS show under the text box; the rest in a banner that keeps the text */
+  /** A refused note, by the field that has to change. Never repeats what was typed */
+  fieldError: {
+    note_secret_detected: {
+      folder: "The Category looks like a key or token, so the note wasn’t saved. Bots read notes, so keep secrets out. Change the Category to save.",
+      title: "The Title looks like a key or token, so the note wasn’t saved. Bots read notes, so keep secrets out. Change the Title to save.",
+      tags: "A tag on this note looks like a key or token. Tags can’t be edited here: copy your text, remove the tag in the note’s file, then reopen the note.",
+      text: "Something in the Note text looks like a key or token, so the note wasn’t saved. Bots read notes, so keep secrets out. Remove that line to save.",
+    },
+    note_invalid: {
+      folder: "This Category can’t be used. Keep to 8 levels and 64 characters each, with no empty level and no leading dot, “:”, “\\” or hidden characters.",
+      title: "A note needs a Title of up to 200 characters, with no hidden characters. Change the Title to save.",
+      tags: "A tag on this note isn’t allowed. Tags can’t be edited here: copy your text, fix the tag in the note’s file, then reopen the note.",
+      text: "The Note text has a hidden control character. Remove it to save.",
+    },
+  } as Record<string, Record<string, string>>,
+  /** A note made for the owner that was not made: it has no box to mark, so the banner says it. A refused [[link]] names the
+   *  field and never repeats what was typed; Undo of a delete checks no text, so it fails only on the disk */
+  notMade: {
+    restored: "The note wasn’t restored. Try Undo again before you open anything else.",
+    linked: "The linked note wasn’t created",
+  },
+  notMadeWhy: {
+    note_secret_detected: {
+      folder: "its Category looks like a key or token",
+      title: "its Title looks like a key or token",
+    },
+    note_invalid: {
+      folder: "its Category can’t be used",
+      title: "its Title isn’t allowed",
+    },
+  } as Record<string, Record<string, string>>,
+  /** A linked note takes the Category of the note it was made from, so a refused one is that note's, not the new one's */
+  linkedFolderWhy: {
+    note_secret_detected: "it uses this note’s Category, which looks like a key or token",
+    note_invalid: "it uses this note’s Category, which can’t be used",
+  } as Record<string, string>,
+  /** invoke error kinds (Dev 2, note_* commands): a field's words show under it; the rest in a banner that keeps the text */
   error: {
-    note_secret_detected: "This looks like a key or token, so the note wasn’t saved. Bots read notes, so keep secrets out. Remove that line to save.",
+    note_secret_detected: "This looks like a key or token, so the note wasn’t saved. Bots read notes, so keep secrets out.",
     note_too_big: "A note is at most 128 KB. Split it into two notes to save.",
     note_duplicate_title: "Another note already has this title. Pick a different title to save.",
-    note_invalid: "A note needs a title. Add one to save.",
+    note_invalid: "Something in this note isn’t allowed, so it wasn’t saved.",
     note_conflict: "This note changed somewhere else since you opened it. Copy your text, then reopen the note.",
     note_not_found: "This note was deleted somewhere else. Copy your text to keep it.",
+    note_unreadable: "Thoth can’t use this note’s file. It’s still on disk, but there may be two copies of it, or it may be over 128 KB or damaged. Fix it in the Notes folder, then try again.",
     note_io: "The Notes folder can’t be written right now.",
     note_unsafe: "The Notes folder can’t be written right now.",
-    note_truncated: "The Notes folder is too big, or a folder in it is nested more than 8 levels deep, so notes can’t be saved. Remove some notes or flatten the folders, then try again.",
+    note_truncated: "The Notes folder is too big, or a folder in it is nested more than 8 levels deep, so notes can’t be saved and some can’t be opened. Their files are still on disk. Remove some notes or flatten the folders, then try again.",
     note_indexing: "Your notes are still being read. Try again in a moment.",
     access_unsafe: "Who sees what couldn’t be saved.",
   } as Record<string, string>,
@@ -96,6 +135,12 @@ export const N = {
   /** Security I5 (Lead's words): what a note sent to a chat leaves behind, and how to remove it (thread/delete
    *  removes the copy, archive keeps it) */
   copyKept: "Changes apply to new chats only. A note already sent to a chat stays in that chat's history on this Mac until you delete the chat (archiving keeps it).",
+  /** opening a note was refused for the folder: nothing was being written */
+  openFailed: "This note can’t be read right now.",
+  /** rows are listed, but something could not be seen */
+  someUnread: "Some notes can’t be read right now.",
+  /** I85: notes reached only through a link are never read, so their absence is said */
+  linked: "Some notes aren’t shown. Their files are links to other files, and Thoth doesn’t open those.",
   // empty and load error
   emptyTitle: "No notes yet",
   emptyBody: "Write down what your bots should know: how you like answers, project facts, checklists. Link notes with [[ ]]. A new note is hidden from every bot until you choose who sees it.",

@@ -32,7 +32,7 @@ for (const width of [1200, 420]) {
     await folderChat(page, width);
     const chip = page.locator(`${pane} button.folder`);
     await expect(chip).toHaveText("demo-app");
-    await expect(page.locator(`${pane} main .blank p`).first()).toContainText("in demo-app without asking");
+    await expect(page.locator(`${pane} main .blank p`).first()).toContainText("in demo-app, and can read other files on this Mac, without asking");
     await chip.click();
     const menu = page.getByRole("menu", { name: "Work folder" });
     await expect(menu).toBeVisible();

@@ -2,14 +2,13 @@
 //! engine adds it to the thread before the message (Codex: `thread/inject_items`), and the chat remembers which notes it
 //! has been sent, so a note comes again only when it changed. Nothing here lists, reads or writes notes for the screen:
 //! [`Vault::context`] supplies notes, [`Vault::first_hidden`] rechecks visibility before a switch.
+//! S33 N1: the rules are asked with the id of the chat's own bot ([`Chats::notes_agent`]).
 
 use super::*;
+use crate::bots::Who;
 use crate::codex::{NotesBlock, NotesSource};
-use crate::vault::access::{Access, Bot};
+use crate::vault::access::{Access, Bot, DEFAULT_AGENT};
 use crate::vault::Vault;
-
-/// The agent the chats belong to. L5 adds agents; until then every chat is this one.
-pub(super) const AGENT: &str = crate::vault::access::DEFAULT_AGENT;
 
 /// Where a chat finds the vault and the rules. `Notes` (L3) implements it, so the app has one vault.
 pub trait NoteSource: Send + Sync {
@@ -37,14 +36,26 @@ impl Chats {
         self
     }
 
+    /// S33 N1: the id `chat`'s note rules are asked with, from the chat's own record. Default keeps `default`, a bot uses its
+    /// own id; `None` (no bot right: unknown or deleting bot, or a refused store) is no notes at all.
+    fn notes_agent(&self, chat: &str) -> Option<String> {
+        match self.bot_of(chat) {
+            Who::Default => Some(DEFAULT_AGENT.to_owned()),
+            Who::Bot(id) => Some(id),
+            Who::NoBot => None,
+        }
+    }
+
     /// What a turn's notes block is read from, right before the engine sends the turn. The bot is made here, from the
     /// chat's own record (its engine and id), never from the screen or the model. `None` without a vault.
     pub(super) fn note_source(self: &Arc<Self>, chat: &str, engine: EngineId, query: &str) -> Option<NotesSource> {
         let notes = self.notes_from.clone()?;
         let (me, chat, query) = (self.clone(), chat.to_owned(), query.to_owned());
         Some(Arc::new(move || {
+            // read now, not when the send came in: a bot marked for delete since then gives nothing
+            let agent = me.notes_agent(&chat)?;
             let (vault, access) = (notes.vault(), notes.access());
-            let bot = Bot { agent: AGENT, engine: engine.as_str(), chat: &chat };
+            let bot = Bot { agent: &agent, engine: engine.as_str(), chat: &chat };
             let built = vault.context(&access, &bot, &query, &[], &me.memo.seen(&chat));
             if built.text.is_empty() {
                 return None;
@@ -67,10 +78,18 @@ impl Chats {
         let sent = row.note_ids().ok_or_else(unknown_history)?;
         if sent.is_empty() { return Ok(()); }
         let notes = self.notes_from.as_ref().ok_or_else(unknown_history)?;
-        let bot = Bot { agent: AGENT, engine: engine.as_str(), chat };
-        if let Some(id) = notes.vault().first_hidden(&notes.access(), &bot, &sent) {
+        let hidden = match self.notes_agent(chat) {
+            Some(agent) => notes.vault().first_hidden(&notes.access(), &Bot { agent: &agent, engine: engine.as_str(), chat }, &sent),
+            None => sent.first().cloned(), // no bot right: every note it was sent is one it may not see
+        };
+        if let Some(id) = hidden {
+            let refused = claude::error("engine_not_allowed", "Claude may not see a note this chat used");
+            // its file may be there but it is not in the list: no name, and no permission the owner could give
+            if notes.vault().unlisted(&id) {
+                return Err(ErrorPayload { why: Some("note_unlisted"), ..refused });
+            }
             let title = notes.title(&id).unwrap_or_else(|| "a note that was deleted".to_owned());
-            return Err(ErrorPayload { note: Some(title), ..claude::error("engine_not_allowed", "Claude may not see a note this chat used") });
+            return Err(ErrorPayload { note: Some(title), ..refused });
         }
         Ok(())
     }

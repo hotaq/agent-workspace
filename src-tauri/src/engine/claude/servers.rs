@@ -15,6 +15,8 @@
 //! No secret is ever written to argv, a log, the screen or an IPC reply: a value is read from its file into the child's
 //! environment and nowhere else; `Debug` is not derived for anything that holds one.
 use super::mcp;
+use crate::bots::{Bots, Who};
+use crate::settings::Settings;
 use crate::workspace::{Activity, plain};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -23,6 +25,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
@@ -224,15 +227,96 @@ pub(super) mod board {
     }
 }
 
+/// S33 (Security L1): the owner's saves and removals of server names in this run, numbered, so that a running chat sees one
+/// that left the entry as it was (removed and added again, or a new secret value)
+static CHANGES: std::sync::Mutex<(u64, BTreeMap<(PathBuf, String), u64>)> = std::sync::Mutex::new((0, BTreeMap::new()));
+
+fn changes() -> std::sync::MutexGuard<'static, (u64, BTreeMap<(PathBuf, String), u64>)> {
+    CHANGES.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The owner switched off, saved or removed `name` in the list of the app's data folder `data`: no open chat may call it
+/// again, and its program is ended in every chat that runs it, with a call that is under way (Security L1 and I28)
+pub(super) fn changed(data: &Path, name: &str) {
+    {
+        let mut all = changes();
+        all.0 += 1;
+        let at = all.0;
+        all.1.insert((data.to_path_buf(), name.to_owned()), at);
+    }
+    for run in running().iter_mut().filter(|run| run.data == data && run.name == name) {
+        run.ended.store(true, Ordering::SeqCst);
+        // SAFETY: a server leaves the list, under the lock held here, before it is reaped, so the group id is still ours.
+        unsafe { libc::kill(-run.group, libc::SIGKILL) };
+        // I38: the screen stops saying it runs now, not when the chat closes
+        if std::mem::take(&mut run.counted) {
+            board::running(&run.name, -1);
+        }
+    }
+}
+
+fn changed_since(data: &Path, name: &str, since: u64) -> bool {
+    changes().1.get(&(data.to_path_buf(), name.to_owned())).is_some_and(|at| *at > since)
+}
+
+/// One server program that runs now, in some chat
+struct Run {
+    data: PathBuf,
+    name: String,
+    group: libc::pid_t,
+    ended: Arc<AtomicBool>,
+    /// on the status board as running (set once the handshake passed)
+    counted: bool,
+}
+
+static RUNNING: std::sync::Mutex<Vec<Run>> = std::sync::Mutex::new(Vec::new());
+
+fn running() -> std::sync::MutexGuard<'static, Vec<Run>> {
+    RUNNING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Puts a program just started on the list [`changed`] ends from. `None`: the name changed after `since` (while the
+/// program was being prepared), so it must not run.
+fn track(data: &Path, name: &str, group: libc::pid_t, since: u64) -> Option<Arc<AtomicBool>> {
+    let mut all = running();
+    if changed_since(data, name, since) {
+        return None;
+    }
+    let ended = Arc::new(AtomicBool::new(false));
+    all.push(Run { data: data.to_path_buf(), name: name.to_owned(), group, ended: ended.clone(), counted: false });
+    Some(ended)
+}
+
+/// A call that [`Bridge::may_use`] refuses: what the model is told
+pub(super) const NOT_ANY_MORE: &str = "This server can no longer be used in this chat.";
+
+/// S33 P1 to P3: the names of the owner's list `chat` may use, as the disk says now. Default: all (`None`). A bot chat: what
+/// its bot had when the chat was made. No bot right (an unknown or deleting bot, a refused store): none.
+fn own(data: &Path, chat: &str) -> Option<Vec<String>> {
+    let bots = Bots::at(data);
+    match bots.who(chat) {
+        Who::Default => None,
+        Who::Bot(_) => Some(bots.chat_mcp(chat)),
+        Who::NoBot => Some(Vec::new()),
+    }
+}
+
+/// The entry of `name` without its switch
+fn entry(list: &Value, name: &str) -> Option<Value> {
+    let mut entry = list.get(name)?.clone();
+    entry.as_object_mut()?.remove("off");
+    Some(entry)
+}
+
 /// What the runner needs to know about the app
 pub(super) struct Plan {
-    pub list: Value,
     /// the account's home folder (never readable by a server)
     pub home: PathBuf,
     /// the app's data folder (the account's folder is inside it)
     pub data: PathBuf,
     /// the chat's work folder: the model writes files there with no card, so no code of a server may be in it, or above it
     pub folder: PathBuf,
+    pub chat: String,
 }
 
 fn euid() -> u32 {
@@ -260,7 +344,7 @@ fn install_dir(command: &Path) -> Option<PathBuf> {
 /// A path a server may read is none of: the home or a folder above it, the app's data (the account is inside it), or a protected name of
 /// the home (the same list the Claude sandbox refuses), the chat's work folder, nor inside or above any of them
 fn overlaps_protected(path: &Path, plan: &Plan) -> bool {
-    let mut protected = vec![plan.data.clone(), plan.folder.clone(), plan.home.join(".claude.json")];
+    let mut protected = vec![plan.data.clone(), plan.folder.clone()];
     protected.extend(crate::workspace::HOME_DENY.iter().map(|n| plan.home.join(n)));
     let real: Vec<PathBuf> = protected.iter().filter_map(|p| std::fs::canonicalize(p).ok()).collect();
     protected.extend(real);
@@ -392,8 +476,8 @@ pub(super) struct Server {
     lines: Receiver<Result<String, ()>>,
     next_id: u64,
     pub tools: Vec<Tool>,
-    /// counted on the status board as running (set once the handshake passed)
-    counted: bool,
+    /// set by [`changed`]: the owner ended this program
+    ended: Arc<AtomicBool>,
 }
 
 fn reader(stdout: std::process::ChildStdout) -> Receiver<Result<String, ()>> {
@@ -461,7 +545,7 @@ fn spawn(p: &Prepared) -> std::io::Result<Child> {
 
 impl Server {
     /// Starts one server and runs its handshake and its tool list. Any failure ends the server.
-    fn start(p: &Prepared, stop: &AtomicBool) -> Result<Self, &'static str> {
+    fn start(p: &Prepared, data: &Path, since: u64, stop: &AtomicBool) -> Result<Self, &'static str> {
         let mut child = spawn(p).map_err(|_| "the server could not be started")?;
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
             kill(&mut child);
@@ -473,10 +557,17 @@ impl Server {
             let flags = libc::fcntl(stdin.as_raw_fd(), libc::F_GETFL);
             libc::fcntl(stdin.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK);
         }
-        let mut server = Self { name: p.config.name.clone(), child, stdin, lines: reader(stdout), next_id: 1, tools: Vec::new(), counted: false };
+        let Some(ended) = track(data, &p.config.name, child.id() as libc::pid_t, since) else {
+            kill(&mut child);
+            return Err("the server was changed while it started");
+        };
+        let mut server = Self { name: p.config.name.clone(), child, stdin, lines: reader(stdout), next_id: 1, tools: Vec::new(), ended };
         server.handshake(stop)?;
-        server.counted = true;
-        board::running(&server.name, 1);
+        // under the list's lock, so a change either came before (nothing is counted) or uncounts it
+        if let Some(run) = running().iter_mut().find(|run| run.group == server.child.id() as libc::pid_t && !run.ended.load(Ordering::SeqCst)) {
+            run.counted = true;
+            board::running(&server.name, 1);
+        }
         Ok(server)
     }
 
@@ -551,6 +642,10 @@ impl Server {
                 self.cancel(id);
                 return Err("timeout");
             }
+            // a helper that left the group may still hold the pipe open, so the end is not waited for
+            if self.ended.load(Ordering::SeqCst) {
+                return Err("the server is gone");
+            }
             let line = match self.lines.recv_timeout(TICK) {
                 Ok(Ok(line)) => line,
                 Ok(Err(())) => return Err("the server sent a line that is not usable"),
@@ -614,10 +709,17 @@ fn kill(child: &mut Child) {
 
 impl Drop for Server {
     fn drop(&mut self) {
-        kill(&mut self.child);
-        if self.counted {
-            board::running(&self.name, -1);
+        // off the list first: after `kill` the group id is no longer ours
+        let group = self.child.id() as libc::pid_t;
+        {
+            let mut all = running();
+            if let Some(at) = all.iter().position(|run| run.group == group)
+                && all.swap_remove(at).counted
+            {
+                board::running(&self.name, -1);
+            }
         }
+        kill(&mut self.child);
     }
 }
 
@@ -684,16 +786,29 @@ pub(super) struct Bridge {
     servers: Vec<Server>,
     /// `mcp__<server>__<tool>` → (index of the server, the tool's own name)
     tools: BTreeMap<String, (usize, String)>,
+    /// what [`Bridge::may_use`] compares with: the list as the servers were started from it, and the last change before that
+    list: Value,
+    since: u64,
+    data: PathBuf,
+    chat: String,
 }
 
 impl Bridge {
     /// Checks and starts the servers of the list, all at once. A server that does not pass or does not start is left out
     /// (the chat goes on without it); nothing of why is kept but the static reason, which is not shown with any value.
     pub(super) fn start(plan: &Plan, stop: &AtomicBool) -> Self {
-        let (configs, _refused) = parse(&plan.list);
+        // S33 (I26): read now, at the first message, as the secrets are; the chat's bot is known by then
+        let since = changes().0; // before the list: a change that comes in between is a change
+        let list = Settings::at(&plan.data).mcp_servers();
+        let (configs, _refused) = parse(&list);
+        let own = own(&plan.data, &plan.chat);
         // a server the owner switched off is not prepared, its secrets are not read, and it is in no chat's server or tool set
         let started: Vec<Option<Server>> = std::thread::scope(|scope| {
-            let jobs: Vec<_> = configs.iter().filter(|config| !config.off).map(|config| scope.spawn(move || board::note(&config.name, prepare(config, plan).and_then(|p| Server::start(&p, stop)))))
+            let jobs: Vec<_> = configs.iter().filter(|config| !config.off && own.as_ref().is_none_or(|own| own.contains(&config.name))).map(|config| scope.spawn(move || {
+                let started = prepare(config, plan).and_then(|p| Server::start(&p, &plan.data, since, stop));
+                // I39: a start that the owner's own change broke is no failure of the server
+                board::note(&config.name, started.map_err(|why| if changed_since(&plan.data, &config.name, since) { "stopped" } else { why }))
+            }))
                 .collect();
             jobs.into_iter().map(|job| job.join().ok().flatten()).collect()
         });
@@ -704,7 +819,18 @@ impl Bridge {
                 tools.insert(format!("mcp__{}__{}", server.name, tool.name), (at, tool.name.clone()));
             }
         }
-        Self { servers, tools }
+        Self { servers, tools, list, since, data: plan.data.clone(), chat: plan.chat.clone() }
+    }
+
+    /// S33 (Security L1): asked again before every card and every call, because the chat's process outlives the owner's
+    /// changes. Yes only when the name is still on the list, switched on, with the entry it was started from and no save or
+    /// removal since, and the chat may still use it (its bot's list; no bot right is none).
+    pub(super) fn may_use(&self, name: &str) -> bool {
+        let now = Settings::at(&self.data).mcp_servers();
+        now.get(name).is_some_and(|e| parse_one(name, e).is_ok_and(|c| !c.off))
+            && entry(&now, name) == entry(&self.list, name)
+            && !changed_since(&self.data, name, self.since)
+            && own(&self.data, &self.chat).is_none_or(|own| own.iter().any(|n| n == name))
     }
 
     pub(super) fn names(&self) -> Vec<String> {
@@ -872,7 +998,7 @@ while (my $line = <STDIN>) {
         my $name = $m->{params}{name};
         my $a = $m->{params}{arguments} // {};
         my $text = "";
-        if ($name eq 'echo') { $text = $js->encode($a); }
+        if ($name eq 'echo') { sleep($a->{sleep}) if $a->{sleep}; $text = $js->encode($a); }
         elsif ($name eq 'env') { $text = join(",", sort keys %ENV); }
         elsif ($name eq 'read') { if (open(my $f, '<', $a->{path})) { local $/; my $c = <$f>; $text = "ok:" . length($c // ""); } else { $text = "denied"; } }
         elsif ($name eq 'write') { if (open(my $f, '>', $a->{path})) { print $f "x"; close $f; $text = "ok"; } else { $text = "denied"; } }
@@ -930,11 +1056,16 @@ mod tests {
             self.base.join(rel)
         }
         fn plan(&self, list: Value) -> Plan {
-            Plan { list, home: self.p("home"), data: self.p("data"), folder: self.p("work") }
+            let list = list.as_object().cloned().unwrap_or_default();
+            Settings::at(&self.p("data")).mcp_edit(|saved| { *saved = list; Ok(()) }).unwrap();
+            Plan { home: self.p("home"), data: self.p("data"), folder: self.p("work"), chat: "chat-1".into() }
         }
         /// The one server `fake`: the fake perl server, its own folder readable, the secret named
         fn fake(&self) -> Plan {
-            self.plan(json!({"fake": {"command": "/usr/bin/perl", "args": [self.p("srv/server.pl")], "env": ["SECRET_TOKEN"], "files": [self.p("srv")]}}))
+            self.plan(self.fake_list())
+        }
+        fn fake_list(&self) -> Value {
+            json!({"fake": {"command": "/usr/bin/perl", "args": [self.p("srv/server.pl")], "env": ["SECRET_TOKEN"], "files": [self.p("srv")]}})
         }
         fn secret(&self, name: &str, mode: u32) {
             let dir = self.p("data/mcp-secrets");
@@ -958,6 +1089,77 @@ mod tests {
         let bridge = Bridge::start(&t.fake(), &AtomicBool::new(false));
         assert_eq!(bridge.names(), ["fake"], "the fake server started");
         bridge
+    }
+
+    /// S33 L1 and I28: the program of the changed name ends, with the call it is in; the other server goes on
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn s33_l1_a_change_ends_that_servers_program_and_its_running_call_and_no_other() {
+        let t = Tree::new();
+        t.secret("fake", 0o600);
+        t.secret("two", 0o600);
+        let one = t.fake_list()["fake"].clone();
+        let mut bridge = Bridge::start(&t.plan(json!({"fake": one, "two": one})), &AtomicBool::new(false));
+        assert_eq!(bridge.names(), ["fake", "two"]);
+        let data = t.p("data");
+        changed(&t.p("other"), "fake"); // another app's list
+        assert!(bridge.servers[0].child.try_wait().unwrap().is_none());
+
+        let started = Instant::now();
+        let (answer, is_error) = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(300));
+                changed(&data, "fake");
+            });
+            bridge.call("fake", "echo", &json!({"sleep": 60}), &AtomicBool::new(false))
+        });
+        assert_eq!((answer.as_str(), is_error), ("the call failed: the server is gone", true));
+        assert!(started.elapsed() < Duration::from_secs(20), "the call is not waited out");
+        let until = Instant::now() + Duration::from_secs(5);
+        while bridge.servers[0].child.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < until, "the program still runs");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(bridge.servers[1].child.try_wait().unwrap().is_none());
+        let (answer, is_error) = bridge.call("two", "echo", &json!({"a": 1}), &AtomicBool::new(false));
+        assert!(!is_error && answer.contains(r#"{"a":1}"#), "{answer}");
+        // a name changed while its program was being prepared: it does not run
+        assert!(track(&data, "fake", 0, 0).is_none());
+    }
+
+    /// I38 and I39: the board after a change: an ended program does not count, and a start the change broke did not fail
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn s33_i38_i39_a_change_leaves_no_running_and_no_failed_on_the_board() {
+        let t = Tree::new();
+        t.secret("zz-38", 0o600);
+        let list = json!({"zz-38": t.fake_list()["fake"].clone()});
+        let data = t.p("data");
+        let old = Bridge::start(&t.plan(list.clone()), &AtomicBool::new(false));
+        assert_eq!(board::live("zz-38"), Some(board::Live::Running));
+        changed(&data, "zz-38");
+        assert_eq!(board::live("zz-38"), None, "its program was ended");
+        let new = Bridge::start(&t.plan(list), &AtomicBool::new(false));
+        drop(old);
+        assert_eq!(board::live("zz-38"), Some(board::Live::Running), "the old chat's end does not count twice");
+        drop(new);
+        assert_eq!(board::live("zz-38"), None);
+
+        // never answers: the change comes while it is starting
+        std::fs::write(t.p("srv/slow.pl"), "sleep 60;").unwrap();
+        t.secret("zz-39", 0o600);
+        let mut slow = t.fake_list()["fake"].clone();
+        slow["args"] = json!([t.p("srv/slow.pl")]);
+        let list = json!({"zz-39": slow});
+        let bridge = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(500));
+                changed(&data, "zz-39");
+            });
+            Bridge::start(&t.plan(list), &AtomicBool::new(false))
+        });
+        assert!(bridge.names().is_empty());
+        assert_eq!(board::live("zz-39"), None, "the owner's change is no failed start");
     }
 
     fn text(bridge: &mut Bridge, tool: &str, arguments: Value) -> String {
@@ -1036,7 +1238,7 @@ mod tests {
     fn a_server_that_is_off_is_not_started_nor_read_and_is_in_no_chats_set() {
         let t = Tree::new();
         t.secret("fake", 0o600);
-        let mut list = t.fake().list;
+        let mut list = t.fake_list();
         list["zz-off"] = json!({"command": "/usr/bin/perl", "args": [t.p("srv/server.pl")], "env": ["SECRET_TOKEN"], "files": [t.p("srv")], "off": true});
         // its secret file is one that would stop it if it were read: it is not read
         t.secret("zz-off", 0o644);
@@ -1050,7 +1252,7 @@ mod tests {
     #[test]
     fn the_board_says_running_while_a_chat_has_the_server_and_failed_when_it_could_not_start() {
         let t = Tree::new();
-        let mut list = t.fake().list;
+        let mut list = t.fake_list();
         let fake = list["fake"].take();
         list = json!({"zz-run": fake, "zz-fail": {"command": "/usr/bin/true"}, "zz-gone": {"command": "/usr/bin/no-such-program-s27"}});
         t.secret("zz-run", 0o600);
@@ -1126,7 +1328,7 @@ mod tests {
     #[test]
     fn nothing_starts_when_the_home_or_the_folder_is_not_known() {
         let t = Tree::new();
-        let (kept, _) = parse(&t.fake().list);
+        let (kept, _) = parse(&t.fake_list());
         assert!(prepare(&kept[0], &t.fake()).is_ok());
         for plan in [Plan { home: PathBuf::new(), ..t.fake() }, Plan { folder: PathBuf::new(), ..t.fake() }, Plan { data: PathBuf::new(), ..t.fake() }, Plan { home: "home".into(), ..t.fake() }] {
             assert!(prepare(&kept[0], &plan).is_err());
@@ -1136,7 +1338,7 @@ mod tests {
     #[test]
     fn the_secret_file_is_read_only_when_it_is_private_and_only_the_names_asked_for() {
         let t = Tree::new();
-        let (kept, _) = parse(&t.fake().list);
+        let (kept, _) = parse(&t.fake_list());
         let config = &kept[0];
         assert_eq!(read_secrets(&t.p("data"), config).unwrap(), [], "no file: none are set");
         t.secret("fake", 0o600);
@@ -1219,7 +1421,7 @@ mod tests {
     }
 
     fn bridge_of(tools: &[&str]) -> Bridge {
-        Bridge { servers: Vec::new(), tools: tools.iter().map(|t| (format!("mcp__srv__{t}"), (0, (*t).to_owned()))).collect() }
+        Bridge { servers: Vec::new(), tools: tools.iter().map(|t| (format!("mcp__srv__{t}"), (0, (*t).to_owned()))).collect(), list: Value::Null, since: 0, data: PathBuf::new(), chat: String::new() }
     }
 
     #[test]
@@ -1329,5 +1531,27 @@ mod tests {
         assert!(bridge.call("nobody", "echo", &json!({}), &AtomicBool::new(false)).1);
         // no list at all: a chat with no servers
         assert!(Bridge::start(&t.plan(Value::Null), &AtomicBool::new(false)).names().is_empty());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn s33_p1_a_bot_chat_starts_only_the_servers_its_bot_had_and_no_bot_starts_none() {
+        use crate::bots::Bot;
+        let t = Tree::new();
+        t.secret("fake", 0o600);
+        let bots = Bots::at(&t.p("data"));
+        let bot = |mcp: &str| bots.add(&Bot { name: "Maker".into(), mcp: vec![mcp.into()], ..Bot::default_bot() }).unwrap().id;
+        let (with, without) = (bot("fake"), bot("elsewhere"));
+        bots.bind("chat-with", &with).unwrap();
+        bots.bind("chat-without", &without).unwrap();
+        let started = |chat: &str| Bridge::start(&Plan { chat: chat.into(), ..t.fake() }, &AtomicBool::new(false)).names();
+        assert_eq!(started("never-bound"), ["fake"], "Default is as before");
+        assert_eq!(started("chat-with"), ["fake"]);
+        assert!(started("chat-without").is_empty(), "a name that is not on the owner's list is skipped");
+        bots.bind("chat-none", &without).unwrap();
+        std::fs::write(t.p("data/bots/assign.json"), json!({"version": 1, "chats": {"chat-with": with, "chat-none": "gone"}}).to_string()).unwrap();
+        assert!(started("chat-none").is_empty(), "an unknown or deleting bot: no bot right");
+        std::fs::write(t.p("data/bots/mcp.json"), "{").unwrap();
+        assert!(started("chat-with").is_empty(), "a refused file is no server");
     }
 }

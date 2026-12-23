@@ -18,6 +18,9 @@ pub struct ChatInfo {
     /// S18 L4: the engine the chat is in now, when it changed since it began (`engine` is the one it began in)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub now: Option<crate::engine::EngineId>,
+    /// S33: the bot the chat is tied to (`assign.json`); absent for a Default chat
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bot: Option<String>,
 }
 
 /// One saved turn of a chat that was opened again
@@ -257,7 +260,7 @@ impl Hub {
                 let id = t["id"].as_str().filter(|id| valid_id(id))?;
                 let title = ["name", "preview"].into_iter().filter_map(|field| t[field].as_str())
                     .flat_map(str::lines).map(str::trim).find(|l| !l.is_empty()).unwrap_or("").to_owned();
-                Some(ChatInfo { chat: id.into(), title, created_at: t["createdAt"].as_i64().unwrap_or(0), updated_at: t["updatedAt"].as_i64().unwrap_or(0), engine: crate::engine::EngineId::Codex, now: None })
+                Some(ChatInfo { chat: id.into(), title, created_at: t["createdAt"].as_i64().unwrap_or(0), updated_at: t["updatedAt"].as_i64().unwrap_or(0), engine: crate::engine::EngineId::Codex, now: None, bot: None })
             })
             .collect::<Vec<ChatInfo>>();
         if folder == self.folder {
@@ -358,7 +361,7 @@ impl Hub {
         }
         // S28: a chat with the memory tools gets them again, as its record says; a record with no flag (the chat has none) gets none. A chat
         // that already has them (the hub restarted) keeps its own, with the call ids it has seen
-        let host = self.memory.as_ref().and_then(|m| turns.memory().or_else(|| m.recorded(id).map(|tainted| m.host(id, None, Some(tainted)))));
+        let host = self.memory.as_ref().and_then(|m| turns.memory().or_else(|| m.recorded(id).map(|tainted| m.host(id, None, Some(tainted), turns.who_cell()))));
         let lane = self.proc.lane_with(id, host.clone())?; // before resume: its events come here
         let resumed = match self.proc.request("thread/resume", thread_resume_params(id, &self.folder), deadline).map_err(|e| self.proc.open_error(e, deadline)) {
             Err(CodexError::Rpc { code: -32600, .. }) => {

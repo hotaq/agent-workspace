@@ -705,6 +705,15 @@ fn safe_args_turn_everything_off() {
     }
 }
 
+#[test]
+fn s33_p3_codex_has_no_mcp_option_every_server_of_its_config_is_turned_off() {
+    let args = safe_args(&["notes".into(), "files".into()]).join(" ");
+    for name in ["notes", "files"] {
+        assert!(args.contains(&format!("-c mcp_servers.{name}.enabled=false")), "{args}");
+    }
+    assert!(!args.contains("enabled=true"));
+}
+
 // ---- requests match the generated schema (codex-schema/0.169.0) ----
 
 fn schema(file: &str) -> Value {

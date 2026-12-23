@@ -53,6 +53,13 @@ pub(crate) fn banned_name(name: &str) -> bool {
     [".git", ".codex", ".agents", ".aws"].contains(&n.as_str()) || n == ".env" || n.ends_with(".env") || n.contains(".env.")
 }
 
+/// `path` is, or lies under, `.claude`, a file `.mcp.json` or Claude Code's `.claude.json` and its backups. Not `.claude/worktrees`: Claude Code keeps checkouts
+/// there, and a chat's folder may be one.
+fn claude_settings(path: &Path) -> bool {
+    let names: Vec<String> = path.components().map(|c| fold(&c.as_os_str().to_string_lossy())).collect();
+    names.iter().enumerate().any(|(i, n)| n == ".mcp.json" || n.starts_with(".claude.json") || (n == ".claude" && names.get(i + 1).is_none_or(|next| next != "worktrees")))
+}
+
 /// `path` is `base` or lies under it, compared folded
 pub(crate) fn under_folded(path: &Path, base: &Path) -> bool {
     let fold_all = |p: &Path| p.components().map(|c| fold(&c.as_os_str().to_string_lossy())).collect::<Vec<_>>();
@@ -104,6 +111,8 @@ pub struct Guard {
     pub(super) check: Checker,
     /// The profile's deny list, real paths where they exist
     pub(super) deny: Vec<PathBuf>,
+    /// I102: every path of `deny` is one Codex takes as it is written, not as a pattern
+    pub(super) literal: bool,
 }
 
 impl Guard {
@@ -118,9 +127,11 @@ impl Guard {
     pub(super) fn with(check: Checker, home: &Path, app_data: &Path) -> Self {
         let mut deny: Vec<PathBuf> = HOME_DENY.iter().map(|d| real_path(&home.join(d))).collect();
         deny.push(real_path(app_data));
+        let literal = !deny.iter().any(|p| p.to_string_lossy().contains(['[', ']', '*', '?']));
+        deny.push(real_path(home).join(".claude.json.*")); // a glob: the backups Claude Code keeps beside it
         let mut seen = HashSet::new();
         deny.retain(|p| seen.insert(p.clone())); // a key twice would make the profile's TOML invalid
-        Self { check, deny }
+        Self { check, deny, literal }
     }
 
     /// The deny list (for the profile)
@@ -176,7 +187,7 @@ impl Guard {
         }
         // folded: on macOS `.ENV` and `.Git` are the same files as `.env` and `.git`
         let overlaps = |d: &PathBuf| under_folded(&real, d) || under_folded(d, &real);
-        if real.components().any(|c| banned_name(&c.as_os_str().to_string_lossy())) || self.deny.iter().any(overlaps) {
+        if real.components().any(|c| banned_name(&c.as_os_str().to_string_lossy())) || claude_settings(&real) || self.deny.iter().any(overlaps) {
             return Err("protected");
         }
         Ok(Grant { path: real, access })

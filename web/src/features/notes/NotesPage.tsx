@@ -7,10 +7,11 @@ import { type Api, copyText } from "../chat/chat.ts";
 import { T } from "../../copy/strings.ts";
 import { N } from "../../copy/notes.ts";
 import { focusWithDeferredRing } from "../../ui/focus.ts";
+import { effectiveLevel } from "./level.ts";
 import { DRAG } from "../../app/titlebar.ts";
 import { foldTitle, NoteMarkdown, type NoteLinks } from "./NoteMarkdown.tsx";
 import {
-  AccessView, Backlinks, type Bot, type Hit, kb, LinkConfirm, LinkPicker, type Level, NoteBody, NoteCrumb, NoteDeleted, NoteEditor,
+  AccessView, Backlinks, type Bot, type Hit, kb, LinkConfirm, LinkPicker, type Level, NoteBody, NoteCrumb, NoteDeleted, NoteEditor, type NoteField,
   type NoteError, NoteHead, NoteList, NoteMenu, NotesEmpty, NotesLoadError, NotesSplit, type Seen, SeenBy, type Summary, UnsharedBanner,
 } from "./NotesLook.tsx";
 
@@ -21,8 +22,7 @@ const encoder = new TextEncoder();
 
 type Item = Summary & { shared: boolean; flagged: boolean; seenBy: Seen[] };
 type Full = Item & { body: string };
-type Gone = Summary & { body: string };
-type Listing = { notes: Item[]; bots: Bot[]; bytes: number; limit: number; truncated: boolean; accessUnsafe: boolean };
+type Listing = { notes: Item[]; bots: Bot[]; bytes: number; limit: number; truncated: boolean; unread?: boolean; linked?: boolean; accessUnsafe: boolean };
 type Rule = { agent: string; kind: "folder" | "note"; target: string; level: "always" | "relevant" };
 type AccessData = { bots: Bot[]; rules: Rule[]; accessUnsafe: boolean };
 type Preview = { always: Summary[]; relevant: Summary[] };
@@ -43,7 +43,7 @@ const draftText = (d: { title: string; text: string }) => `${d.title}\n\n${d.tex
 /** Where a draft waits: a note's id; a new note's is "", or "\0" and the title it started with (no id has a NUL, so no two collide) */
 export const slotFor = (id: string | null, title: string) => id ?? (title ? "\0" + title : "");
 const snap = (d: { folder: string; title: string; text: string }) => JSON.stringify([d.folder, d.title, d.text]);
-type View = { t: "none" } | { t: "note"; id: string } | { t: "access"; folder: string } | { t: "deleted"; note: Gone };
+type View = { t: "none" } | { t: "note"; id: string } | { t: "access"; folder: string } | { t: "deleted"; note: Summary };
 type Pick = { start: number; query: string; active: number };
 
 const WRITES = new Set(["note_create", "note_update", "note_delete", "note_restore", "note_share", "access_set"]);
@@ -63,8 +63,22 @@ export function orderedNotesApi(api: Api): Api {
   };
 }
 
+const FIELDS: NoteField[] = ["folder", "title", "tags", "text"];
 const asError = (e: unknown): NoteError =>
-  typeof e === "object" && e !== null && "kind" in e ? { kind: String((e as { kind: unknown }).kind), message: "" } : { kind: "note_io", message: "" };
+  typeof e === "object" && e !== null && "kind" in e
+    ? { kind: String((e as { kind: unknown }).kind), message: "", field: FIELDS.find((f) => f === (e as { why?: unknown }).why) }
+    : { kind: "note_io", message: "" };
+/** A refused Undo or [[link]] note: which one it was, and the field of it that was refused. `opened`: a note that was only being opened */
+type ActionError = NoteError & { made?: keyof typeof N.notMade; opened?: string };
+/** The note that could not be opened for its folder or its own file (worth trying again: nothing was being written) */
+const unopenedNote = (e: ActionError | null) => (e && ["note_unsafe", "note_io", "note_unreadable"].includes(e.kind) ? e.opened : undefined);
+const actionWords = (error: ActionError) => {
+  const { kind, field, made } = error;
+  if (unopenedNote(error) && kind !== "note_unreadable") return N.openFailed; // its own words say how to fix the file
+  if (made === "restored") return N.notMade.restored;
+  const why = made && field && (made === "linked" && field === "folder" ? N.linkedFolderWhy[kind] : N.notMadeWhy[kind]?.[field]);
+  return why ? `${N.notMade[made]}: ${why}.` : (N.error[kind] ?? N.error.note_io);
+};
 const bytesOf = (text: string) => encoder.encode(text).length;
 const inFolder = (folder: string, of: string) => folder === of || folder.startsWith(`${of}/`);
 /** What a [[link]] can't hold: such a title is typed by hand, never picked */
@@ -75,6 +89,9 @@ function detect(text: string, caret: number): { start: number; query: string } |
   const m = /\[\[([^[\]\n|#]{0,100})$/.exec(text.slice(0, caret));
   return m ? { start: m.index, query: m[1] } : null;
 }
+
+/** a slow open or list never pulls the focus out of a box being typed in */
+const typing = () => !!document.activeElement?.matches("input, textarea");
 
 const CloseIcon = <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M5 5l8 8M13 5l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>;
 
@@ -107,7 +124,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
   const [pick, setPick] = useState<Pick | null>(null);
   const [menu, setMenu] = useState(false);
   const [ask, setAsk] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<NoteError | null>(null);
+  const [actionError, setActionError] = useState<ActionError | null>(null);
   const [previews, setPreviews] = useState<Record<string, Preview>>({});
 
   const root = useRef<HTMLElement>(null);
@@ -115,6 +132,9 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
   const nav = useRef(0);
   const loads = useRef(0);
   const busy = useRef(false);
+  /** the list on screen may lack notes (see `unread`) */
+  const short = useRef(false);
+  const undoing = useRef(false);
   const caret = useRef<number | null>(null);
   const focus = useRef<{ find: () => HTMLElement | null; ring: boolean } | null>(null);
 
@@ -192,6 +212,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
   const loaded = list && list !== "failed" ? list : null;
   const notes = loaded?.notes ?? [];
   const bots = loaded?.bots ?? [];
+  short.current = !!loaded?.unread;
   const byId = useMemo(() => new Map(notes.map((n) => [n.id, n])), [notes]);
   const titles = useMemo(() => {
     const m = new Map<string, string[]>();
@@ -207,8 +228,11 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
   }, [notes]);
   const folders = useMemo(() => [...new Set(notes.map((n) => n.folder).filter(Boolean))].sort((a, b) => a.localeCompare(b)), [notes]);
 
-  const levelsOf = (folder: string): Record<string, Level> =>
-    Object.fromEntries((access?.rules ?? []).filter((r) => r.kind === "folder" && r.target === folder).map((r) => [r.agent, r.level]));
+  /** what each bot really gets of a category: its own rule, or more from a category above */
+  const levelsOf = (folder: string) =>
+    Object.fromEntries(bots.map((b) => [b.agent, effectiveLevel(
+      Object.fromEntries((access?.rules ?? []).filter((r) => r.kind === "folder" && r.agent === b.agent).map((r) => [r.target, r.level])), folder,
+    )]));
 
   // what each bot is given from the open category (the exact text of a chat is L2's)
   const accessFolder = view.t === "access" ? view.folder : null;
@@ -222,7 +246,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
     return () => { on = false; };
   }, [api, accessFolder, access, list]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const openNote = useCallback(async (id: string, ring: boolean) => {
+  const openNote = useCallback(async (id: string, ring: boolean, again = false) => {
     const token = ++nav.current;
     setView({ t: "note", id });
     setFull(null);
@@ -239,10 +263,13 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
       if (token !== nav.current || !alive.current) return;
       setFull(n);
       setLinks(b);
+      if (again || short.current) void refresh(); // what could not be seen, or was broken, may be there again
     } catch (e) {
       if (token !== nav.current || !alive.current) return;
       setView({ t: "none" });
-      setActionError(asError(e));
+      setActionError({ ...asError(e), opened: id });
+      if (typing()) focus.current = null;
+      else focusSel(".notes-pane > .note-banner button", ring); // Try again when there is one, else Dismiss
       void refresh();
     }
   }, [api, refresh]);
@@ -255,8 +282,15 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
     setActionError(null);
     focusSel(".nv h2", ring);
   };
-  const toList = () => {
+  // a banner is about what was just asked: going somewhere else puts it away (toList, beginNew, beginEdit, leaving, discardChanges, remove)
+  /** the note's row in the list, or the search box when it has none */
+  const row = (id: string | null) => (id && root.current?.querySelector<HTMLElement>(`.nl [data-note="${CSS.escape(id)}"]`)) || (root.current?.querySelector<HTMLElement>(".nl input") ?? null);
+  const toList = (ring: boolean) => {
+    // in a narrow window the control that was pressed goes away with its column: the focus goes to the open note's row
+    const id = view.t === "note" ? view.id : null;
+    focusOn(() => row(id), ring);
     nav.current++;
+    setActionError(null);
     setView({ t: "none" });
     setFull(null);
     setMenu(false);
@@ -268,6 +302,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
   const current: Item | undefined = view.t === "note" ? byId.get(view.id) ?? open ?? undefined : undefined;
 
   const beginNew = (ring: boolean, folder?: string, title = "") => {
+    setActionError(null);
     const first = folders[0] ?? N.defaultFolder;
     const where = folder ?? (view.t === "note" && current ? current.folder : first);
     setSaveError(null);
@@ -282,6 +317,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
     focusSel(title ? "textarea" : ".ed-title", ring);
   };
   const beginEdit = (note: Full, ring: boolean) => {
+    setActionError(null);
     setSaveError(null);
     setPick(null);
     setMenu(false);
@@ -310,6 +346,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
     setDraft(null);
     setPick(null);
     setSaveError(null);
+    setActionError(null);
     then();
   };
   /** The owner's own choice on a full shelf: this draft's changes go, and the way they were leaving goes on */
@@ -320,6 +357,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
     setDraft(null);
     setPick(null);
     setSaveError(null);
+    setActionError(null); // a Cancel that was blocked has not put the banner away yet
     go?.();
   };
   const copyStale = async () => {
@@ -346,6 +384,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
     busy.current = true;
     setSaving(true);
     setSaveError(null);
+    setActionError(null);
     setBlocked(null);
     const d = draft;
     try {
@@ -390,12 +429,12 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
       const ids = titles.get(foldTitle(title));
       return !ids ? "missing" : ids.length === 1 ? ids[0] : "ambiguous";
     },
-    onNote: (id) => void openNote(id, false),
+    onNote: (id, keyboard) => void openNote(id, keyboard),
     onCreate: (title) => {
       const folder = current?.folder ?? "";
       void makeEmpty(folder, title.trim()).then((r) => {
         if (!alive.current) return;
-        if (typeof r !== "string") { setActionError(r); return; }
+        if (typeof r !== "string") { setActionError({ ...r, made: "linked" }); return; }
         void openNote(r, false);
       });
     },
@@ -424,8 +463,9 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
   const remove = async (ring: boolean) => {
     if (view.t !== "note") return;
     setMenu(false);
+    setActionError(null);
     try {
-      const gone = await api.invoke<Gone>("note_delete", { id: view.id });
+      const gone = await api.invoke<Summary>("note_delete", { id: view.id });
       shelf.drafts.delete(view.id);
       shelf.drafts.delete(staleSlot(view.id)); // the older version's draft goes with its note: nothing can reach it any more (Undo makes a note with a new id; #209)
       if (!alive.current) return;
@@ -439,15 +479,19 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
     }
   };
   const undo = async (ring: boolean) => {
-    if (view.t !== "deleted") return;
-    const g = view.note;
+    if (view.t !== "deleted" || undoing.current) return; // a second press would ask for a note already put back
+    undoing.current = true;
+    setActionError(null);
     try {
-      const s = await api.invoke<Summary>("note_restore", { folder: g.folder, title: g.title, tags: g.tags, body: g.body });
+      // Thoth holds the deleted text: only its id is sent
+      const s = await api.invoke<Summary>("note_restore", { id: view.note.id });
       if (!alive.current) return;
       void refresh();
       void openNote(s.id, ring);
     } catch (e) {
-      if (alive.current) setActionError(asError(e));
+      if (alive.current) setActionError({ ...asError(e), made: "restored" });
+    } finally {
+      undoing.current = false;
     }
   };
 
@@ -495,10 +539,11 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
   const pickNew = async () => {
     if (!draft || !pick) return;
     const title = pick.query.trim();
+    setActionError(null);
     const r = await makeEmpty(draft.folder.trim(), title);
     if (!alive.current) return;
     if (typeof r !== "string") {
-      setSaveError({ kind: "note_io", message: "" });
+      setActionError({ ...r, made: "linked" });
       return;
     }
     insertLink(title);
@@ -541,10 +586,13 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
   };
 
   // ---- the page
-  const empty = loaded !== null && notes.length === 0 && view.t === "none" && !draft;
+  /** no rows, but not because there are no notes: something could not be seen */
+  const unseen = !!loaded?.unread && notes.length === 0;
+  const retryId = unopenedNote(actionError);
+  const empty = loaded !== null && notes.length === 0 && !unseen && view.t === "none" && !draft;
   const sees = (folder: string) => {
     const levels = levelsOf(folder);
-    const names = bots.filter((b) => levels[b.agent]).map((b) => `${b.label} (${N.level[levels[b.agent]]})`);
+    const names = bots.filter((b) => levels[b.agent].level !== "never").map((b) => `${b.label} (${N.level[levels[b.agent].level]})`);
     return names.length ? N.whoFolder(folder, names.join(", ")) : undefined;
   };
 
@@ -557,15 +605,25 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
       return [b.agent, always.length ? kb(always.reduce((sum, n) => sum + n.size, 0)) : relevant.length ? N.titlesPreview : "—"];
     }));
 
+  /** Try again above an empty list: once it can be read, the focus goes to the search box (the button goes away) */
+  const retryList = async (ring: boolean) => {
+    const l = await refresh(true);
+    const box = l && !(l.unread && l.notes.length === 0) && row(null);
+    if (box && !typing()) focusWithDeferredRing(box, { showRing: ring });
+  };
+
   const listPane = loaded && (
     <>
       {loaded.accessUnsafe && <div className="note-banner bad" role="alert"><p>{N.accessUnsafe}</p></div>}
       {loaded.truncated && <div className="note-banner" role="status"><p>{N.truncated}</p></div>}
+      {unseen && !retryId && <div className="note-banner bad" role="alert"><p>{N.loadFailedBody}</p><button type="button" className="act quiet" onClick={(e) => void retryList(e.detail === 0)}>{N.tryAgain}</button></div>}
       <NoteList
-        folders={groups} total={notes.length} current={view.t === "note" ? view.id : undefined} query={query} hits={hits}
-        plain={N.unsorted} onQuery={setQuery} onOpen={(id) => leaving(() => void openNote(id, false))} onNew={() => leaving(() => beginNew(false))}
+        folders={groups} total={unseen ? undefined : notes.length} current={view.t === "note" ? view.id : undefined} query={query} hits={hits}
+        plain={N.unsorted} onQuery={setQuery} onOpen={(id, keyboard) => leaving(() => void openNote(id, keyboard))} onNew={() => leaving(() => beginNew(false))}
         onFolder={(folder) => leaving(() => openAccess(folder, false))}
       />
+      {loaded.unread && notes.length > 0 && <div role="status"><p className="nl-note">{N.someUnread}</p></div>}
+      {loaded.linked && <div role="status"><p className="nl-note">{N.linked}</p></div>}
     </>
   );
 
@@ -581,7 +639,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
           stale={stale && draft.id === stale.id ? { state: stale.state, onCopy: () => void copyStale(), onDiscard: discardStale } : undefined}
           full={blocked ? N.shelfFull(waiting(shelf)) : undefined} onDiscard={blocked ? discardChanges : undefined}
           onTitle={(v) => setDraft({ ...draft, title: v })} onText={setText} onCancel={() => cancel(false)} onSave={() => void save()}
-          onRetry={saveError && saveError.kind !== "note_conflict" ? () => void save() : undefined}
+          onRetry={saveError && saveError.kind !== "note_conflict" && saveError.field !== "tags" ? () => void save() : undefined}
           picker={pick && (pickItems.length > 0 || showNew) ? (
             <LinkPicker query={pick.query} items={pickItems} active={Math.min(pick.active, Math.max(pickItems.length + (showNew ? 1 : 0) - 1, 0))} onPick={(n) => insertLink(n.title)} onNew={showNew ? () => void pickNew() : undefined} />
           ) : undefined}
@@ -590,9 +648,10 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
     );
   } else if (view.t === "access") {
     const inside = notes.filter((n) => inFolder(n.folder, view.folder));
+    const levels = levelsOf(view.folder);
     detail = (
       <AccessView
-        folder={view.folder} count={inside.length} size={inside.reduce((sum, n) => sum + n.size, 0)} bots={bots} levels={levelsOf(view.folder)}
+        folder={view.folder} count={inside.length} size={inside.reduce((sum, n) => sum + n.size, 0)} bots={bots} levels={Object.fromEntries(bots.map((b) => [b.agent, levels[b.agent].level]))} above={levels}
         sent={sentFor(view.folder)} onLevel={(agent, level) => void setLevel(view.folder, agent, level)} onBack={toList}
       />
     );
@@ -614,7 +673,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
           : <UnsharedBanner who={sees(item.folder)} onChoose={item.folder ? () => void choose() : undefined} />}
         {ask && <LinkConfirm url={ask} onOpen={() => openUrl(ask)} onCancel={() => setAsk(null)} />}
         {open && <NoteBody><NoteMarkdown text={open.body} notes={links2} onOpen={setAsk} /></NoteBody>}
-        {open && links && <Backlinks title={open.title} linked={links.linked} mentions={links.mentions} onOpen={(id) => void openNote(id, false)} />}
+        {open && links && <Backlinks title={open.title} linked={links.linked} mentions={links.mentions} onOpen={(id, keyboard) => void openNote(id, keyboard)} />}
       </>
     );
   }
@@ -622,7 +681,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
   let body: ReactNode;
   if (list === "failed") body = <NotesLoadError onRetry={() => void refresh(true)} why={whyFailed === "note_indexing" || whyFailed === "note_truncated" ? N.error[whyFailed] : undefined} />;
   else if (loaded === null) body = null;
-  else if (empty) body = <NotesEmpty onNew={() => beginNew(false)} />;
+  else if (empty) body = <NotesEmpty onNew={() => beginNew(false)} note={loaded.linked ? N.linked : undefined} />;
   else body = <NotesSplit show={view.t === "none" && !draft ? "list" : "note"} list={listPane}>{detail}</NotesSplit>;
 
   return (
@@ -656,8 +715,13 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
       </header>
       {actionError && (
         <div className="note-banner bad" role="alert">
-          <p>{N.error[actionError.kind] ?? N.error.note_io}</p>
-          <button type="button" className="act quiet" onClick={() => setActionError(null)}>{N.cancel}</button>
+          <p>{actionWords(actionError)}</p>
+          {retryId && <button type="button" className="act quiet" onClick={(e) => void openNote(retryId, e.detail === 0, true)}>{N.tryAgain}</button>}
+          <button type="button" className="act quiet" onClick={(e) => {
+            const from = actionError.opened;
+            setActionError(null);
+            if (from) focusOn(() => row(from), e.detail === 0);
+          }}>{N.dismiss}</button>
         </div>
       )}
       {body}

@@ -151,7 +151,7 @@ pub(crate) struct MemoryLink {
 
 impl MemoryLink {
     /// The memory tools of one chat. `tainted`: what its record says (a new chat has none: its own index decides)
-    fn chat(&self, id: &str, folder: Option<&Path>, tainted: Option<bool>) -> Arc<crate::memory::tools::Chat> {
+    fn chat(&self, id: &str, folder: Option<&Path>, tainted: Option<bool>, who: Arc<crate::bots::WhoCell>) -> Arc<crate::memory::tools::Chat> {
         let (keep, session) = (Arc::clone(&self.keep), id.to_owned());
         Arc::new(crate::memory::tools::Chat::new(
             Arc::clone(&self.owner),
@@ -160,6 +160,7 @@ impl MemoryLink {
             "claude",
             id,
             tainted,
+            who,
             Box::new(move || keep(&session)),
         ))
     }
@@ -193,8 +194,8 @@ impl ClaudeEngine {
         *self.memory.lock().unwrap() = Some(link);
     }
 
-    fn memory_chat(&self, id: &str, folder: Option<&Path>, tainted: Option<bool>) -> Option<Arc<crate::memory::tools::Chat>> {
-        self.memory.lock().unwrap().as_ref().map(|link| link.chat(id, folder, tainted))
+    fn memory_chat(&self, id: &str, folder: Option<&Path>, tainted: Option<bool>, turns: &Turns) -> Option<Arc<crate::memory::tools::Chat>> {
+        self.memory.lock().unwrap().as_ref().map(|link| link.chat(id, folder, tainted, turns.who_cell()))
     }
 
     #[cfg(test)]
@@ -227,7 +228,7 @@ impl ClaudeEngine {
             return Err(CodexError::Closed);
         }
         let id = new_id()?;
-        let memory = self.memory_chat(&id, None, None);
+        let memory = self.memory_chat(&id, None, None, &turns);
         let session = ClaudeSession::create(
             self.data.clone(),
             self.account.clone(),
@@ -264,7 +265,7 @@ impl ClaudeEngine {
             return Err(CodexError::Closed);
         }
         let id = new_id()?;
-        let memory = self.memory_chat(&id, Some(folder), None);
+        let memory = self.memory_chat(&id, Some(folder), None, &turns);
         let session = ClaudeSession::create(
             self.data.clone(),
             self.account.clone(),
@@ -307,7 +308,7 @@ impl ClaudeEngine {
         if !crate::codex::valid_id(id) {
             return Err(CodexError::BadId);
         }
-        let memory = self.memory_chat(id, folder, Some(tainted));
+        let memory = self.memory_chat(id, folder, Some(tainted), &turns);
         let session = ClaudeSession::create(
             self.data.clone(),
             self.account.clone(),
@@ -544,14 +545,13 @@ impl ClaudeSession {
     }
 
     /// The servers this chat's next process may use: the owner's list in Thoth's settings (a folder chat only).
-    /// A bad entry is dropped when the process starts; no list means none
+    /// A bad entry is dropped when the process starts; no list means none. S35: none in a bot's folder
     fn servers_setup(&self) -> Option<servers::Plan> {
-        let folder = std::fs::canonicalize(self.folder.as_ref()?).ok()?;
-        let list = crate::settings::Settings::at(&self.data).mcp_servers();
-        let empty = !servers::any_on(&list);
+        let folder = std::fs::canonicalize(self.folder.as_ref()?).ok().filter(|f| !crate::bots::in_bot_folders(f))?;
+        let empty = !servers::any_on(&crate::settings::Settings::at(&self.data).mcp_servers());
         // no home to protect (Security L10): no server at all
         let home = crate::workspace::folder::account_home(crate::codex::user_id())?;
-        (!empty).then(|| servers::Plan { list, home, data: self.data.clone(), folder })
+        (!empty).then(|| servers::Plan { home, data: self.data.clone(), folder, chat: self.id.clone() })
     }
 
     pub(crate) fn mark_saved(&self) {
@@ -1501,6 +1501,27 @@ mod tests {
         pool.register(&session);
         session.spawn_now(false).unwrap();
         session
+    }
+
+    /// S35: a chat in a bot's folder is given none of the owner's MCP servers, whatever the list says
+    #[test]
+    fn s35_a_chat_in_a_bots_folder_gets_none_of_the_owners_servers() {
+        let data = TempBase(std::env::temp_dir().join(format!("aw-s35-servers-{}", std::process::id())));
+        for dir in ["project", "Thoth/Bots/Scribe"] {
+            std::fs::create_dir_all(data.0.join(dir)).unwrap();
+        }
+        crate::settings::Settings::at(&data.0)
+            .mcp_edit(|list| {
+                list.insert("demo".into(), serde_json::json!({ "command": "/usr/bin/true" }));
+                Ok(())
+            })
+            .unwrap();
+        let plan = |dir: &str| {
+            let pool = Pool::with_spawner(Duration::from_secs(1), fake_spawner("repeat-ok"));
+            ClaudeSession::create(data.0.clone(), "test".into(), "s35".into(), "model-a".into(), None, Arc::default(), pool, false, Some(data.0.join(dir)), None, None).servers_setup()
+        };
+        assert!(plan("project").is_some());
+        assert!(plan("Thoth/Bots/Scribe").is_none());
     }
 
     #[test]
@@ -3008,6 +3029,118 @@ mod tests {
         assert_eq!(started.detail["server"], "fake");
         assert_eq!(started.detail["tool"], "echo");
         assert_eq!(started.detail["arguments"], raw_args.as_str());
+        commands_done(&engine, &session, &folder);
+    }
+
+    /// S33 (Security L1): the server is used in the first turn, the owner then does `change`, and the second turn of the same
+    /// process is refused with no card (so an answer remembered by "Allow for this chat" is not asked for either), unless
+    /// `still` says it may go on
+    #[cfg(target_os = "macos")]
+    fn after_a_change(bot: bool, still: bool, change: impl FnOnce(&admin::McpAdmin, &Path)) {
+        let turn = |use_id: &str| json!([ask_fake("echo", json!({}), use_id), call_fake(1, "echo", json!({}), use_id)]);
+        let (_base, engine, folder, log) = servers_engine(|_| json!([]), servers_env(false, &[], &[], Some(json!([turn("tu-1"), turn("tu-2")]))));
+        let data = folder.parent().unwrap().join("data");
+        if bot {
+            let bots = crate::bots::Bots::at(&data);
+            let id = bots.add(&crate::bots::Bot { name: "Maker".into(), mcp: vec!["fake".into()], ..crate::bots::Bot::default_bot() }).unwrap().id;
+            bots.bind(COMMANDS_CHAT, &id).unwrap();
+        }
+        let settings = Arc::new(crate::settings::Settings::at(&data));
+        let admin = admin::McpAdmin::new(settings, data.clone(), Arc::new(|_| true)).with_guard(Duration::ZERO, Duration::ZERO);
+        let session = commands_session(&engine, &folder, false);
+        let (result, cards, _) = ask_servers(&session, |_, _| Some(true));
+        assert_eq!((result.unwrap(), cards.len()), (vec!["commands:hi".to_owned()], 1), "bot {bot}: the first turn");
+        change(&admin, &data);
+        let (result, cards, rows) = ask_servers(&session, |_, _| Some(true));
+        result.unwrap();
+        let (_, answers) = commands_log(&log);
+        assert_eq!(answers.len(), 4);
+        assert!(!call_text(&answers[1]).1, "bot {bot}: the first turn's call ran");
+        let said = &answers[2]["response"]["response"];
+        if still {
+            assert_eq!((cards.len(), said["behavior"].as_str(), call_text(&answers[3]).1), (1, Some("allow"), false), "bot {bot}");
+        } else {
+            assert!(cards.is_empty(), "bot {bot}: {cards:?}");
+            assert_eq!((said["behavior"].as_str(), said["message"].as_str()), (Some("deny"), Some(servers::NOT_ANY_MORE)), "bot {bot}");
+            assert!(call_text(&answers[3]).1, "bot {bot}: nothing runs");
+            assert_eq!(rows.iter().map(|r| r.status.as_deref()).collect::<Vec<_>>(), [Some("declined")], "bot {bot}");
+        }
+        commands_done(&engine, &session, &folder);
+    }
+
+    /// The same program again, as the owner's screen saves it (`more` is one more argument)
+    #[cfg(target_os = "macos")]
+    fn save_fake(admin: &admin::McpAdmin, data: &Path, edit: bool, more: &[&str], secret: &str) {
+        let base = data.parent().unwrap();
+        let mut args = vec![base.join("srv/server.pl").to_string_lossy().into_owned()];
+        args.extend(more.iter().map(|a| (*a).to_owned()));
+        let env = serde_json::from_value(json!([{"name": "SECRET_TOKEN", "value": secret}])).unwrap();
+        let input = admin::SaveInput { name: "fake".into(), edit: edit.then(|| "fake".into()), program: Some("/usr/bin/perl".into()), args: Some(args), env };
+        admin.save(input).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn s33_l1_a_server_switched_off_removed_or_changed_is_refused_in_a_chat_that_runs() {
+        for bot in [false, true] {
+            after_a_change(bot, false, |admin, _| drop(admin.toggle("fake", false).unwrap()));
+            after_a_change(bot, false, |admin, _| drop(admin.remove("fake").unwrap()));
+            after_a_change(bot, false, |admin, data| {
+                // removed and added again, the entry as it was
+                let before = crate::settings::Settings::at(data).mcp_servers()["fake"].clone();
+                admin.remove("fake").unwrap();
+                admin.undo("fake").unwrap();
+                assert_eq!(crate::settings::Settings::at(data).mcp_servers()["fake"], before);
+            });
+            after_a_change(bot, false, |admin, data| {
+                admin.remove("fake").unwrap();
+                save_fake(admin, data, false, &[], FAKE_SECRET);
+            });
+            after_a_change(bot, false, |admin, data| save_fake(admin, data, true, &["more"], FAKE_SECRET));
+            // I30: only the secret's value is new, so the entry is the same and the save itself must be seen
+            after_a_change(bot, false, |admin, data| {
+                let before = crate::settings::Settings::at(data).mcp_servers()["fake"].clone();
+                save_fake(admin, data, true, &[], "another-secret-value");
+                assert_eq!(crate::settings::Settings::at(data).mcp_servers()["fake"], before);
+            });
+            // by hand in the settings file: no save of the screen's, the entry itself differs
+            after_a_change(bot, false, |_, data| {
+                let settings = crate::settings::Settings::at(data);
+                settings.mcp_edit(|list| { list["fake"]["args"].as_array_mut().unwrap().push(json!("more")); Ok(()) }).unwrap();
+            });
+            after_a_change(bot, false, |_, data| {
+                use std::os::unix::fs::DirBuilderExt;
+                std::fs::DirBuilder::new().recursive(true).mode(0o700).create(data.join("bots")).unwrap();
+                std::fs::write(data.join("bots/bots.json"), "{").unwrap();
+            });
+            // switched off and on again: its program was ended, so this chat does not call it again
+            after_a_change(bot, false, |admin, _| {
+                admin.toggle("fake", false).unwrap();
+                admin.toggle("fake", true).unwrap();
+            });
+        }
+        // a bot chat whose own list cannot be read
+        after_a_change(true, false, |_, data| std::fs::write(data.join("bots/mcp.json"), "{").unwrap());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn s33_l1_an_allow_given_while_the_server_was_switched_off_runs_nothing() {
+        let (_base, engine, folder, log) = servers_engine(|_| json!([ask_fake("echo", json!({}), "tu-1"), call_fake(1, "echo", json!({}), "tu-1")]), servers_env(false, &[], &[], None));
+        let settings = crate::settings::Settings::at(&folder.parent().unwrap().join("data"));
+        let session = commands_session(&engine, &folder, false);
+        let (result, cards, rows) = ask_servers(&session, |_, _| {
+            // the card is open
+            settings.mcp_edit(|list| { list["fake"]["off"] = json!(true); Ok(()) }).unwrap();
+            Some(true)
+        });
+        result.unwrap();
+        assert_eq!(cards.len(), 1);
+        let (_, answers) = commands_log(&log);
+        assert_eq!(answers[0]["response"]["response"], json!({"behavior": "allow"}));
+        let (text, is_error) = call_text(&answers[1]);
+        assert!(is_error && text.contains(servers::NOT_ANY_MORE), "{text}");
+        assert_eq!(rows.iter().map(|r| r.status.as_deref()).collect::<Vec<_>>(), [Some("declined")]);
         commands_done(&engine, &session, &folder);
     }
 

@@ -68,13 +68,22 @@ impl TestApp {
         })
     }
 
+    /// S33: with the bot stores in `<data>/bots`
+    fn with_bots(program: &str) -> Self {
+        Self::build(|data| crate::app_with(mock_builder(), Chats::new(program, data.join("chats")).with_bots(crate::bots::Bots::at(data))))
+    }
+
     fn project(&self) -> PathBuf {
         std::fs::canonicalize(self.data.join("project")).unwrap()
     }
 
     fn build(make: impl FnOnce(&Path) -> tauri::Builder<MockRuntime>) -> Self {
         static N: AtomicU64 = AtomicU64::new(0);
-        let data = std::env::temp_dir().join(format!("aw-chats-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+        Self::build_in(std::env::temp_dir().join(format!("aw-chats-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst))), make)
+    }
+
+    /// [`TestApp::build`] in `data` (removed when the app is dropped)
+    fn build_in(data: PathBuf, make: impl FnOnce(&Path) -> tauri::Builder<MockRuntime>) -> Self {
         std::fs::create_dir_all(&data).unwrap();
         let app = make(&data).build(mock_context(noop_assets())).unwrap();
         let webview = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
@@ -449,6 +458,28 @@ fn release_tells_codex_and_the_chat_opens_again_later() {
     assert_eq!((opened["loaded"].clone(), opened["turns"].as_array().unwrap().len()), (json!(false), 1));
     assert_eq!(opened["lastTurn"], 1, "the screen numbers on from the chat's last turn");
     assert_eq!(t.call("chat_send", json!({ "chat": a, "text": "still here" })).unwrap()["turn"], 2);
+}
+
+/// The page's process died and a new page loaded: it holds no turns, so `loaded: true` would show an empty chat
+#[test]
+fn after_a_page_load_a_codex_chat_opens_with_its_saved_turns_and_a_running_turn_goes_on() {
+    let fake = HubFake::new("ok", (0, 0), &[]);
+    let t = TestApp::new(&fake.program());
+    let chats = t.app.state::<Arc<Chats>>();
+    let a = t.new_chat();
+    assert!(t.call("chat_send", json!({ "chat": a, "text": "keep me" })).is_ok());
+    chats.page_loaded();
+    let opened = t.call("chat_open", json!({ "chat": a })).unwrap();
+    assert_eq!((&opened["loaded"], opened["turns"].as_array().unwrap().len()), (&json!(false), 1));
+
+    let slow = t.send_in_background(&a, "late please"); // ends by itself after 2 s
+    wait_for(&t.events, |e| e.iter().any(|(n, p)| *n == PIECE && p["chat"] == a.as_str() && p["turn"] == 2));
+    chats.page_loaded();
+    assert_eq!(t.call("chat_open", json!({ "chat": a })).unwrap_err()["kind"], "still_answering");
+    assert!(slow.join().unwrap().is_ok(), "the running turn is not stopped");
+    let opened = t.call("chat_open", json!({ "chat": a })).unwrap();
+    assert_eq!(opened["loaded"], false);
+    assert_eq!(opened["turns"].as_array().unwrap().len(), 2, "each turn once");
 }
 
 #[test]
@@ -1308,6 +1339,66 @@ fn a_stop_for_a_turn_not_begun_closes_no_card() {
     send.join().unwrap().unwrap();
 }
 
+/// Security I49: a page load lets an idle chat go, and with it what its "Allow for this chat" allowed; a card still
+/// open there is declined
+#[test]
+fn a_page_load_ends_an_idle_chats_allows_and_declines_its_open_card() {
+    let (t, _hub, _folder) = folder_app(CARD_TIMEOUT);
+    let chats = t.app.state::<Arc<Chats>>();
+    let chat = t.call("chat_new", json!({ "folder": t.project() })).unwrap()["chat"].as_str().unwrap().to_owned();
+    let ask = format!("ask files {}", t.project().join("out.txt").display());
+    let send = t.send_in_background(&chat, &ask);
+    for n in 1..=2 {
+        approve(&t, &chat, &nth_card(&t, n), "chat").unwrap();
+    }
+    send.join().unwrap().unwrap();
+
+    // an idle chat has no card of its own (a turn's end declines them), so one is put there
+    let approvals = chats.entry(&chat).unwrap().approvals().unwrap().clone();
+    let (reply, answered) = crate::codex::Replier::kept();
+    let request = json!({ "id": 900, "method": "mcpServer/elicitation/request", "params": { "threadId": "t", "turnId": "u1", "serverName": "other", "mode": "form",
+        "message": "Allow?", "requestedSchema": {}, "_meta": { "codex_approval_kind": "mcp_tool_call", "tool_name": "other", "tool_params": {} } } });
+    let (request, responder) = crate::codex::server_request(&request, reply);
+    let cx = crate::workspace::approvals::Context { guard: chats.workspace.as_ref().unwrap().guard(), label: 99, items: &Default::default() };
+    approvals.request(&request, responder, cx, |_| {});
+    assert_eq!(approvals.waiting(), 1);
+
+    chats.page_loaded();
+    assert_eq!(approvals.waiting(), 0);
+    assert_eq!(answered.lock().unwrap()[0].1, json!({ "action": "decline" }));
+
+    t.call("chat_open", json!({ "chat": chat })).unwrap();
+    let send = t.send_in_background(&chat, &ask);
+    assert_eq!(nth_card(&t, 3)["kind"], "files", "asked again: the allow ended with the old page");
+    t.call("chat_stop", json!({ "chat": chat })).unwrap();
+    send.join().unwrap().unwrap();
+}
+
+/// Security I49: a page load approves nothing: the card of an answering chat keeps waiting, until the new page's Stop
+/// (without a turn) declines it and the chat opens
+#[test]
+fn a_page_load_approves_nothing_and_an_answering_chats_card_keeps_waiting() {
+    let (t, _hub, _folder) = folder_app(CARD_TIMEOUT);
+    let chats = t.app.state::<Arc<Chats>>();
+    let chat = t.call("chat_new", json!({ "folder": t.project() })).unwrap()["chat"].as_str().unwrap().to_owned();
+    let send = t.send_in_background(&chat, &format!("ask files {}", t.project().join("out.txt").display()));
+    nth_card(&t, 1);
+
+    chats.page_loaded();
+    assert_eq!(t.call("chat_open", json!({ "chat": chat })).unwrap_err()["kind"], "still_answering");
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(chats.entry(&chat).unwrap().approvals().unwrap().waiting(), 1, "it still waits");
+    assert!(events_named(&t, APPROVAL_CLOSED).is_empty());
+    assert_eq!(events_named(&t, APPROVAL).len(), 1, "Codex got no answer, so it asked nothing more");
+
+    t.call("chat_stop", json!({ "chat": chat })).unwrap();
+    let answer = send.join().unwrap().unwrap();
+    let got: Value = serde_json::from_str(answer["text"].as_str().unwrap()).unwrap();
+    let (none, declined) = (json!({ "permissions": {}, "scope": "turn" }), json!({ "action": "decline" }));
+    assert_eq!(got, json!([none, none, declined, declined, no_card(), { "decision": "decline" }]));
+    assert_eq!(t.call("chat_open", json!({ "chat": chat })).unwrap()["loaded"], false);
+}
+
 /// Security #75: requests an ended turn left behind are declined before the next turn begins, and a request with
 /// no turn id is never this turn's, also an MCP prompt while the turn runs (Lead's ruling, PR 3 probe): no card
 #[test]
@@ -1655,6 +1746,196 @@ fn saved_notes_reach_new_chats_after_the_apps_rules_and_the_preview_is_what_code
     t.call("memory_edit", json!({ "id": id, "text": "Answer in English." })).unwrap();
     t.new_chat();
     assert!(hub.start_instructions().last().unwrap().as_str().unwrap().ends_with("- Answer in English."));
+}
+
+/// I33: a chat's preview is what that chat is told: its bot's notes beside its folder's, and nothing when its bot is not known
+#[test]
+fn s33_i33_a_bot_chats_preview_keeps_the_folder_and_an_unknown_bot_has_no_notes() {
+    use crate::bots::{Bot, Bots};
+    let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));
+    let t = TestApp::build(|data| {
+        std::fs::create_dir_all(data.join("project")).unwrap();
+        let ws = Workspace::for_tests(&folder.program(), data);
+        let memory = Memory::at(data).with_bots(Arc::new(Bots::at(data)));
+        crate::app_with(mock_builder(), Chats::with_workspace(&hub.program(), data.join("chats"), Some(ws)).with_memory(memory).with_bots(Bots::at(data)))
+    });
+    let bots = Bots::at(&t.data);
+    let bot = bots.add(&Bot { name: "Scribe".into(), ..Bot::default_bot() }).unwrap().id;
+    bots.bind("mine", &bot).unwrap();
+    let project = t.data.join("project");
+    t.call("memory_add", json!({ "bot": bot, "text": "Sign as Scribe." })).unwrap();
+    t.call("memory_add", json!({ "folder": project, "text": "Run npm test first." })).unwrap();
+    let notes = || t.call("memory_preview", json!({ "chat": "mine", "folder": project })).unwrap()["notes"].as_str().unwrap().to_owned();
+    Memory::model_at(&t.data).add_model(&crate::memory::Scope::All, "Model memory is off.", "claude", "c1", false).unwrap();
+    let told = notes();
+    assert!(!told.contains("Model memory is off."), "{told}");
+    assert!(told.contains("## This bot\n- Sign as Scribe.") && told.contains("## This folder: project\n- Run npm test first."), "{told}");
+    // the Memory page opened from Bot settings has no chat: the bot and its work folder together
+    let fresh = t.call("memory_preview", json!({ "bot": bot, "folder": project })).unwrap();
+    assert_eq!(fresh["notes"], json!(told));
+
+    std::fs::write(t.data.join("bots").join("bots.json"), "not json").unwrap();
+    assert_eq!(notes(), "", "a chat with no bot right is told no notes, so none are shown");
+}
+
+/// I82: the preview is the text a new chat is told, so the memories the model saved are in it too
+#[test]
+fn s33_i82_the_preview_has_the_models_memories_that_new_chats_are_told() {
+    use crate::bots::{Bot, Bots, Who};
+    use crate::memory::Scope;
+    let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));
+    let t = TestApp::build(|data| {
+        std::fs::create_dir_all(data.join("project")).unwrap();
+        let ws = Workspace::for_tests(&folder.program(), data);
+        let bots = Arc::new(Bots::at(data));
+        let chats = Chats::with_workspace(&hub.program(), data.join("chats"), Some(ws))
+            .with_memory(Memory::at(data).with_bots(bots.clone()))
+            .with_model_memory(Memory::model_at(data).with_bots(bots))
+            .with_bots(Bots::at(data));
+        crate::app_with(mock_builder(), chats)
+    });
+    let bots = Bots::at(&t.data);
+    let bot = bots.add(&Bot { name: "Scribe".into(), ..Bot::default_bot() }).unwrap().id;
+    bots.bind("mine", &bot).unwrap();
+    let project = t.project();
+    let model = Memory::model_at(&t.data).with_bots(Arc::new(Bots::at(&t.data)));
+    model.add_model(&Scope::All, "The site is built with Vite.", "claude", "c1", true).unwrap();
+    model.add_model(&Scope::Bot(bot.clone()), "Drafts go in the drafts folder.", "codex", "c2", false).unwrap();
+    model.add_model(&Scope::Folder(project.clone()), "Uses pnpm.", "codex", "c3", false).unwrap();
+    let notes = |args: Value| t.call("memory_preview", args).unwrap()["notes"].as_str().unwrap().to_owned();
+
+    // Default: a text chat, then a folder chat, against what Codex really got
+    t.new_chat();
+    let told = hub.start_instructions().last().unwrap().as_str().unwrap().to_owned();
+    let shown = notes(json!({}));
+    assert!(shown.contains("The site is built with Vite.") && told.ends_with(&shown), "{shown:?}\n{told}");
+    assert!(!shown.contains("drafts folder") && !shown.contains("pnpm"), "{shown}");
+    t.call("chat_new", json!({ "folder": project })).unwrap();
+    let told = folder.request("thread/start")["developerInstructions"].as_str().unwrap().to_owned();
+    let shown = notes(json!({ "folder": project }));
+    assert!(shown.contains("Uses pnpm.") && told.ends_with(&shown), "{shown:?}\n{told}");
+
+    // a bot, by its chat and (from Bot settings) by its id, against what Claude is told
+    let shown = notes(json!({ "chat": "mine", "folder": project }));
+    assert!(shown.contains("drafts folder") && shown.contains("Uses pnpm.") && shown.contains("Vite"), "{shown}");
+    assert_eq!(notes(json!({ "bot": bot, "folder": project })), shown);
+    let chats = t.app.state::<Arc<Chats>>();
+    let told = chats.claude_told(Some(&project), &Who::Bot(bot.clone())).0.unwrap();
+    assert!(told.contains(&shown), "{shown:?}\n{told}");
+
+    // the guards stay: another bot's name for this chat, and a chat whose bot can't be known
+    assert_eq!(t.call("memory_preview", json!({ "chat": "mine", "bot": "default" })).unwrap_err()["kind"], "bot_mismatch");
+    std::fs::write(t.data.join("bots").join("bots.json"), "not json").unwrap();
+    assert_eq!(notes(json!({ "chat": "mine", "folder": project })), "");
+    assert_eq!(t.call("memory_preview", json!({ "bot": bot })).unwrap_err()["kind"], "bot_unsafe");
+}
+
+/// The Memory page's list of folders: every folder that has a memory, the owner's or the model's, and is still allowed
+#[test]
+fn memory_folders_are_the_folders_that_have_a_memory() {
+    use crate::memory::Scope;
+    let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));
+    let t = TestApp::build(|data| {
+        for dir in ["project", "mine", "theirs", "empty", "gone", "broken", "linked", "moved"] {
+            std::fs::create_dir_all(data.join(dir)).unwrap();
+        }
+        let ws = Workspace::for_tests(&folder.program(), data);
+        let chats = Chats::with_workspace(&hub.program(), data.join("chats"), Some(ws)).with_memory(Memory::at(data)).with_model_memory(Memory::model_at(data));
+        crate::app_with(mock_builder(), chats)
+    });
+    let answer = || t.call("memory_folders", json!({}));
+    let folders = || answer().map(|v| (serde_json::from_value::<Vec<PathBuf>>(v["folders"].clone()).unwrap(), v["unreadable"].as_u64().unwrap()));
+    let missing = || answer().map(|v| (v["hidden"].as_u64().unwrap(), v["failed"].clone()));
+    assert_eq!(folders().unwrap(), (vec![], 0));
+    assert!(!t.data.join("memory").exists() && !t.data.join("memory-model").exists(), "listing makes nothing");
+    let at = |name: &str| std::fs::canonicalize(t.data.join(name)).unwrap();
+    let (mine, theirs, empty, gone, broken) = (at("mine"), at("theirs"), at("empty"), at("gone"), at("broken"));
+    let (linked, moved) = (at("linked"), at("moved"));
+    let (owner, model) = (Memory::at(&t.data), Memory::model_at(&t.data));
+    owner.add(&Scope::All, "for every chat").unwrap();
+    for f in [&mine, &gone, &broken, &linked, &moved] {
+        owner.add(&Scope::Folder(f.clone()), "a note").unwrap();
+    }
+    for f in [&mine, &theirs] {
+        model.add_model(&Scope::Folder(f.clone()), "a memory", "codex", "c1", false).unwrap();
+    }
+    let note = owner.add(&Scope::Folder(empty.clone()), "soon deleted").unwrap();
+    owner.delete(&Scope::Folder(empty.clone()), &note.id).unwrap();
+    // refused by the guard: a folder that is gone, and one that is now a link to another
+    std::fs::remove_dir(&gone).unwrap();
+    std::fs::remove_dir(&moved).unwrap();
+    std::os::unix::fs::symlink(&mine, &moved).unwrap();
+    // three files that are not believed: not JSON, a link, and a name that is not its folder's
+    let files = t.data.join("memory").join("folders");
+    let of = |name: &str| std::fs::read_dir(&files).unwrap().map(|e| e.unwrap().path()).find(|p| std::fs::read_to_string(p).unwrap().contains(&format!("/{name}\""))).unwrap();
+    std::fs::copy(of("mine"), files.join(format!("{}.json", "0".repeat(64)))).unwrap();
+    let link = of("linked");
+    std::fs::rename(&link, t.data.join("elsewhere.json")).unwrap();
+    std::os::unix::fs::symlink(t.data.join("elsewhere.json"), &link).unwrap();
+    std::fs::write(of("broken"), "not json").unwrap();
+    // one folder once, sorted; the two the guard refuses are counted, never named
+    assert_eq!(folders().unwrap(), (vec![mine.clone(), theirs.clone()], 3));
+    assert_eq!(missing().unwrap(), (2, json!([])));
+
+    // a store that can't be trusted never hides the other's folders (I86), either way round
+    let trust = |dir: &Path, mode| std::fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+    let models = t.data.join("memory-model").join("folders");
+    trust(&files, 0o755);
+    assert_eq!(folders().unwrap(), (vec![mine.clone(), theirs.clone()], 0));
+    assert_eq!(missing().unwrap().1, json!(["owner"]));
+    let err = t.call("memory_list", json!({ "folder": mine })).unwrap_err();
+    assert_eq!((err["kind"].as_str(), err["path"].as_str()), (Some("memory_unsafe"), Some("folders")));
+    trust(&files, 0o700);
+    trust(&models, 0o755);
+    assert_eq!(folders().unwrap(), (vec![mine.clone()], 3));
+    assert_eq!(missing().unwrap().1, json!(["model"]));
+    // both: an error, told by name, never where it is
+    trust(&files, 0o755);
+    let err = folders().unwrap_err();
+    assert_eq!((err["kind"].as_str(), err["path"].as_str()), (Some("memory_unsafe"), Some("folders")));
+    trust(&files, 0o700);
+    trust(&models, 0o700);
+
+    // past the most it names, the rest are counted
+    for n in 0..100 {
+        std::fs::create_dir(t.data.join(format!("z{n:03}"))).unwrap();
+        owner.add(&Scope::Folder(at(&format!("z{n:03}"))), "a note").unwrap();
+    }
+    assert_eq!((folders().unwrap().0.len(), missing().unwrap().0), (100, 4));
+}
+
+/// The one-list Memory page reads each group by itself: a group that can't be read fails alone, and is never an empty list
+#[test]
+fn a_memory_group_that_cannot_be_read_fails_alone() {
+    use crate::bots::{Bot, Bots};
+    let hub = HubFake::new("ok", (0, 0), &[]);
+    let t = TestApp::build(|data| {
+        let bots = Arc::new(Bots::at(data));
+        let chats = Chats::new(&hub.program(), data.join("chats")).with_memory(Memory::at(data).with_bots(bots)).with_bots(Bots::at(data));
+        crate::app_with(mock_builder(), chats)
+    });
+    let bots = Bots::at(&t.data);
+    let [broken, fine] = ["Scribe", "Coder"].map(|name| bots.add(&Bot { name: name.into(), ..Bot::default_bot() }).unwrap().id);
+    t.call("memory_add", json!({ "bot": broken, "text": "Sign as Scribe." })).unwrap();
+    t.call("memory_add", json!({ "bot": fine, "text": "Test first." })).unwrap();
+    let files = std::fs::read_dir(t.data.join("memory").join("bots")).unwrap().map(|e| e.unwrap().path());
+    let file = files.into_iter().find(|p| std::fs::read_to_string(p).unwrap().contains("Sign as Scribe.")).unwrap();
+    std::fs::write(&file, "not json").unwrap();
+    let count = |body| t.call("memory_list", body).map(|v| v["notes"].as_array().unwrap().len());
+
+    let err = count(json!({ "bot": broken })).unwrap_err();
+    assert_eq!((err["kind"].as_str(), err["path"].as_str()), (Some("memory_unsafe"), file.file_name().unwrap().to_str()));
+    assert!(!err.to_string().contains(t.data.to_str().unwrap()), "no store path: {err}");
+    assert_eq!((count(json!({ "bot": fine })).unwrap(), count(json!({})).unwrap()), (1, 0));
+
+    // a bot being deleted is read and written by nobody
+    bots.mark_deleting(&fine).unwrap();
+    assert_eq!(count(json!({ "bot": fine })).unwrap_err()["kind"], "memory_not_allowed");
+    assert_eq!(t.call("memory_add", json!({ "bot": fine, "text": "late" })).unwrap_err()["kind"], "memory_not_allowed");
+
+    std::fs::write(t.data.join("bots").join("bots.json"), "not json").unwrap();
+    let err = count(json!({ "bot": broken })).unwrap_err();
+    assert_eq!((err["kind"].as_str(), err["path"].as_str()), (Some("bot_unsafe"), Some("bots.json")));
 }
 
 /// S26 PR 3: one preview for every engine: the notes both are told, and each engine's own file with its state. A file the
@@ -2278,6 +2559,92 @@ fn an_archived_chat_that_a_new_thread_stands_in_for_keeps_its_pick_under_codexs_
     assert_eq!(b.chats.parked_picks.lock().unwrap().len(), 1);
     b.chats.manage(&real, since, ChatCommand::Delete { archived: true }).unwrap();
     assert!(b.chats.parked_picks.lock().unwrap().is_empty());
+}
+
+/// Archive drops the chat's entry, but the screen keeps the id a new thread stood in for: Unarchive, open and Delete from
+/// Archived still reach that thread in the same session, and each list shows the chat once, under that id
+#[test]
+fn an_archived_folder_chat_with_a_stand_in_thread_is_reached_by_the_screens_id() {
+    let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("resume_missing"));
+    let t = TestApp::build(|data| {
+        std::fs::create_dir_all(data.join("project")).unwrap();
+        let ws = Workspace::for_tests(&folder.program(), data);
+        crate::app_with(mock_builder(), Chats::with_workspace(&hub.program(), data.join("chats"), Some(ws)))
+    });
+    let project = t.project();
+    let chats = t.app.state::<Arc<Chats>>().inner().clone();
+    // a new chat, let go before its first message: the send makes a new thread stand in for it
+    let stand_in = || {
+        let chat = t.call("chat_new", json!({ "folder": project })).unwrap()["chat"].as_str().unwrap().to_owned();
+        chats.release(&chat);
+        t.call("chat_send", json!({ "chat": chat, "text": "say:ok" })).unwrap();
+        let thread = chats.entry(&chat).unwrap().thread.lock().unwrap().clone();
+        assert_ne!(thread, chat);
+        chats.release(&chat);
+        (chat, thread)
+    };
+    let (back, gone) = (stand_in(), stand_in());
+    folder.set_mode("ok"); // the new threads are saved: they resume
+    // the list fake reads its saved threads when it starts, which is at the first command below
+    hub.set_store(&Value::Object([&back.1, &gone.1].into_iter().map(|id| (id.clone(), json!({ "id": id, "cwd": project,
+        "createdAt": 1_700_000_000, "updatedAt": 1_700_000_000, "preview": "say:ok", "missing": false, "turns": [] }))).collect()));
+    let rows = |archived: bool| {
+        let mut ids: Vec<String> = chats.screen_folders(chats.epoch(), archived).unwrap().chats.into_iter().map(|c| c.info.chat).collect();
+        ids.sort();
+        ids
+    };
+    let sorted = |mut ids: Vec<String>| {
+        ids.sort();
+        ids
+    };
+    for chat in [&back.0, &gone.0] {
+        t.call("chat_archive", json!({ "chat": chat })).unwrap();
+    }
+    assert_eq!((rows(false), rows(true)), (vec![], sorted(vec![back.0.clone(), gone.0.clone()])));
+
+    t.call("chat_unarchive", json!({ "chat": back.0 })).unwrap();
+    assert_eq!((rows(false), rows(true)), (vec![back.0.clone()], vec![gone.0.clone()]));
+    assert_eq!(t.call("chat_open", json!({ "chat": back.0 })).unwrap()["chat"], back.0);
+    assert_eq!(*chats.entry(&back.0).unwrap().thread.lock().unwrap(), back.1);
+
+    t.call("chat_delete", json!({ "chat": gone.0, "archived": true })).unwrap();
+    assert_eq!((rows(false), rows(true)), (vec![back.0.clone()], vec![]));
+}
+
+/// The same for a text chat, whose stand-in comes from a first message Codex never answered
+#[test]
+fn an_archived_text_chat_with_a_stand_in_thread_is_reached_by_the_screens_id() {
+    let fake = HubFake::new("ok", (0, 0), &[]);
+    let b = Bare::new(&fake);
+    let since = b.chats.epoch();
+    let stand_in = || {
+        let chat = b.chats.new_chat(since).unwrap().chat;
+        assert!(send_on(&b.chats, &chat, since, 1, "mute please", Duration::from_millis(600)).join().unwrap().is_err());
+        send_on(&b.chats, &chat, since, 2, "again", SHORT).join().unwrap().unwrap();
+        let thread = b.chats.entry(&chat).unwrap().thread.lock().unwrap().clone();
+        assert_ne!(thread, chat);
+        (chat, thread)
+    };
+    let rows = |archived: bool| {
+        let mut ids: Vec<String> = b.chats.screen_list(None, since, archived).unwrap().chats.into_iter().map(|c| c.chat).collect();
+        ids.sort();
+        ids
+    };
+    let (back, gone) = (stand_in(), stand_in());
+    for chat in [&back.0, &gone.0] {
+        b.chats.manage(chat, since, ChatCommand::Archive).unwrap();
+    }
+    let mut both = vec![back.0.clone(), gone.0.clone()];
+    both.sort();
+    assert_eq!((rows(false), rows(true)), (vec![], both));
+
+    b.chats.manage(&back.0, since, ChatCommand::Unarchive).unwrap();
+    assert_eq!((rows(false), rows(true)), (vec![back.0.clone()], vec![gone.0.clone()]));
+    assert_eq!(b.chats.open(&back.0, since).unwrap().chat, back.0);
+    assert_eq!(*b.chats.entry(&back.0).unwrap().thread.lock().unwrap(), back.1);
+
+    b.chats.manage(&gone.0, since, ChatCommand::Delete { archived: true }).unwrap();
+    assert_eq!((rows(false), rows(true)), (vec![back.0.clone()], vec![]));
 }
 
 #[test]
@@ -3133,6 +3500,256 @@ fn claude_new_chat_rejects_unknown_models_and_folders_before_starting_a_provider
     }
 }
 
+// ---- S35: a bot's own folder ----
+
+/// Folder chats with the bot store, the bots' folders under `<data>/me`, and the fake folder server with one MCP server
+fn s35_app() -> (TestApp, HubFake, crate::testkit::FolderFake) {
+    let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("mcp"));
+    let t = TestApp::build(|data| {
+        for dir in ["project", "me"] {
+            std::fs::create_dir_all(data.join(dir)).unwrap();
+        }
+        let ws = Workspace::for_tests(&folder.program(), data);
+        let bots = crate::bots::Bots::at(data).with_home(Some(data.join("me")));
+        crate::app_with(mock_builder(), Chats::with_workspace(&hub.program(), data.join("chats"), Some(ws)).with_bots(bots))
+    });
+    (t, hub, folder)
+}
+
+fn s35_bot(t: &TestApp, folder: Option<String>) -> String {
+    use crate::bots::{Bot, Bots};
+    Bots::at(&t.data).add(&Bot { name: "Scribe".into(), role: "Writer".into(), color: 3, folder, ..Bot::default_bot() }).unwrap().id
+}
+
+fn s35_off(folder: &crate::testkit::FolderFake) {
+    assert!(folder.args().contains("mcp_servers.demo.enabled=false"), "{}", folder.args());
+    assert!(!folder.env().contains(&"CARGO_MANIFEST_DIR".to_owned()));
+}
+
+#[test]
+fn s35_a_bots_chat_works_in_its_own_folder_and_the_screen_is_told_which() {
+    let (t, _hub, folder) = s35_app();
+    // a project folder of the bot's comes first: none of its own is made
+    let coder = s35_bot(&t, Some(t.project().to_string_lossy().into_owned()));
+    let made = t.call("chat_new", json!({ "bot": coder })).unwrap();
+    assert_eq!((made["folder"].as_str(), made.get("ownFolder")), (t.project().to_str(), None), "{made}");
+    assert!(!t.data.join("me/Thoth").exists());
+
+    let bot = s35_bot(&t, None);
+    let own = std::fs::canonicalize(&t.data).unwrap().join("me/Thoth/Bots/Scribe");
+    let made = t.call("chat_new", json!({ "bot": bot, "last": true })).unwrap();
+    assert_eq!((made["folder"].as_str(), made["ownFolder"].as_bool(), made.get("folderSkipped")), (own.to_str(), Some(true), None), "{made}");
+    s35_off(&folder);
+    say(&t, made["chat"].as_str().unwrap(), "say:ok");
+    s35_off(&folder);
+    let list = t.call("bot_list", json!({})).unwrap();
+    let row = |id: &str| list["bots"].as_array().unwrap().iter().find(|b| b["id"] == id).unwrap().get("ownFolder").and_then(Value::as_str).map(str::to_owned);
+    assert_eq!((row("default"), row(&coder), row(&bot)), (None, None, own.to_str().map(str::to_owned)));
+    // the next chat: the same folder. The owner's choice comes first
+    assert_eq!(t.call("chat_new", json!({ "bot": bot })).unwrap()["folder"].as_str(), own.to_str());
+    assert_eq!(t.call("chat_new", json!({ "bot": bot, "noFolder": true })).unwrap().get("folder"), None);
+    // Default's "last folder" is never a bot's, though it is the newest
+    assert_eq!(t.call("chat_new", json!({ "last": true })).unwrap()["folder"].as_str(), t.project().to_str());
+    t.app.state::<Arc<Chats>>().close();
+}
+
+#[test]
+fn s35_a_bot_that_cannot_have_its_folder_gets_a_chat_that_says_why() {
+    let (t, _hub, _folder) = s35_app();
+    let log = Arc::new(claude_tests::SpawnLog::default());
+    t.app.state::<Arc<Chats>>().set_claude_test(ClaudeStatus::Ready, Duration::from_secs(60), log.spawner());
+    let bot = s35_bot(&t, None);
+    let why = |body: Value| {
+        let made = t.call("chat_new", body).unwrap();
+        assert_eq!((made.get("folder"), made.get("ownFolder"), made["folderSkipped"]["kind"].as_str()), (None, None, Some("bot_folder")), "{made}");
+        made["folderSkipped"]["why"].as_str().unwrap().to_owned()
+    };
+    std::fs::write(t.data.join("me/Thoth"), "").unwrap();
+    assert_eq!(why(json!({ "bot": bot })), "parent");
+    std::fs::remove_file(t.data.join("me/Thoth")).unwrap();
+    // one engine per folder: the other one gets a chat with none
+    assert!(t.call("chat_new", json!({ "bot": bot })).unwrap()["folder"].is_string());
+    assert_eq!(why(json!({ "bot": bot, "engine": "claude" })), "in_use");
+    std::fs::write(t.data.join("bots/homes.json"), "{").unwrap();
+    assert_eq!(why(json!({ "bot": bot })), "record");
+    t.app.state::<Arc<Chats>>().close();
+}
+
+/// I104: the bot's own folder refused for a name says which reason, not that it couldn't be made
+#[cfg(unix)]
+#[test]
+fn i104_a_bots_own_folder_refused_for_a_name_says_which_reason() {
+    for (home, private, why) in [("me", true, "private_name"), ("me{1}", false, "pattern_name")] {
+        let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("mcp"));
+        let t = TestApp::build(|data| {
+            std::fs::create_dir_all(data.join(home)).unwrap();
+            if private {
+                std::fs::create_dir_all(data.join("home")).unwrap();
+                std::fs::create_dir_all(data.join("k[1]")).unwrap();
+                std::os::unix::fs::symlink(data.join("k[1]"), data.join("home/.ssh")).unwrap();
+            }
+            let ws = Workspace::for_tests(&folder.program(), data);
+            let bots = crate::bots::Bots::at(data).with_home(Some(data.join(home)));
+            crate::app_with(mock_builder(), Chats::with_workspace(&hub.program(), data.join("chats"), Some(ws)).with_bots(bots))
+        });
+        let made = t.call("chat_new", json!({ "bot": s35_bot(&t, None) })).unwrap();
+        assert_eq!((made.get("folder"), made["folderSkipped"]["kind"].as_str(), made["folderSkipped"]["why"].as_str()), (None, Some("folder_refused"), Some(why)), "{made}");
+        // both reasons are Codex's own: a Claude chat of such a bot has its folder, so it never shows Codex's words
+        let log = Arc::new(claude_tests::SpawnLog::default());
+        t.app.state::<Arc<Chats>>().set_claude_test(ClaudeStatus::Ready, Duration::from_secs(60), log.spawner());
+        let made = t.call("chat_new", json!({ "bot": s35_bot(&t, None), "engine": "claude", "model": crate::engine::claude::protocol::MODELS[1] })).unwrap();
+        assert_eq!((made["folder"].is_string(), made.get("folderSkipped")), (true, None), "{made}");
+        t.app.state::<Arc<Chats>>().close();
+    }
+}
+
+/// S35: Default's own folder is made at its first send and not before; there, and only there among the bots' folders, a
+/// Default chat has the owner's MCP servers
+#[cfg(unix)]
+#[test]
+fn s35_default_gets_its_own_folder_at_the_first_send_and_keeps_its_servers_there() {
+    let (t, _hub, folder) = s35_app();
+    let log = Arc::new(claude_tests::SpawnLog::default());
+    t.app.state::<Arc<Chats>>().set_claude_test(ClaudeStatus::Ready, Duration::from_secs(60), log.spawner());
+    let own = std::fs::canonicalize(&t.data).unwrap().join("me/Thoth/Bots/Default");
+    // asking makes and starts nothing
+    assert_eq!(t.call("default_folder", json!({})).unwrap(), json!({}));
+    assert!(!t.data.join("me/Thoth").exists());
+    assert!(folder.requests("initialize").is_empty());
+
+    let made = t.call("chat_new", json!({ "ownFolder": true })).unwrap();
+    assert_eq!((made["folder"].as_str(), made["ownFolder"].as_bool()), (own.to_str(), Some(true)), "{made}");
+    let chat = made["chat"].as_str().unwrap().to_owned();
+    assert!(!folder.args().contains("mcp_servers.demo.enabled=false"), "{}", folder.args());
+    assert_ne!(t.call("chat_mcp_servers", json!({ "chat": chat })).unwrap(), json!([]));
+    say(&t, &chat, "say:ok");
+    assert_eq!(t.call("default_folder", json!({ "engine": "codex" })).unwrap(), json!({ "path": own }));
+    // never taken as the last used folder
+    assert_eq!(t.call("chat_new", json!({ "last": true })).unwrap().get("folder"), None);
+    // the other engine does not get it, and is told before it sends
+    let held = t.call("default_folder", json!({ "engine": "claude" })).unwrap();
+    assert_eq!((held["path"].as_str(), held["skipped"]["why"].as_str()), (own.to_str(), Some("in_use")), "{held}");
+    let error = t.call("chat_new", json!({ "ownFolder": true, "engine": "claude", "model": crate::engine::claude::protocol::MODELS[1] })).unwrap_err();
+    assert_eq!((error["kind"].as_str(), error["why"].as_str()), (Some("bot_folder"), Some("in_use")), "{error}");
+    // a bot's chat that the owner points there has no server
+    let bot = s35_bot(&t, None);
+    let chat = t.call("chat_new", json!({ "bot": bot, "folder": own })).unwrap()["chat"].as_str().unwrap().to_owned();
+    assert_eq!(t.call("chat_mcp_servers", json!({ "chat": chat })).unwrap(), json!([]));
+    s35_off(&folder);
+    t.app.state::<Arc<Chats>>().close();
+}
+
+#[cfg(unix)]
+#[test]
+fn s35_default_that_cannot_have_its_folder_gets_no_chat_and_says_why() {
+    let (t, _hub, folder) = s35_app();
+    std::fs::write(t.data.join("me/Thoth"), "").unwrap();
+    let error = t.call("chat_new", json!({ "ownFolder": true })).unwrap_err();
+    assert_eq!((error["kind"].as_str(), error["why"].as_str()), (Some("bot_folder"), Some("parent")), "{error}");
+    assert!(folder.requests("thread/start").is_empty());
+    std::fs::remove_file(t.data.join("me/Thoth")).unwrap();
+    std::fs::create_dir_all(t.data.join("bots")).unwrap();
+    std::fs::write(t.data.join("bots/homes.json"), "{").unwrap();
+    assert_eq!(t.call("default_folder", json!({})).unwrap()["skipped"]["why"], "record");
+    t.app.state::<Arc<Chats>>().close();
+}
+
+/// The provider changed in an empty chat: the bot's own folder goes with it, or the chat says why it has none
+#[cfg(unix)]
+#[test]
+fn s35_an_empty_chat_that_changes_engine_asks_for_the_bots_own_folder_again() {
+    let (t, _hub, _folder) = s35_app();
+    let log = Arc::new(claude_tests::SpawnLog::default());
+    t.app.state::<Arc<Chats>>().set_claude_test(ClaudeStatus::Ready, Duration::from_secs(60), log.spawner());
+    let bot = s35_bot(&t, None);
+    let own = std::fs::canonicalize(&t.data).unwrap().join("me/Thoth/Bots/Scribe");
+    let to_claude = |old: &Value| t.call("chat_new", json!({ "engine": "claude", "model": crate::engine::claude::protocol::MODELS[1], "replace": old["chat"], "ownFolder": true })).unwrap();
+    let first = t.call("chat_new", json!({ "bot": bot })).unwrap();
+    let moved = to_claude(&first);
+    assert_eq!((moved["folder"].as_str(), moved["ownFolder"].as_bool()), (own.to_str(), Some(true)), "{moved}");
+    // back to Codex in two steps, as the screen does it: a text chat in the pane, then one in the bot's folder
+    t.call("chat_new", json!({ "replace": moved["chat"] })).unwrap();
+    // a saved Codex chat holds it: a Claude chat without it, and why
+    let saved = t.call("chat_new", json!({ "bot": bot })).unwrap();
+    assert_eq!(saved["ownFolder"], true, "{saved}");
+    say(&t, saved["chat"].as_str().unwrap(), "say:ok");
+    let empty = t.call("chat_new", json!({ "bot": bot })).unwrap();
+    assert_eq!(empty["ownFolder"], true, "{empty}");
+    let held = to_claude(&empty);
+    assert_eq!((held.get("folder"), held["folderSkipped"]["why"].as_str()), (None, Some("in_use")), "{held}");
+    // the Codex chat that was replaced is gone, the saved one stays
+    let gone = t.call("chat_send", json!({ "chat": empty["chat"], "text": "say:ok" })).unwrap_err();
+    assert_eq!(gone["kind"], "not_open", "{gone}");
+    t.app.state::<Arc<Chats>>().close();
+}
+
+/// By where the folder is: also a chat there with no bot (the owner's pick, or one that could not be tied to its bot)
+#[test]
+fn s35_any_chat_in_a_bots_folder_gets_no_mcp_server() {
+    let (t, _hub, folder) = s35_app();
+    let by_hand = t.data.join("me/Thoth/Bots/by hand");
+    std::fs::create_dir_all(&by_hand).unwrap();
+    let chat = t.call("chat_new", json!({ "folder": by_hand })).unwrap()["chat"].as_str().unwrap().to_owned();
+    s35_off(&folder);
+    say(&t, &chat, "say:ok");
+    s35_off(&folder);
+    t.app.state::<Arc<Chats>>().release(&chat);
+    t.call("chat_open", json!({ "chat": chat })).unwrap();
+    s35_off(&folder);
+    t.app.state::<Arc<Chats>>().close();
+}
+
+/// I89: a chat that starts with no server neither lists nor calls one: a bot's chat, and a Default chat in a bot's folder
+#[test]
+fn i89_a_chat_that_starts_with_no_server_neither_lists_nor_calls_one() {
+    for by_hand in [false, true] {
+        let (t, _hub, folder, bot) = i84_app(Duration::from_secs(2));
+        let dir = if by_hand { std::fs::canonicalize(&t.data).unwrap().join("me/Thoth/Bots/byhand") } else { t.project() }; // no space: the fake server splits there
+        std::fs::create_dir_all(&dir).unwrap();
+        let chat = t.call("chat_new", json!({ "folder": dir, "bot": (!by_hand).then_some(&bot) })).unwrap()["chat"].as_str().unwrap().to_owned();
+        assert_eq!(t.call("chat_mcp_servers", json!({ "chat": chat })).unwrap(), json!([]), "by hand {by_hand}");
+        assert!(folder.requests("mcpServerStatus/list").is_empty(), "by hand {by_hand}");
+        let send = t.send_in_background(&chat, &format!("ask files {}", dir.join("out.txt").display()));
+        approve(&t, &chat, &nth_card(&t, 1), "once").unwrap();
+        approve(&t, &chat, &nth_card(&t, 2), "chat").unwrap();
+        let answer = send.join().unwrap().unwrap();
+        let got: Value = serde_json::from_str(answer["text"].as_str().unwrap()).unwrap();
+        assert_eq!((&got[2], &got[3]), (&json!({ "action": "decline" }), &json!({ "action": "decline" })), "by hand {by_hand}");
+        assert_eq!(events_named(&t, APPROVAL).len(), 2, "by hand {by_hand}: the two file cards only");
+    }
+}
+
+/// I93: a Codex folder chat's folder is checked before every message, also while its process runs
+#[cfg(unix)]
+#[test]
+fn i93_a_codex_folder_chat_checks_its_folder_before_every_message() {
+    let (t, _hub, folder) = folder_app(CARD_TIMEOUT);
+    let chat = i84_new(&t, None);
+    say(&t, &chat, "say:ok");
+    let turns = folder.requests("turn/start").len();
+    let (project, moved) = (t.project(), t.data.join("moved"));
+    std::fs::rename(&project, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &project).unwrap();
+    let error = t.call("chat_send", json!({ "chat": chat, "text": "say:ok" })).unwrap_err();
+    assert_eq!((error["kind"].as_str(), error["why"].as_str()), (Some("folder_refused"), Some("symlink")), "{error}");
+    let error = t.call("chat_steer", json!({ "chat": chat, "text": "x", "turn": 1 })).unwrap_err();
+    assert_eq!(error["kind"], "folder_refused", "{error}");
+    assert_eq!((folder.requests("turn/start").len(), folder.requests("turn/steer").len()), (turns, 0));
+    // the folder is back: the chat goes on
+    std::fs::remove_file(&project).unwrap();
+    std::fs::rename(&moved, &project).unwrap();
+    say(&t, &chat, "say:ok");
+    assert_eq!(folder.requests("turn/start").len(), turns + 1);
+    // a parent became a link: the path leads to another real folder now, and the screen is told it is the folder
+    let inner = project.join("inner");
+    std::fs::create_dir(&inner).unwrap();
+    let chat = t.call("chat_new", json!({ "folder": inner })).unwrap()["chat"].as_str().unwrap().to_owned();
+    std::fs::rename(&project, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &project).unwrap();
+    let error = t.call("chat_send", json!({ "chat": chat, "text": "say:ok" })).unwrap_err();
+    assert_eq!((error["kind"].as_str(), error["why"].as_str()), (Some("folder_refused"), Some("cannot_check")), "{error}");
+}
+
 #[path = "claude_tests.rs"]
 mod claude_tests;
 
@@ -3253,6 +3870,71 @@ fn api_notes() -> (Arc<crate::notes::Notes>, Arc<Fixture>) {
     notes.share(&n.id, true).unwrap();
     notes.access_set("default", SetKind::Folder, "work", Setting::Always).unwrap();
     (notes, fx)
+}
+
+/// S33 N1: a chat's notes are asked with its own bot's id. A bot the owner gave no rule reads nothing (Default's rules are
+/// not its own), and a chat with no bot right reads nothing. Default reads as before.
+#[test]
+fn s33_n1_a_chat_reads_only_the_notes_the_owner_gave_its_own_bot() {
+    use crate::bots::{Bot, Bots};
+    use crate::notes::{Notes, SetKind, Setting};
+    let hub = HubFake::new("ok", (1, 0), &[]);
+    let mut made = None;
+    let t = TestApp::build(|data| {
+        let notes = Arc::new(Notes::at(data));
+        let chats = Chats::new(&hub.program(), data.join("chats")).with_bots(Bots::at(data)).with_notes(notes.source().unwrap());
+        made = Some(notes);
+        crate::app_with(mock_builder(), chats)
+    });
+    let (notes, bots) = (made.unwrap(), Bots::at(&t.data));
+    let make = |name: &str| bots.add(&Bot { name: name.into(), role: "Writer".into(), color: 3, ..Bot::default_bot() }).unwrap().id;
+    let (a, b) = (make("Scribe"), make("Other"));
+    for (agent, title, body) in [("default", "Soup", "pasta OSPREY"), (a.as_str(), "Sauce", "pasta EGRET")] {
+        let n = notes.create("", title, &[], body).unwrap();
+        notes.share(&n.id, true).unwrap();
+        notes.access_set(agent, SetKind::Note, &n.id, Setting::Always).unwrap();
+    }
+    let new = |bot: &str| t.call("chat_new", json!({ "bot": bot })).unwrap()["chat"].as_str().unwrap().to_owned();
+    let (of_a, of_b, plain) = (new(&a), new(&b), t.new_chat());
+    let sent = || hub.injects().iter().map(|i| i[0]["content"][0]["text"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    say(&t, &of_a, "pasta");
+    assert!(sent().len() == 1 && sent()[0].contains("EGRET") && !sent()[0].contains("OSPREY"), "{:?}", sent());
+    say(&t, &of_b, "pasta");
+    assert_eq!(sent().len(), 1, "a bot with no rule is told nothing: {:?}", sent());
+    say(&t, &plain, "pasta");
+    assert!(sent().len() == 2 && sent()[1].contains("OSPREY") && !sent()[1].contains("EGRET"), "{:?}", sent());
+
+    let chats = t.app.state::<Arc<Chats>>().inner().clone();
+    // what a turn of `chat` would be told now (Claude's path needs no live chat). Only on chats that were never sent
+    // anything: a chat is not told an unchanged note twice, which would look like a refusal
+    let (quiet_a, quiet_b, quiet) = (new(&a), new(&b), t.new_chat());
+    let read = |chat: &str| chats.note_source(chat, EngineId::Claude, "pasta").expect("a source")().map(|b| b.text);
+    let thread = chats.entry(&of_a).unwrap().thread.lock().unwrap().clone();
+    assert!(read(&thread).unwrap().contains("EGRET"), "the chat as it is listed after a restart");
+    // the check before a chat moves to Claude asks with the same id
+    let row = chats.index.get(&thread).unwrap().expect("a row");
+    let may = |chat: &str| chats.check_handoff_notes(chat, &row, EngineId::Claude).map_err(|e| e.kind);
+    assert_eq!((may(&of_a), may(&of_b)), (Ok(()), Err("engine_not_allowed")));
+
+    let (file, assign) = (t.data.join("bots/bots.json"), t.data.join("bots/assign.json"));
+    let good = std::fs::read_to_string(&file).unwrap();
+    let with = |change: &dyn Fn(&mut Vec<Value>)| {
+        let mut json: Value = serde_json::from_str(&good).unwrap();
+        change(json["bots"].as_array_mut().unwrap());
+        std::fs::write(&file, json.to_string()).unwrap();
+    };
+    let default_reads = || read(&quiet).is_some_and(|t| t.contains("OSPREY") && !t.contains("EGRET"));
+    assert!(read(&quiet_a).unwrap().contains("EGRET") && read(&quiet_b).is_none() && default_reads());
+    with(&|all| all.iter_mut().filter(|x| x["id"] == a.as_str()).for_each(|x| x["deleting"] = json!(true)));
+    assert!(read(&quiet_a).is_none() && may(&of_a).is_err() && default_reads(), "being deleted");
+    with(&|all| all.retain(|x| x["id"] != a.as_str()));
+    assert!(read(&quiet_a).is_none() && may(&of_a).is_err() && default_reads(), "unknown id");
+    std::fs::write(&file, "{").unwrap();
+    assert!(read(&quiet_a).is_none() && read(&quiet).is_none(), "bots.json refused");
+    std::fs::write(&file, &good).unwrap();
+    assert!(read(&quiet_a).is_some() && default_reads());
+    std::fs::write(&assign, "{").unwrap();
+    assert!(read(&quiet_a).is_none() && read(&quiet_b).is_none() && read(&quiet).is_none() && may(&of_a).is_err(), "assign.json refused");
 }
 
 #[test]
@@ -3491,4 +4173,716 @@ fn s32_a_folder_chat_that_nobody_wrote_in_is_told_the_new_notes_and_leaves_one_p
     assert_eq!(folder.running(), 1, "the released chat's process stopped: the stand-in has the only one");
     t.app.state::<Arc<Chats>>().close();
     folder.assert_none_running();
+}
+
+#[test]
+fn s33_chat_new_ties_the_chat_to_its_bot_and_only_to_a_bot_that_exists() {
+    use crate::bots::{Bot, Bots, Who};
+    let fake = HubFake::new("ok", (1, 0), &[]);
+    let t = TestApp::with_bots(&fake.program());
+    let bots = Bots::at(&t.data);
+    // an unknown id is refused before any chat is made, and makes no folder (B1)
+    let err = t.call("chat_new", json!({ "bot": "0123456789abcdef" })).unwrap_err();
+    assert_eq!(err["kind"], "bot_unknown");
+    assert!(!fake.methods().iter().any(|m| m == "thread/start"), "{:?}", fake.methods());
+    assert!(!t.data.join("bots").exists());
+    // no bot, or `default`: a chat as before, nothing written (G1)
+    let plain = t.new_chat();
+    let default = t.call("chat_new", json!({ "bot": "default" })).unwrap()["chat"].as_str().unwrap().to_owned();
+    assert!(!t.data.join("bots").exists());
+    assert_eq!((bots.who(&plain), bots.who(&default)), (Who::Default, Who::Default));
+    // a bot that exists: the entry is written before the id comes back
+    let made = bots.add(&Bot { name: "Scribe".into(), role: "Writer".into(), color: 3, ..Bot::default_bot() }).unwrap();
+    let chat = t.call("chat_new", json!({ "bot": made.id })).unwrap()["chat"].as_str().unwrap().to_owned();
+    assert_eq!(bots.who(&chat), Who::Bot(made.id.clone()));
+    assert_eq!(t.call("chat_new", json!({ "bot": "Scribe" })).unwrap_err()["kind"], "bot_unknown", "a name is not an id");
+    // the chat list says which bot a chat is tied to, and says nothing for a Default chat
+    let seed = hub_seed_id(0);
+    assert!(t.call("chat_list", json!({})).unwrap()["chats"][0].get("bot").is_none());
+    bots.bind(&seed, &made.id).unwrap();
+    assert_eq!(t.call("chat_list", json!({})).unwrap()["chats"][0]["bot"], made.id.as_str());
+}
+
+#[test]
+fn s33_a_chat_whose_bot_cannot_be_tied_is_let_go_and_never_left_as_a_default_chat() {
+    use crate::bots::{Bot, Bots};
+    let fake = HubFake::new("ok", (1, 0), &[]);
+    let t = TestApp::with_bots(&fake.program());
+    let made = Bots::at(&t.data).add(&Bot { name: "Scribe".into(), role: "Writer".into(), color: 3, ..Bot::default_bot() }).unwrap();
+    let chats = t.app.state::<Arc<Chats>>();
+    let (listed, open) = (t.call("chat_list", json!({})).unwrap(), chats.chats.lock().unwrap().len());
+    // the write of assign.json fails after the chat was made
+    chats.bots().unwrap().fail_write.store(true, std::sync::atomic::Ordering::Relaxed);
+    let err = t.call("chat_new", json!({ "bot": made.id })).unwrap_err();
+    assert_eq!(err["kind"], "bot_unsafe");
+    assert_eq!(t.call("chat_list", json!({})).unwrap(), listed, "no new chat is listed");
+    assert_eq!(chats.chats.lock().unwrap().len(), open, "no new chat is open");
+    assert!(!t.data.join("bots/assign.json").exists());
+    // the next one works
+    let chat = t.call("chat_new", json!({ "bot": made.id })).unwrap()["chat"].as_str().unwrap().to_owned();
+    assert_eq!(Bots::at(&t.data).who(&chat), crate::bots::Who::Bot(made.id));
+}
+
+#[test]
+fn s33_chat_new_with_a_bot_is_refused_where_there_is_no_bot_store() {
+    let fake = HubFake::new("ok", (0, 0), &[]);
+    let t = TestApp::new(&fake.program());
+    assert_eq!(t.call("chat_new", json!({ "bot": "0123456789abcdef" })).unwrap_err()["kind"], "bots_unavailable");
+    t.new_chat();
+}
+
+#[test]
+fn s33_bot_list_has_default_first_and_names_a_refused_store() {
+    use crate::bots::{Bot, Bots};
+    let fake = HubFake::new("ok", (0, 0), &[]);
+    let t = TestApp::with_bots(&fake.program());
+    let none = t.call("bot_list", json!({})).unwrap();
+    assert_eq!((none["bots"].as_array().unwrap().len(), none["bots"][0]["id"].as_str(), none["bots"][0]["color"].as_u64()), (1, Some("default"), Some(8)));
+    assert!(!t.data.join("bots").exists(), "listing makes nothing");
+    let made = Bots::at(&t.data).add(&Bot { name: "Scribe".into(), role: "Writer".into(), color: 3, mcp: vec!["notes".into()], ..Bot::default_bot() }).unwrap();
+    let list = t.call("bot_list", json!({})).unwrap();
+    assert_eq!(list["bots"][1], json!({ "id": made.id, "name": "Scribe", "role": "Writer", "color": 3, "instructions": "", "mcp": ["notes"], "chats": 0, "unread": 0 }));
+    std::fs::write(t.data.join("bots").join("bots.json"), "{\"version\":99}").unwrap();
+    let refused = t.call("bot_list", json!({})).unwrap();
+    assert_eq!((refused["unsafe"].as_str(), refused["bots"].as_array().unwrap().len()), (Some("bots.json"), 1));
+
+    // the screen's own commands take the names the screen sends; empty boxes are "not set"
+    std::fs::remove_file(t.data.join("bots").join("bots.json")).unwrap();
+    let new = t.call("bot_create", json!({ "name": "Coder", "role": "", "color": 2, "instructions": "", "engine": "", "model": "", "effort": "" })).unwrap();
+    assert_eq!((new["role"].as_str(), new["engine"].clone(), new["model"].clone()), (Some("General"), json!(null), json!(null)));
+    let id = new["id"].as_str().unwrap();
+    assert_eq!(t.call("bot_create", json!({ "name": "x", "color": 8 })).unwrap_err()["why"], "color");
+    assert_eq!(t.call("bot_pin", json!({ "bot": id, "pinned": true })).unwrap(), json!([id]));
+    assert_eq!(t.call("bot_list", json!({})).unwrap()["pins"], json!([id]));
+    assert_eq!(t.call("bot_chats", json!({ "bot": id, "archived": false })).unwrap()["total"], 0);
+    t.call("bot_seen", json!({ "chat": "chat-1" })).unwrap();
+    assert!(Bots::at(&t.data).seen().unwrap().contains_key("chat-1"));
+}
+
+/// S33 I2 and F1, Codex: a bot's new chats (the thread that stands in for the unsaved one included) are told its instructions
+/// before the notes and start in its folder; a Default chat is told neither. Without and with the memory tools.
+#[test]
+fn s33_a_bots_new_codex_chats_are_told_its_instructions_before_the_notes_and_start_in_its_folder() {
+    use crate::bots::{Bot, Bots, INSTRUCTIONS_HEADER};
+    let block = format!("{INSTRUCTIONS_HEADER}\n\nalways end with HERON");
+    for tools in [false, true] {
+        let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("resume_missing"));
+        // not under `$TMPDIR`: its random part looks like a token, and a bot folder that looks like one is not saved
+        let t = TestApp::build_in(PathBuf::from(format!("/tmp/aw-s33-{}-{tools}", std::process::id())), |data| {
+            std::fs::create_dir_all(data.join("project")).unwrap();
+            let ws = Workspace::for_tests(&folder.program(), data);
+            let bots = Arc::new(Bots::at(data));
+            let mut chats = Chats::with_workspace(&hub.program(), data.join("chats"), Some(ws)).with_bots(Bots::at(data)).with_memory(Memory::at(data).with_bots(bots.clone()));
+            if tools {
+                chats = chats.with_model_memory(Memory::model_at(data).with_bots(bots));
+            }
+            crate::app_with(mock_builder(), chats)
+        });
+        let bots = Bots::at(&t.data);
+        let make = |name: &str, instructions: &str, folder: Option<String>| bots.add(&Bot { name: name.into(), role: "Writer".into(), color: 3, instructions: instructions.into(), folder, ..Bot::default_bot() }).unwrap().id;
+        let a = make("Scribe", "always end with HERON", None);
+        let desk = make("Desk", "always end with HERON", Some(t.project().to_string_lossy().into_owned()));
+        make("Other", "always end with EGRET", None);
+        for bot in [&a, &desk] {
+            let note = t.call("memory_add", json!({ "bot": bot, "text": "only scribe OSPREY" })).unwrap();
+            t.call("memory_set_pinned", json!({ "bot": bot, "id": note["id"], "pinned": true })).unwrap();
+        }
+        let told = |all: &[Value]| all.last().unwrap().as_str().unwrap().to_owned();
+        let check = |text: String| {
+            assert!(text.contains(&format!("\n\n{block}\n\n")) && text.find(&block) < text.find("OSPREY"), "tools {tools}: {text}");
+            assert!(text.contains("OSPREY") && !text.contains("EGRET"), "tools {tools}: {text}");
+        };
+        // a text chat: made as Default, then told again before its first message by the thread that stands in for it
+        let chat = t.call("chat_new", json!({ "bot": a })).unwrap()["chat"].as_str().unwrap().to_owned();
+        t.call("chat_send", json!({ "chat": chat, "text": "say:ok" })).unwrap();
+        assert_eq!(hub.start_instructions().len(), 2, "a new thread stood in for the unsaved one");
+        check(told(&hub.start_instructions()));
+        // a Default chat: not a word of either bot
+        let plain = t.new_chat();
+        t.call("chat_send", json!({ "chat": plain, "text": "say:ok" })).unwrap();
+        let text = told(&hub.start_instructions());
+        assert!(!text.contains("bot's instructions") && !text.contains("HERON") && !text.contains("OSPREY"), "{text}");
+        // no folder chosen: the bot's own, and the folder chat is told the same
+        let made = t.call("chat_new", json!({ "bot": desk })).unwrap();
+        assert_eq!((made["folder"].as_str(), made.get("folderSkipped")), (t.project().to_str(), None));
+        t.call("chat_send", json!({ "chat": made["chat"], "text": "say:ok" })).unwrap();
+        let starts: Vec<Value> = folder.requests("thread/start").iter().map(|p| p["developerInstructions"].clone()).collect();
+        assert_eq!(starts.len(), 2);
+        check(told(&starts));
+        // S33 N1/B3: each thread that stands in is recorded for the same bot, also the one `chat_open` makes
+        let chats = t.app.state::<Arc<Chats>>().inner().clone();
+        let stands_in = |key: &str| chats.entry(key).unwrap().thread.lock().unwrap().clone();
+        for (key, bot) in [(chat.as_str(), &a), (made["chat"].as_str().unwrap(), &desk)] {
+            assert_ne!(stands_in(key), key, "tools {tools}");
+            assert_eq!(bots.who(&stands_in(key)), crate::bots::Who::Bot(bot.clone()), "tools {tools}");
+        }
+        let opened = t.call("chat_new", json!({ "bot": desk })).unwrap()["chat"].as_str().unwrap().to_owned();
+        chats.release(&opened);
+        t.call("chat_open", json!({ "chat": opened })).unwrap();
+        assert_ne!(stands_in(&opened), opened, "tools {tools}");
+        assert_eq!(bots.who(&stands_in(&opened)), crate::bots::Who::Bot(desk.clone()), "tools {tools}");
+        chats.close();
+    }
+}
+
+/// S33 B3 (Security L1 on #313): a thread that stands in for a bot chat and cannot be recorded for its bot is never used:
+/// the send or the open fails, no message leaves, and the chat keeps the thread it had. All three places.
+#[test]
+fn s33_b3_a_stand_in_thread_that_cannot_be_recorded_is_never_used() {
+    use crate::bots::{Bot, Bots};
+    let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("resume_missing"));
+    let t = TestApp::build_in(PathBuf::from(format!("/tmp/aw-s33-carry-{}", std::process::id())), |data| {
+        std::fs::create_dir_all(data.join("project")).unwrap();
+        let ws = Workspace::for_tests(&folder.program(), data);
+        crate::app_with(mock_builder(), Chats::with_workspace(&hub.program(), data.join("chats"), Some(ws)).with_bots(Bots::at(data)))
+    });
+    let bots = Bots::at(&t.data);
+    let make = |name: &str, folder: Option<String>| bots.add(&Bot { name: name.into(), role: "Writer".into(), color: 3, folder, ..Bot::default_bot() }).unwrap().id;
+    let (a, desk) = (make("Scribe", None), make("Desk", Some(t.project().to_string_lossy().into_owned())));
+    let chats = t.app.state::<Arc<Chats>>().inner().clone();
+    let new = |bot: &str| t.call("chat_new", json!({ "bot": bot })).unwrap()["chat"].as_str().unwrap().to_owned();
+    let refuses = |command: &str, body: Value, key: &str| {
+        chats.bots().unwrap().fail_write.store(true, std::sync::atomic::Ordering::Relaxed);
+        let error = t.call(command, body);
+        assert!(error.is_err(), "{command}: {error:?}");
+        assert_eq!(*chats.entry(key).unwrap().thread.lock().unwrap(), key, "{command}");
+    };
+    let text = new(&a);
+    refuses("chat_send", json!({ "chat": text, "text": "say:ok" }), &text);
+    let sent = new(&desk);
+    refuses("chat_send", json!({ "chat": sent, "text": "say:ok" }), &sent);
+    let opened = new(&desk);
+    chats.release(&opened);
+    refuses("chat_open", json!({ "chat": opened }), &opened);
+    assert!(!hub.methods().iter().any(|m| m == "turn/start") && folder.requests("turn/start").is_empty(), "no message left");
+    // I17: no row is left for a thread that was not used; the two chats keep theirs
+    let mut rows: Vec<String> = chats.workspace().unwrap().record().chats().unwrap().into_iter().map(|r| r.0).collect();
+    rows.sort();
+    let mut kept = vec![sent.clone(), opened.clone()];
+    kept.sort();
+    assert_eq!(rows, kept);
+    // the record can be written again: the same chat sends, as the same bot
+    t.call("chat_send", json!({ "chat": text, "text": "say:ok" })).unwrap();
+    let thread = chats.entry(&text).unwrap().thread.lock().unwrap().clone();
+    assert_eq!(bots.who(&thread), crate::bots::Who::Bot(a));
+}
+
+/// A new thread that stands in for an unsaved folder chat is that chat: listed once, under the id the screen knows, for its bot.
+/// After a restart, under the recorded (new) thread, still once
+#[test]
+fn s33_a_folder_chat_with_a_stand_in_thread_is_one_row_of_its_bot() {
+    use crate::bots::{Bot, Bots};
+    let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("resume_missing"));
+    // a short path under /tmp: the bot's folder is kept in bots.json
+    let t = TestApp::build_in(PathBuf::from(format!("/tmp/aw-s33-rows-{}", std::process::id())), |data| {
+        std::fs::create_dir_all(data.join("project")).unwrap();
+        let ws = Workspace::for_tests(&folder.program(), data);
+        crate::app_with(mock_builder(), Chats::with_workspace(&hub.program(), data.join("chats"), Some(ws)).with_bots(Bots::at(data)))
+    });
+    let project = t.project();
+    let desk = Bots::at(&t.data).add(&Bot { name: "Desk".into(), role: "Writer".into(), color: 3, folder: Some(project.to_string_lossy().into_owned()), ..Bot::default_bot() }).unwrap().id;
+    let chats = t.app.state::<Arc<Chats>>().inner().clone();
+    // a new chat of the bot, let go before its first message: the send makes a new thread stand in for it
+    let stand_in = || {
+        let chat = t.call("chat_new", json!({ "bot": desk })).unwrap()["chat"].as_str().unwrap().to_owned();
+        chats.release(&chat);
+        t.call("chat_send", json!({ "chat": chat, "text": "say:ok" })).unwrap();
+        let thread = chats.entry(&chat).unwrap().thread.lock().unwrap().clone();
+        assert_ne!(thread, chat);
+        (chat, thread)
+    };
+    let (kept, gone) = (stand_in(), stand_in());
+    // the list fake reads its saved threads when it starts, which is at the first list below
+    hub.set_store(&Value::Object([&kept.1, &gone.1].into_iter().enumerate().map(|(i, id)| (id.clone(), json!({ "id": id, "cwd": project,
+        "createdAt": 1_700_000_000 + i, "updatedAt": 1_700_000_000 + i, "preview": "say:ok", "missing": false, "turns": [] }))).collect()));
+    let rows = |chats: &Arc<Chats>, archived: bool| {
+        let mut ids: Vec<(String, Option<String>)> = chats.screen_folders(chats.epoch(), archived).unwrap().chats.into_iter().map(|c| (c.info.chat, c.info.bot)).collect();
+        ids.sort();
+        ids
+    };
+    let of_desk = |ids: &[&String]| {
+        let mut ids: Vec<(String, Option<String>)> = ids.iter().map(|id| ((*id).clone(), Some(desk.clone()))).collect();
+        ids.sort();
+        ids
+    };
+    let count = |chats: &Arc<Chats>| chats.bot_rows(chats.epoch()).unwrap().bots.into_iter().find(|r| r.bot.id == desk).unwrap().chats;
+    assert_eq!(rows(&chats, false), of_desk(&[&kept.0, &gone.0]));
+    assert_eq!(count(&chats), 2);
+
+    t.call("chat_delete", json!({ "chat": gone.0 })).unwrap();
+    assert_eq!((rows(&chats, false), rows(&chats, true), count(&chats)), (of_desk(&[&kept.0]), vec![], 1));
+
+    // archive forgets the chat's entry, not the id the screen knows; after a restart the list has Codex's own id
+    chats.release(&kept.0);
+    t.call("chat_archive", json!({ "chat": kept.0 })).unwrap();
+    assert_eq!((rows(&chats, false), rows(&chats, true), count(&chats)), (vec![], of_desk(&[&kept.0]), 0));
+    t.call("chat_unarchive", json!({ "chat": kept.0 })).unwrap();
+    assert_eq!((rows(&chats, false), rows(&chats, true), count(&chats)), (of_desk(&[&kept.0]), vec![], 1));
+
+    // I37: its bot missing from a readable bots.json: the chat is in no row, and counted so the screen can say so
+    let file = t.data.join("bots").join("bots.json");
+    let made = std::fs::read(&file).unwrap();
+    std::fs::write(&file, r#"{"version":1,"bots":[]}"#).unwrap();
+    let list = chats.bot_rows(chats.epoch()).unwrap();
+    assert_eq!((list.hidden, list.refused, list.bots.len()), (1, None, 1));
+    std::fs::write(&file, made).unwrap();
+
+    chats.close();
+    let ws = Workspace::for_tests(&folder.program(), &t.data);
+    let again = Arc::new(Chats::with_workspace(&hub.program(), t.data.join("chats"), Some(ws)).with_bots(Bots::at(&t.data)));
+    assert_eq!((rows(&again, false), count(&again)), (of_desk(&[&kept.1]), 1));
+    again.close();
+}
+
+/// S33 F1 and F2: a bot folder the guard refuses is not replaced by another one; the chat has none and says why. The owner's
+/// own choice of folder wins.
+#[test]
+fn s33_a_bot_folder_that_is_gone_gives_a_chat_without_a_folder_that_says_why() {
+    use crate::bots::{Bot, Bots};
+    let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));
+    let t = TestApp::build(|data| {
+        std::fs::create_dir_all(data.join("project")).unwrap();
+        let ws = Workspace::for_tests(&folder.program(), data);
+        crate::app_with(mock_builder(), Chats::with_workspace(&hub.program(), data.join("chats"), Some(ws)).with_bots(Bots::at(data)))
+    });
+    let gone = "/no/such/folder".to_owned();
+    let a = Bots::at(&t.data).add(&Bot { name: "Scribe".into(), role: "Writer".into(), color: 3, folder: Some(gone), ..Bot::default_bot() }).unwrap().id;
+    let made = t.call("chat_new", json!({ "bot": a })).unwrap();
+    assert_eq!((made.get("folder"), made["folderSkipped"]["kind"].as_str()), (None, Some("folder_refused")), "{made}");
+    assert!(folder.requests("thread/start").is_empty());
+    assert_eq!(Bots::at(&t.data).who(made["chat"].as_str().unwrap()), crate::bots::Who::Bot(a.clone()));
+    let chosen = t.call("chat_new", json!({ "bot": a, "folder": t.project() })).unwrap();
+    assert_eq!((chosen["folder"].as_str(), chosen.get("folderSkipped")), (t.project().to_str(), None));
+    t.app.state::<Arc<Chats>>().close();
+}
+
+/// S33: a Codex bot's model and thinking level are its new chats' pick; the last pick, which Default chats take, stays
+#[test]
+fn s33_a_codex_bots_model_and_effort_are_its_new_chats_pick_and_not_the_last_pick() {
+    use crate::bots::{Bot, Bots};
+    let hub = HubFake::new("ok", (0, 0), &[]);
+    let t = TestApp::with_bots(&hub.program());
+    let a = Bots::at(&t.data).add(&Bot { name: "Scribe".into(), role: "Writer".into(), color: 3, model: Some("fake-alpha".into()), effort: Some("high".into()), ..Bot::default_bot() }).unwrap().id;
+    let first = t.new_chat();
+    t.call("models_list", json!({})).unwrap();
+    let chat = t.call("chat_new", json!({ "bot": a })).unwrap()["chat"].as_str().unwrap().to_owned();
+    t.call("chat_send", json!({ "chat": chat, "text": "one" })).unwrap();
+    let plain = t.new_chat();
+    t.call("chat_send", json!({ "chat": plain, "text": "two" })).unwrap();
+    assert_eq!(hub.turn_picks(), [json!({ "model": "fake-alpha", "effort": "high" }), json!({})], "{first}");
+}
+
+/// S33, Claude: a bot's engine, level and instructions start its new chat (Sonnet when no model is named); the owner's
+/// choice of engine wins, and the bot's model and level then stay out
+#[test]
+fn s33_a_claude_bot_starts_its_chat_with_its_engine_level_and_instructions() {
+    use crate::bots::{Bot, Bots, INSTRUCTIONS_HEADER};
+    let hub = HubFake::new("ok", (0, 0), &[]);
+    let t = TestApp::with_bots(&hub.program());
+    let log = Arc::new(claude_tests::SpawnLog::default());
+    let chats = t.app.state::<Arc<Chats>>();
+    chats.set_claude_test(ClaudeStatus::Ready, Duration::from_secs(60), log.spawner());
+    let a = Bots::at(&t.data).add(&Bot { name: "Scribe".into(), role: "Writer".into(), color: 3, instructions: "always end with HERON".into(), engine: Some("claude".into()), effort: Some("high".into()), ..Bot::default_bot() }).unwrap().id;
+    let chat = t.call("chat_new", json!({ "bot": a })).unwrap()["chat"].as_str().unwrap().to_owned();
+    chats.refresh_empty(); // as `chat_send` does before the first message
+    let entry = chats.entry(&chat).unwrap();
+    let claude = entry.claude.as_ref().expect("a Claude chat");
+    assert_eq!((claude.model(), claude.effort().as_deref()), ("claude-sonnet-5-5", Some("high")));
+    assert_eq!(claude.instructions(), Some(format!("{INSTRUCTIONS_HEADER}\n\nalways end with HERON")));
+    let owned = t.call("chat_new", json!({ "bot": a, "model": "claude-sonnet-5-5" })).unwrap()["chat"].as_str().unwrap().to_owned();
+    assert_eq!(chats.entry(&owned).unwrap().claude.as_ref().unwrap().effort(), None, "the owner's model drops the bot's level");
+    let codex = t.call("chat_new", json!({ "bot": a, "engine": "codex" })).unwrap()["chat"].as_str().unwrap().to_owned();
+    let entry = chats.entry(&codex).unwrap();
+    assert!(entry.claude.is_none() && entry.pick.lock().unwrap().is_none());
+    // with the memory tools the instructions come before the memory index
+    let data = t.data.join("tools");
+    let (memory, model) = (Memory::at(&data), Memory::model_at(&data));
+    let bots = Bots::at(&data);
+    let b = bots.add(&Bot { name: "Scribe".into(), role: "Writer".into(), color: 3, instructions: "always end with HERON".into(), ..Bot::default_bot() }).unwrap().id;
+    let memory = memory.with_bots(Arc::new(Bots::at(&data)));
+    let note = memory.add(&crate::memory::Scope::Bot(b.clone()), "only scribe OSPREY").unwrap();
+    memory.set_pinned(&crate::memory::Scope::Bot(b.clone()), &note.id, true, 0).unwrap();
+    let with_tools = Chats::new(&hub.program(), data.join("chats")).with_bots(Bots::at(&data)).with_memory(memory).with_model_memory(model);
+    let told = with_tools.claude_told(None, &crate::bots::Who::Bot(b)).0.unwrap();
+    let block = format!("{INSTRUCTIONS_HEADER}\n\nalways end with HERON\n\n");
+    assert!(told.starts_with(&block) && told.contains("OSPREY"), "{told}");
+    let default = with_tools.claude_told(None, &crate::bots::Who::Default).0.unwrap_or_default();
+    assert!(!default.contains("HERON") && !default.contains("OSPREY"), "{default}");
+    chats.close();
+}
+
+/// S33: a bot chat never takes `last`, the app's newest folder: the owner's folder, else the bot's, else none
+#[test]
+fn s33_a_bot_chat_takes_its_bots_folder_or_none_and_never_the_last_folder() {
+    use crate::bots::{Bot, Bots};
+    let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));
+    // not under `$TMPDIR` (see the instructions test)
+    let t = TestApp::build_in(PathBuf::from(format!("/tmp/aw-s33-{}-last", std::process::id())), |data| {
+        for dir in ["project", "mine"] {
+            std::fs::create_dir_all(data.join(dir)).unwrap();
+        }
+        let ws = Workspace::for_tests(&folder.program(), data);
+        crate::app_with(mock_builder(), Chats::with_workspace(&hub.program(), data.join("chats"), Some(ws)).with_bots(Bots::at(data)))
+    });
+    let mine = std::fs::canonicalize(t.data.join("mine")).unwrap();
+    let make = |folder: Option<&Path>| Bots::at(&t.data).add(&Bot { name: "Scribe".into(), role: "Writer".into(), color: 3, folder: folder.map(|f| f.to_string_lossy().into_owned()), ..Bot::default_bot() }).unwrap().id;
+    let (a, b) = (make(Some(&mine)), make(None));
+    t.call("chat_new", json!({ "folder": t.project() })).unwrap();
+    let made = |bot: &str| t.call("chat_new", json!({ "bot": bot, "last": true })).unwrap();
+    assert_eq!(made(&a)["folder"].as_str(), mine.to_str());
+    assert_eq!(made(&b).get("folder"), None);
+    assert_eq!(t.call("chat_new", json!({ "last": true })).unwrap()["folder"].as_str(), mine.to_str(), "Default takes the last folder as before");
+    t.app.state::<Arc<Chats>>().close();
+}
+
+/// S33: a bot's folder that another provider holds gives a chat without a folder that says why
+#[test]
+fn s33_a_bot_folder_another_provider_holds_gives_a_chat_without_a_folder() {
+    use crate::bots::{Bot, Bots};
+    let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));
+    let t = TestApp::build_in(PathBuf::from(format!("/tmp/aw-s33-{}-held", std::process::id())), |data| {
+        std::fs::create_dir_all(data.join("project")).unwrap();
+        let ws = Workspace::for_tests(&folder.program(), data);
+        crate::app_with(mock_builder(), Chats::with_workspace(&hub.program(), data.join("chats"), Some(ws)).with_bots(Bots::at(data)))
+    });
+    let log = Arc::new(claude_tests::SpawnLog::default());
+    t.app.state::<Arc<Chats>>().set_claude_test(ClaudeStatus::Ready, Duration::from_secs(60), log.spawner());
+    let a = Bots::at(&t.data).add(&Bot { name: "Scribe".into(), role: "Writer".into(), color: 3, engine: Some("claude".into()), folder: Some(t.project().to_string_lossy().into_owned()), ..Bot::default_bot() }).unwrap().id;
+    t.call("chat_new", json!({ "folder": t.project() })).unwrap();
+    let made = t.call("chat_new", json!({ "bot": a })).unwrap();
+    assert_eq!((made.get("folder"), made["folderSkipped"]["kind"].as_str()), (None, Some("folder_in_use")), "{made}");
+    t.app.state::<Arc<Chats>>().close();
+}
+
+/// S33 B4: a bot deleted before its chat's first message: the chat is told nothing of it. And a thread for a chat that is no
+/// longer in the map is told no notes at all (I10)
+#[test]
+fn s33_a_deleted_bot_or_a_dropped_chat_is_told_nothing() {
+    use crate::bots::{Bot, Bots};
+    let hub = HubFake::new("ok", (0, 0), &[]);
+    let t = TestApp::build(|data| {
+        let bots = Arc::new(Bots::at(data));
+        crate::app_with(mock_builder(), Chats::new(&hub.program(), data.join("chats")).with_bots(Bots::at(data)).with_memory(Memory::at(data).with_bots(bots)))
+    });
+    let a = Bots::at(&t.data).add(&Bot { name: "Scribe".into(), role: "Writer".into(), color: 3, instructions: "always end with HERON".into(), ..Bot::default_bot() }).unwrap().id;
+    let pin = |args: Value| {
+        let note = t.call("memory_add", args.clone()).unwrap();
+        t.call("memory_set_pinned", json!({ "bot": args.get("bot"), "id": note["id"], "pinned": true })).unwrap();
+    };
+    pin(json!({ "text": "everyone KESTREL" }));
+    pin(json!({ "bot": a, "text": "only scribe OSPREY" }));
+    let chat = t.call("chat_new", json!({ "bot": a })).unwrap()["chat"].as_str().unwrap().to_owned();
+    let file = t.data.join("bots").join("bots.json");
+    std::fs::write(&file, std::fs::read_to_string(&file).unwrap().replace(r#""mcp":[]"#, r#""mcp":[],"deleting":true"#)).unwrap();
+    assert_eq!(Bots::at(&t.data).who(&chat), crate::bots::Who::NoBot, "the file is marked");
+    // DL3: nothing is sent in the chat of a bot being deleted
+    let refused = t.call("chat_send", json!({ "chat": chat, "text": "say:ok" })).unwrap_err();
+    assert_eq!(refused["kind"], "bot_unknown", "{refused}");
+    // the record gone altogether (B4): the chat is sent in, and told nothing of it
+    let marked = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, marked.replace(&a, "00000000-0000-4000-8000-000000000000")).unwrap();
+    t.call("chat_send", json!({ "chat": chat, "text": "say:ok" })).unwrap();
+    let told = || hub.start_instructions().last().unwrap().as_str().unwrap_or_default().to_owned();
+    let text = told();
+    assert!(!["HERON", "OSPREY", "KESTREL"].iter().any(|w| text.contains(w)), "{text}");
+    // a Default chat dropped from the map: the thread that would stand in for it
+    let chats = t.app.state::<Arc<Chats>>();
+    let plain = t.new_chat();
+    assert!(told().contains("KESTREL"), "Default keeps its notes");
+    let entry = chats.chats.lock().unwrap().remove(&plain).unwrap();
+    entry.conv.lock().unwrap().take();
+    let before = hub.start_instructions().len();
+    chats.conversation(&entry, chats.epoch()).unwrap();
+    assert_eq!(hub.start_instructions().len(), before + 1);
+    assert!(!told().contains("KESTREL"), "{}", told());
+    chats.close();
+}
+
+/// S33: a bot's model without a level, picked before any list came, is sent with its start level once the list is there,
+/// and is not swapped for the default model
+#[test]
+fn s33_a_codex_bots_model_without_a_level_is_not_swapped_for_the_default() {
+    use crate::bots::{Bot, Bots};
+    let hub = HubFake::new("ok", (0, 0), &[]);
+    let t = TestApp::with_bots(&hub.program());
+    let a = Bots::at(&t.data).add(&Bot { name: "Scribe".into(), role: "Writer".into(), color: 3, model: Some("fake-beta".into()), ..Bot::default_bot() }).unwrap().id;
+    let chat = t.call("chat_new", json!({ "bot": a })).unwrap()["chat"].as_str().unwrap().to_owned();
+    t.call("models_list", json!({})).unwrap();
+    t.call("chat_send", json!({ "chat": chat, "text": "one" })).unwrap();
+    assert_eq!(hub.turn_picks(), [json!({ "model": "fake-beta", "effort": "low" })]);
+}
+
+/// S33 (#316): the bot's model is named even before a model list came, when the chat already runs on another
+#[test]
+fn s33_a_codex_bots_model_is_named_before_a_list_came() {
+    use crate::bots::{Bot, Bots};
+    let hub = HubFake::new("ok", (0, 0), &[]);
+    let t = TestApp::with_bots(&hub.program());
+    let a = Bots::at(&t.data).add(&Bot { name: "Scribe".into(), role: "Writer".into(), color: 3, model: Some("fake-gone".into()), ..Bot::default_bot() }).unwrap().id;
+    let chat = t.call("chat_new", json!({ "bot": a })).unwrap()["chat"].as_str().unwrap().to_owned();
+    t.call("chat_send", json!({ "chat": chat, "text": "one" })).unwrap();
+    let told = || t.call("chat_model", json!({ "chat": chat })).unwrap()["bot"].clone();
+    assert_eq!(told(), json!({ "wanted": "fake-gone", "why": "no_list" }));
+    t.call("models_list", json!({})).unwrap();
+    assert_eq!(told(), json!({ "wanted": "fake-gone", "why": "unavailable" }));
+}
+
+/// S33: a bot that names only a level puts it on the model the chat uses (its thread's, or the last pick's) when that model
+/// takes it; the owner's own pick replaces it
+#[test]
+fn s33_a_codex_bots_level_alone_goes_onto_the_chats_model() {
+    use crate::bots::{Bot, Bots};
+    let hub = HubFake::new("ok", (0, 0), &[]);
+    let t = TestApp::with_bots(&hub.program());
+    let make = |level: &str| Bots::at(&t.data).add(&Bot { name: "Scribe".into(), role: "Writer".into(), color: 3, effort: Some(level.into()), ..Bot::default_bot() }).unwrap().id;
+    let new = |bot: &str| t.call("chat_new", json!({ "bot": bot })).unwrap()["chat"].as_str().unwrap().to_owned();
+    let send = |chat: &str| t.call("chat_send", json!({ "chat": chat, "text": "one" })).unwrap();
+    let (high, minimal) = (make("high"), make("minimal"));
+    let early = new(&high); // before any list
+    t.call("models_list", json!({})).unwrap();
+    send(&early); // the thread's model, fake-alpha
+    let shown = new(&high);
+    assert_eq!(t.call("chat_model", json!({ "chat": shown })).unwrap()["pick"], json!({ "model": "fake-alpha", "effort": "high" }));
+    send(&new(&minimal)); // fake-alpha has no `minimal`: nothing is sent
+    let own = new(&high);
+    t.call("chat_model_set", json!({ "chat": own, "model": "fake-beta", "effort": "low" })).unwrap();
+    send(&own);
+    send(&new(&minimal)); // the last pick is fake-beta, which takes `minimal`
+    assert_eq!(
+        hub.turn_picks(),
+        [json!({ "model": "fake-alpha", "effort": "high" }), json!({}), json!({ "model": "fake-beta", "effort": "low" }), json!({ "model": "fake-beta", "effort": "minimal" })]
+    );
+}
+
+/// S33 PR 6b, the sidebar's cost: `cargo test --lib s33_speed -- --ignored --nocapture`. Median of 15 calls. The app-server
+/// is the Python fake, so Codex's own time is not in these numbers.
+#[test]
+#[ignore = "prints timings"]
+fn s33_speed_of_the_sidebar_lists_at_60_and_500_chats() {
+    use crate::bots::{Bot, Bots};
+    for n in [60, 500] {
+        let fake = HubFake::new("ok", (n, 0), &[]);
+        let t = TestApp::with_bots(&fake.program());
+        let bots = Bots::at(&t.data);
+        let bot = bots.add(&Bot { name: "Scribe".into(), role: "Writer".into(), color: 3, ..Bot::default_bot() }).unwrap().id;
+        for i in 0..n {
+            bots.bind(&hub_seed_id(i as u128), &bot).unwrap(); // every chat is the bot's: the most there is to mark and count
+        }
+        let median = |cmd: &str, body: Value| {
+            t.call(cmd, body.clone()).unwrap(); // starts the app-server
+            let mut ms: Vec<f64> = (0..15)
+                .map(|_| {
+                    let at = std::time::Instant::now();
+                    t.call(cmd, body.clone()).unwrap();
+                    at.elapsed().as_secs_f64() * 1000.0
+                })
+                .collect();
+            ms.sort_by(f64::total_cmp);
+            ms[7]
+        };
+        assert_eq!(t.call("bot_list", json!({})).unwrap()["bots"][1]["chats"], n);
+        let (list, rows, chats) = (median("chat_list", json!({})), median("bot_list", json!({})), median("bot_chats", json!({ "bot": bot, "archived": false })));
+        println!("{n} chats: chat_list {list:.1} ms, bot_list {rows:.1} ms, bot_chats {chats:.1} ms");
+    }
+}
+
+/// S33 PR 8b: `bot_save` makes and edits a bot; a refusal names the field and nothing is written (I3, F1, U1, P1); an edit
+/// of the instructions reaches the bot's empty chats (I13)
+#[test]
+fn s33_bot_save_checks_every_field_and_an_edit_reaches_empty_chats() {
+    use crate::bots::Bots;
+    use crate::engine::claude::admin::McpAdmin;
+    let hub = HubFake::new("ok", (0, 0), &[]);
+    let folder = crate::testkit::FolderFake::new("resume_missing");
+    // not under `$TMPDIR`: its random part looks like a token
+    let t = TestApp::build_in(PathBuf::from(format!("/tmp/aw-s33-save-{}", std::process::id())), |data| {
+        std::fs::create_dir_all(data.join("project")).unwrap();
+        let ws = Workspace::for_tests(&folder.program(), data);
+        let bots = Arc::new(Bots::at(data));
+        crate::app_with(mock_builder(), Chats::with_workspace(&hub.program(), data.join("chats"), Some(ws)).with_bots(Bots::at(data)).with_memory(Memory::at(data).with_bots(bots)))
+    });
+    let settings = Arc::new(crate::settings::Settings::at(&t.data));
+    settings
+        .mcp_edit(|list| {
+            list.insert("s33-own".into(), json!({ "command": "/usr/bin/true" }));
+            Ok(())
+        })
+        .unwrap();
+    t.app.manage(Arc::new(McpAdmin::new(settings, t.data.clone(), Arc::new(|_| true))));
+    let project = t.project().to_string_lossy().into_owned();
+    let ask = |extra: Value| {
+        let mut body = json!({ "name": "Scribe", "color": 3, "instructions": "say HERON" });
+        body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        t.call("bot_save", body)
+    };
+    let made = ask(json!({ "mcp": ["s33-own"], "folder": format!("{project}/../project") })).unwrap();
+    let id = made["id"].as_str().unwrap().to_owned();
+    assert_eq!((made["role"].as_str(), made["folder"].as_str(), &made["mcp"]), (Some("General"), Some(project.as_str()), &json!(["s33-own"])), "{made}");
+    let file = t.data.join("bots/bots.json");
+    let before = std::fs::read(&file).unwrap();
+    let secret = "ghp_aB3dE6gH9jK2mN5pQ8sT1vW4yZ7bC0eF3hJ6";
+    let data = t.data.to_string_lossy().into_owned();
+    for (extra, kind, why) in [
+        (json!({ "instructions": "x".repeat(2001) }), "bot_too_long", Some("instructions")),
+        (json!({ "name": "" }), "bot_empty", Some("name")),
+        (json!({ "name": secret }), "secret_detected", Some("name")),
+        (json!({ "role": "AKIAIOSFODNN7EXAMPLE" }), "secret_detected", Some("role")),
+        (json!({ "instructions": format!("use {secret}") }), "secret_detected", Some("instructions")),
+        (json!({ "model": secret }), "secret_detected", Some("model")),
+        (json!({ "effort": secret }), "secret_detected", Some("effort")),
+        (json!({ "folder": format!("/tmp/{secret}") }), "secret_detected", Some("folder")),
+        (json!({ "mcp": [secret] }), "secret_detected", Some("mcp")),
+        (json!({ "mcp": ["not-the-owners"] }), "bot_bad_value", Some("mcp")),
+        (json!({ "color": 8 }), "bot_bad_value", Some("color")),
+        (json!({ "engine": "other" }), "bot_bad_value", Some("engine")),
+        (json!({ "folder": data }), "folder_refused", None),
+    ] {
+        for bot in [json!({}), json!({ "bot": id })] {
+            let mut extra = extra.clone();
+            extra.as_object_mut().unwrap().extend(bot.as_object().unwrap().clone());
+            let error = ask(extra.clone()).unwrap_err();
+            assert_eq!(error["kind"], kind, "{extra}: {error}");
+            if why.is_some() {
+                assert_eq!(error["why"].as_str(), why, "{extra}: {error}");
+            }
+            assert!(!error.to_string().contains(secret), "the refused text is never sent back");
+        }
+    }
+    assert_eq!(ask(json!({ "bot": "default" })).unwrap_err()["kind"], "bot_unknown", "Default has no settings page");
+    assert_eq!(std::fs::read(&file).unwrap(), before, "a refusal writes nothing");
+    // I13: an empty chat is told the instructions as they are when its first message goes
+    let chat = t.call("chat_new", json!({ "bot": id })).unwrap();
+    let chats = t.app.state::<Arc<Chats>>().inner().clone();
+    let entry = chats.entry(chat["chat"].as_str().unwrap()).unwrap();
+    entry.told.store(0, std::sync::atomic::Ordering::SeqCst); // as a chat that was told already
+    ask(json!({ "bot": id, "instructions": "say EGRET" })).unwrap();
+    assert_eq!(entry.told.load(std::sync::atomic::Ordering::SeqCst), u64::MAX, "told again before its first message");
+    t.call("chat_send", json!({ "chat": chat["chat"], "text": "say:ok" })).unwrap();
+    let told = folder.requests("thread/start").last().unwrap()["developerInstructions"].as_str().unwrap().to_owned();
+    assert!(told.contains("EGRET") && !told.contains("HERON"), "{told}");
+    // a bot being deleted is not edited
+    let marked = String::from_utf8(std::fs::read(&file).unwrap()).unwrap().replace(r#""mcp":[]"#, r#""mcp":[],"deleting":true"#);
+    std::fs::write(&file, marked).unwrap();
+    assert_eq!(ask(json!({ "bot": id })).unwrap_err()["kind"], "bot_unknown");
+    chats.close();
+}
+
+/// S33 (debt): a bot's thinking level that still waits for a model is not lost when its chat is archived and opened again
+#[test]
+fn s33_a_waiting_level_survives_archive() {
+    let hub = HubFake::new("ok", (0, 0), &[]);
+    let t = TestApp::new(&hub.program());
+    let chats = t.app.state::<Arc<Chats>>().inner().clone();
+    let chat = t.new_chat();
+    t.call("chat_send", json!({ "chat": chat, "text": "say:ok" })).unwrap();
+    *chats.entry(&chat).unwrap().level.lock().unwrap() = Some("low".into());
+    t.call("chat_archive", json!({ "chat": chat })).unwrap();
+    t.call("chat_unarchive", json!({ "chat": chat })).unwrap();
+    t.call("chat_open", json!({ "chat": chat })).unwrap();
+    assert_eq!(chats.entry(&chat).unwrap().level.lock().unwrap().as_deref(), Some("low"));
+    chats.close();
+}
+
+// ---- I84: a Codex bot's folder chat, and NoBot's, get none of the owner's MCP servers ----
+
+/// Folder chats with the bot store, the fake folder server with one MCP server (`demo`), and one bot
+fn i84_app(card_timeout: Duration) -> (TestApp, HubFake, crate::testkit::FolderFake, String) {
+    use crate::bots::{Bot, Bots};
+    let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("mcp"));
+    let t = TestApp::build(|data| {
+        std::fs::create_dir_all(data.join("project")).unwrap();
+        let ws = Workspace::for_tests(&folder.program(), data);
+        let chats = Chats::with_workspace(&hub.program(), data.join("chats"), Some(ws)).with_bots(Bots::at(data));
+        crate::app_with(mock_builder(), chats.with_card_timeout(card_timeout))
+    });
+    let bot = Bots::at(&t.data).add(&Bot { name: "Scribe".into(), role: "Writer".into(), color: 3, ..Bot::default_bot() }).unwrap().id;
+    (t, hub, folder, bot)
+}
+
+fn i84_new(t: &TestApp, bot: Option<&str>) -> String {
+    t.call("chat_new", json!({ "folder": t.project(), "bot": bot })).unwrap()["chat"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn i84_a_bots_codex_folder_chat_gets_no_mcp_server_however_it_starts() {
+    let (t, _hub, folder, bot) = i84_app(CARD_TIMEOUT);
+    let chats = t.app.state::<Arc<Chats>>().inner().clone();
+    let off = |way: &str| {
+        assert!(folder.args().contains("mcp_servers.demo.enabled=false"), "{way}: {}", folder.args());
+        assert!(!folder.env().contains(&"CARGO_MANIFEST_DIR".to_owned()), "{way}");
+    };
+    // C3: from the first process, before any message
+    let chat = i84_new(&t, Some(&bot));
+    off("new chat");
+    say(&t, &chat, "say:ok");
+    off("first message");
+    chats.release(&chat);
+    say(&t, &chat, "say:ok");
+    off("reopened by a message");
+    chats.release(&chat);
+    t.call("chat_open", json!({ "chat": chat })).unwrap();
+    off("reopened from the list");
+    folder.kill();
+    folder.wait_until(|| chats.entry(&chat).unwrap().live().is_none());
+    say(&t, &chat, "say:ok");
+    off("after its process died");
+    // a thread that stands in for an unsaved chat, both ways it is made
+    let (listed, sent) = (i84_new(&t, Some(&bot)), i84_new(&t, Some(&bot)));
+    folder.set_mode("mcp_resume_missing");
+    let started = folder.requests("thread/start").len();
+    chats.release(&listed);
+    t.call("chat_open", json!({ "chat": listed })).unwrap();
+    off("stand-in from the list");
+    chats.release(&sent);
+    say(&t, &sent, "say:ok");
+    off("stand-in for a message");
+    assert_eq!(folder.requests("thread/start").len(), started + 2);
+    folder.set_mode("mcp");
+    // Default, as before
+    let plain = i84_new(&t, None);
+    assert!(!folder.args().contains("mcp_servers.demo.enabled=false") && folder.env().contains(&"CARGO_MANIFEST_DIR".to_owned()), "{}", folder.args());
+    // NoBot: the bot file is refused
+    std::fs::write(t.data.join("bots/bots.json"), "{").unwrap();
+    chats.release(&plain);
+    say(&t, &plain, "say:ok");
+    off("NoBot reopened");
+    i84_new(&t, None);
+    off("NoBot new chat");
+}
+
+/// Tester on #351: a bot's chat opened by an app started again, which knows it only from the disk
+#[test]
+fn i84_a_bot_chat_opened_after_the_app_starts_again_gets_no_mcp_server() {
+    let (t, hub, folder, bot) = i84_app(CARD_TIMEOUT);
+    let chat = i84_new(&t, Some(&bot));
+    say(&t, &chat, "say:ok");
+    t.app.state::<Arc<Chats>>().close();
+    let again = TestApp::build_in(t.data.clone(), |data| {
+        let ws = Workspace::for_tests(&folder.program(), data);
+        crate::app_with(mock_builder(), Chats::with_workspace(&hub.program(), data.join("chats"), Some(ws)).with_bots(crate::bots::Bots::at(data)))
+    });
+    let resumed = folder.requests("thread/resume").len();
+    again.call("chat_open", json!({ "chat": chat })).unwrap();
+    assert!(folder.requests("thread/resume").len() > resumed);
+    assert!(folder.args().contains("mcp_servers.demo.enabled=false"), "{}", folder.args());
+    assert!(!folder.env().contains(&"CARGO_MANIFEST_DIR".to_owned()));
+}
+
+#[test]
+fn i84_a_server_call_outside_a_default_chat_is_declined_with_no_card() {
+    // C5: a bot's chat, and a Default chat left open while the bot file breaks
+    for breaks in [false, true] {
+        let (t, _hub, _folder, bot) = i84_app(Duration::from_secs(2));
+        let chat = i84_new(&t, (!breaks).then_some(bot.as_str()));
+        if breaks {
+            std::fs::write(t.data.join("bots/bots.json"), "{").unwrap();
+        }
+        let send = t.send_in_background(&chat, &format!("ask files {}", t.project().join("out.txt").display()));
+        approve(&t, &chat, &nth_card(&t, 1), "once").unwrap();
+        approve(&t, &chat, &nth_card(&t, 2), "chat").unwrap();
+        let answer = send.join().unwrap().unwrap();
+        let got: Value = serde_json::from_str(answer["text"].as_str().unwrap()).unwrap();
+        assert_eq!((&got[2], &got[3]), (&json!({ "action": "decline" }), &json!({ "action": "decline" })), "breaks {breaks}");
+        assert_eq!(events_named(&t, APPROVAL).len(), 2, "breaks {breaks}: the two file cards only");
+    }
 }

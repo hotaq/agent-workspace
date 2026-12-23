@@ -130,6 +130,11 @@ impl FolderFake {
         self.dir.join("codex").to_string_lossy().into_owned()
     }
 
+    /// The mode of the processes started from now on (`launch.env` is read at each start; the later line wins)
+    pub fn set_mode(&self, mode: &str) {
+        std::fs::write(self.dir.join("launch.env"), format!("{}FAKE_MODE='{mode}'\n", self.read("launch.env"))).unwrap();
+    }
+
     fn read(&self, name: &str) -> String {
         std::fs::read_to_string(self.dir.join(name)).unwrap_or_default()
     }
@@ -162,6 +167,13 @@ impl FolderFake {
     /// S28: what the app answered to each request of the script, in order
     pub fn replies(&self) -> Vec<serde_json::Value> {
         self.read("replies.jsonl").lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+    }
+
+    /// Kills every process started so far, as a crash would
+    pub fn kill(&self) {
+        for pid in self.read("pids").lines().filter_map(|l| l.split(' ').next()) {
+            let _ = Command::new("kill").args(["-9", pid]).stderr(Stdio::null()).status();
+        }
     }
 
     /// The environment variable names of the latest start

@@ -4,13 +4,15 @@
 import { Fragment, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { T } from "../copy/strings.ts";
 import { DRAG, NO_DRAG } from "./titlebar.ts";
-import { type Answer, type Api, type ErrorPayload, type PiecePayload, type BoxState, type QueuePart, type Seg, type HistoryTurn, type Opened, type SwitchOptions, type Switched, type Handoff, type SteerModes, STEER_DEFAULT, steerModes, NOT_SAVED, RESTARTED, MAX_TEXT_BYTES, QUEUE_SEQ, edited, emptyBox, putBack, queueLines, addPiece, answerParts, answerText, applyParts, endPart, joinBack, PIECE, COMPACTED, byteLength, errorCopy, restartingText, startingText, waitingText, STOPPING_HINT, STOPPING_LONG_MS, stoppingLongText } from "../features/chat/chat.ts";
+import { type Answer, type Api, type ErrorPayload, type PiecePayload, type BoxState, type QueuePart, type Seg, type HistoryTurn, type Opened, type DefaultFolder, type FolderSkipped, type SwitchOptions, type Switched, type Handoff, type SteerModes, STEER_DEFAULT, steerModes, NOT_SAVED, RESTARTED, MAX_TEXT_BYTES, QUEUE_SEQ, edited, emptyBox, putBack, queueLines, addPiece, answerParts, answerText, applyParts, endPart, joinBack, PIECE, COMPACTED, byteLength, errorCopy, restartingText, startingText, waitingText, STOPPING_HINT, STOPPING_LONG_MS, stoppingLongText } from "../features/chat/chat.ts";
 import { ClaudeEmpty, ClosedCard, SignInCard, type SignInPhase } from "../features/claude/ClaudeLook.tsx";
 import { Mark } from "../ui/Brand.tsx";
 import { EngineIcon, ErrGlyph } from "../ui/icons.tsx";
 import { ReplyActions } from "../ui/Copy.tsx";
 import { Markdown, plainText } from "../ui/markdown.tsx";
-import { type ActivityPayload, type Answer as CardAnswerHow, type Card, type ClosedPayload, type Granted, type LogHow, type LogLine, type MemRow, type Row, type TurnEnd, ACTIVITY, APPROVAL, APPROVAL_CLOSED, FOLDER_RESTARTED, addActivity, addCard, baseName, cardView, decisionOf, endSteps, grantedHow, logLine, refusedText, stepView, type Step } from "../features/folder/folder.ts";
+import { BotNote } from "../features/bots/BotsLook.tsx";
+import { B } from "../copy/bots.ts";
+import { type ActivityPayload, type Answer as CardAnswerHow, type Card, type ClosedPayload, type Granted, type LogHow, type LogLine, type MemRow, type Row, type TurnEnd, ACTIVITY, APPROVAL, APPROVAL_CLOSED, FOLDER_RESTARTED, addActivity, addCard, baseName, cardView, decisionOf, endSteps, grantedHow, logLine, ownWhy, refusedText, refusedWhy, stepView, tilde, type Step } from "../features/folder/folder.ts";
 import { Fold } from "../features/folder/Fold.tsx";
 import { Steps } from "../features/folder/Steps.tsx";
 import { AskCard } from "../features/folder/AskCard.tsx";
@@ -37,6 +39,8 @@ export type Turn = {
   state: TurnState;
   /** Error kind, when `state` is "error" */
   kind?: string;
+  /** `folder_refused`: which rule refused the folder */
+  why?: string;
   /** The error's action was used (it shows once) */
   used?: boolean;
   sentAt: number;
@@ -139,6 +143,8 @@ export type PaneHooks = {
   onClaudeSetup?: (inProgress: boolean) => void;
   /** Stop was asked and Codex has not confirmed the turn ended yet (the list shows ■ Stopping) */
   onStopping?: (stopping: boolean) => void;
+  /** An approval card waits for the owner (the bot's avatar says "Needs you") */
+  onAsking?: (asking: boolean) => void;
   /** Idle with nothing about to send (no queue, no steer in flight): Codex may unload it while it is not open */
   onIdle?: (idle: boolean) => void;
   /** A turn, or the queued send after it, ended: `done` or an error (not Stop, not busy) */
@@ -191,9 +197,13 @@ const STATUS: Record<Phase, string> = T.status;
 type ClaudeStartError = "full" | "failed" | null;
 /** `chat_send` errors after which a saved Claude chat can't go on (any other error: send again in the same chat) */
 const CLAUDE_OVER = ["context_lost", "closed", "missing", "not_ours", "bad_model", "unsafe"];
+/** After a Stop from the `still_answering` box: how often the open is tried again, and for how long */
+const REOPEN_STEP_MS = 250;
+const REOPEN_MS = 10_000;
 type ClaudeSetupCommand = "claude_download" | "claude_sign_in";
+const asHome = (a: unknown) => (a && typeof a === "object" ? (a as DefaultFolder) : null);
 
-export function ChatPane({ api, claude: claudePane = false, active = true, opening, draft = "", toolbar, hooks, onMemory, keepListFocus = false, released = false, allowClaude = false, claudeStatus: propClaudeStatus, onClaudeStatus, onRefreshClaude }: { allowClaude?: boolean; claudeStatus?: ClaudeStatus | null; onClaudeStatus?: (s: ClaudeStatus) => void; onRefreshClaude?: (force?: boolean) => void; claude?: boolean; api: Api; active?: boolean; opening?: string; draft?: string; toolbar?: React.ReactNode; hooks?: PaneHooks; onMemory?: (folder: string | null) => void; keepListFocus?: boolean; released?: boolean }) {
+export function ChatPane({ api, claude: claudePane = false, active = true, opening, draft = "", toolbar, hooks, onMemory, keepListFocus = false, released = false, allowClaude = false, claudeStatus: propClaudeStatus, onClaudeStatus, onRefreshClaude, head, bot, defaultHome }: { /** S35: this is a Default chat; `path`: Default's own folder, when the bot list has it */ defaultHome?: { path?: string }; /** S33: a bot chat's title row, in the app name's place */ head?: React.ReactNode; /** S33: the chat's bot, when it is not Default */ bot?: { name: string; folder?: string; ownFolder?: string }; allowClaude?: boolean; claudeStatus?: ClaudeStatus | null; onClaudeStatus?: (s: ClaudeStatus) => void; onRefreshClaude?: (force?: boolean) => void; claude?: boolean; api: Api; active?: boolean; opening?: string; draft?: string; toolbar?: React.ReactNode; hooks?: PaneHooks; onMemory?: (folder: string | null) => void; keepListFocus?: boolean; released?: boolean }) {
   const [claudeModel, setClaudeModel] = useState<string | null>(null);
   /** A Claude chat. The list says so (`claudePane`) before `chat_open` names a saved one's model */
   const claude = claudePane || claudeModel !== null;
@@ -274,12 +284,57 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
   /** The folder the chip's menu offers: the chat's, or the last one it had */
   const [knownFolder, setKnownFolder] = useState<string | null>(null);
   const [folderErr, setFolderErr] = useState<string | null>(null);
+  /** S33: the bot's folder was refused when the chat was made, and why: the chat has none */
+  const [skipped, setSkippedState] = useState<FolderSkipped | null>(null);
+  const skippedRef = useRef(skipped);
+  const setSkipped = (why: FolderSkipped | null) => {
+    skippedRef.current = why;
+    setSkippedState(why);
+  };
+  /** S35: the bot's own folder, as a new chat of this pane named it */
+  const [madeOwn, setMadeOwn] = useState<string | null>(null);
+  /** S35: what Rust says of Default's own folder; undefined: not asked yet; null: it has none here */
+  const [dflt, setDfltState] = useState<DefaultFolder | null | undefined>(undefined);
+  const dfltRef = useRef(dflt);
+  const setDflt = (a: DefaultFolder | null) => {
+    dfltRef.current = a;
+    setDfltState(a);
+  };
+  /** S35: the owner chose "No folder" in this new Default chat */
+  const [noHome, setNoHomeState] = useState(false);
+  const noHomeRef = useRef(false);
+  const setNoHome = (no: boolean) => {
+    noHomeRef.current = no;
+    setNoHomeState(no);
+  };
   const [refolding, setRefolding] = useState(false);
   /** Changes when the folder process restarts, a turn ends, or an MCP card closes. */
   const [mcpTick, setMcpTick] = useState(0);
   const refoldingRef = useRef(false);
   // while Codex starts again for this chat (Send again after a timeout) the chip stays as it was until the new status comes
   const mcp = useMcpServers(api, folder !== null && (phase === "ready" || phase === "working") && !refolding ? folder : null, mcpTick, folder !== null && phase === "starting" && !refolding);
+  // S35: the bot's own folder, and Default before its first message
+  const newChat = opening === undefined && turns.length === 0;
+  const ownPath = (defaultHome ? defaultHome.path ?? dflt?.path : bot?.ownFolder) ?? madeOwn;
+  const isOwn = (f: string | null) => f !== null && (f === ownPath || f === madeOwn);
+  const askHome = !!defaultHome && newChat && folderKnown && folder === null && !noHome && !skipped && phase === "ready" && !refolding;
+  useEffect(() => {
+    if (!askHome) return;
+    let gone = false;
+    api.invoke("default_folder", { engine: claude ? "claude" : "codex" }).then(
+      (a) => !gone && setDflt(asHome(a)),
+      () => !gone && setDflt(null),
+    );
+    return () => { gone = true; };
+  }, [api, askHome, claude]); // eslint-disable-line react-hooks/exhaustive-deps -- setDflt only writes
+  /** The chat has no folder yet and its first message will take Default's own */
+  const waitsHome = !!defaultHome && newChat && folderKnown && folder === null && !noHome && !skipped && !!dflt && !dflt.skipped;
+  const notUsed = folder !== null ? null : skipped ?? (defaultHome && newChat && !noHome ? dflt?.skipped : null) ?? null;
+  /** Default's new chat before `default_folder` answers: the screen does not call it text only, nor offer a chip that says No folder */
+  const homeUnknown = !!defaultHome && newChat && folder === null && !noHome && !skipped && dflt === undefined && (phase === "starting" || phase === "ready");
+  /** How the empty chat names where it works */
+  const workIn = folder !== null ? (isOwn(folder) ? tilde(folder) : baseName(folder)) : !waitsHome ? null : dflt?.path ? tilde(dflt.path) : T.folder.own.place;
+  const later = waitsHome && !dflt?.path ? T.folder.own.later : undefined;
   /** S10: the folder dialog is open (Rust's; one at a time) */
   const choosing = useRef(false);
   const openingRef = useRef(opening);
@@ -455,6 +510,28 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
     });
   };
 
+  /** Until then, after a Stop from the `still_answering` box, a refused open is tried again: the stopped turn takes a moment to end */
+  const reopenUntil = useRef(0);
+  /** The page loaded again while this chat was answering, so its Stop is gone (Security L1): stop it, then open it */
+  const stopThenOpen = () => {
+    if (starting.current) return;
+    starting.current = true;
+    const mine = ++startSeq.current;
+    api.invoke("chat_stop").then(
+      () => {
+        if (mine !== startSeq.current || unmounted.current || closing.current) return;
+        starting.current = false;
+        reopenUntil.current = Date.now() + REOPEN_MS;
+        latest.current.start();
+      },
+      (e: ErrorPayload) => {
+        if (mine !== startSeq.current || unmounted.current) return;
+        starting.current = false;
+        showStartError(e);
+      },
+    );
+  };
+
   const start = () => {
     if (starting.current) return;
     starting.current = true;
@@ -483,6 +560,8 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
           rustTurns.current = lastEnded.current = opened.lastTurn; // Rust numbers this chat's sends on from here
         }
         showFolder(typeof opened?.folder === "string" ? opened.folder : null); // S10: a folder chat's folder
+        if (opened?.folderSkipped) setSkipped(opened.folderSkipped);
+        if (opened?.ownFolder && typeof opened.folder === "string") setMadeOwn(opened.folder);
         const isClaude = opened?.engine === "claude";
         if (isClaude) setClaudeModel((opened.model && claudeModelName(opened.model)) || opened.model || T.engine.claude);
         setPhase("ready");
@@ -493,6 +572,10 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
       },
       (e: ErrorPayload) => {
         if (mine !== startSeq.current || unmounted.current) return;
+        if (e?.kind === "still_answering" && Date.now() < reopenUntil.current) {
+          window.setTimeout(() => mine === startSeq.current && !unmounted.current && !closing.current && latest.current.start(), REOPEN_STEP_MS);
+          return;
+        }
         resendAfterStart.current = null;
         showStartError(e);
       },
@@ -567,7 +650,8 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
       }
       // Claude had the message (it is in the saved chat). A failure after Stop: Claude was too slow, so Thoth closed it.
       // Any other error is Claude's too, never shown in Codex's words. `claude_start_failed`: Claude never got the message (it did not start)
-      if (claude && !["stopped", "not_sent", "busy", "text_too_long"].includes(kind)) {
+      // I93: `folder_refused` is about the folder, not Claude: the card below says so
+      if (claude && !["stopped", "not_sent", "busy", "text_too_long", "folder_refused"].includes(kind)) {
         const over = CLAUDE_OVER.includes(kind);
         if (over) setClaudeClosed(true);
         hooksRef.current?.onSaved?.();
@@ -625,7 +709,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
         }
       } else {
         if (kind === "text_too_long" && boxState.current.text === "" && !queuedBack) backToBox(you, id, 0);
-        update((t) => ({ ...t, state: "error", kind, used: queuedBack }));
+        update((t) => ({ ...t, state: "error", kind, why: outcome.error?.why, used: queuedBack }));
       }
     }
     setPhase("ready");
@@ -633,6 +717,14 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
 
   const send = (message: string, retry = false, restarted = false, queued = false) => {
     if (claudeClosed || refoldingRef.current || phaseRef.current !== "ready" || message.trim() === "" || byteLength(message) > MAX_TEXT_BYTES) return false;
+    // S35: Default's first message goes into its own folder, which is made now
+    if (defaultHome && openingRef.current === undefined && turnsRef.current.length === 0 && folderRef.current === null && !noHomeRef.current && !skippedRef.current && dfltRef.current !== null) {
+      if (!dfltRef.current?.skipped) {
+        void goHome(message);
+        return true;
+      }
+      setSkipped(dfltRef.current.skipped); // it goes with no folder: this chat keeps saying why
+    }
     const id = ++nextId.current;
     restarted ||= restartNext.current;
     restartNext.current = false;
@@ -709,7 +801,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
       } else {
         // Stop won, the turn failed, or Codex refused it: back in the box, never dropped
         backToBox(s.text, s.id, key);
-        if (kind !== "not_running" && kind !== "stopping" && (running || done)) setNotice("steer_back");
+        if (kind !== "not_running" && kind !== "stopping" && (running || done)) setNotice(kind === "folder_refused" ? "steer_folder" : "steer_back");
       }
     }
     flushBack();
@@ -926,9 +1018,49 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
     return true;
   };
 
+  /** S35: a chat in Default's own folder takes the place of this one, then the waiting message goes. When the folder
+   *  cannot be made or used nothing is sent: the message is back in the box, with the reason. */
+  const goHome = async (message: string) => {
+    refoldingRef.current = true;
+    setRefolding(true);
+    setFolderErr(null);
+    setPending({ text: message, at: Date.now() });
+    setNow(Date.now());
+    const giveBack = () => {
+      setPending(null);
+      backToBox(message, nextId.current + 1, 0);
+    };
+    try {
+      const home = dfltRef.current ?? asHome(await api.invoke("default_folder", { engine: claude ? "claude" : "codex" }).catch(() => null));
+      if (unmounted.current || closing.current) return;
+      setDflt(home);
+      if (!home) return; // no folder of its own here: the message goes as it is
+      if (home.skipped) {
+        giveBack();
+        return setSkipped(home.skipped);
+      }
+      const model = claude ? CLAUDE_MODELS.find(([, n]) => n === claudeModel)?.[0] : undefined;
+      const r = await api.invoke<{ folder: string | null }>("chat_refolder", { own: true, ...(model ? { model } : {}) });
+      if (unmounted.current) return;
+      ++accountCheck.current;
+      setMadeOwn(r?.folder ?? null);
+      showFolder(r?.folder ?? null);
+      if (!model) checkAccount();
+    } catch (e) {
+      if (unmounted.current || closing.current) return;
+      giveBack();
+      const error = e as ErrorPayload;
+      if (error?.kind === "bot_folder" || error?.kind === "folder_refused") setSkipped(error);
+      else setFolderErr(errorCopy(error?.kind ?? "internal").title);
+    } finally {
+      refoldingRef.current = false;
+      setRefolding(false);
+    }
+  };
+
   /** S10: the chip's pick in a new chat with no message yet: a new chat in that folder (Rust checks it, rule 3);
    *  the old one is let go only once the new one is made, so a refused folder changes nothing */
-  const pickFolder = (pick: FolderPick) => {
+  const pickFolder = (pick: Exclude<FolderPick, "own">) => {
     if (!canRefold()) return;
     const go = (path: string | null) => {
       if (!canRefold()) return; // again after the dialog: a message, another pick or an open may have come meanwhile (Security, #76)
@@ -944,6 +1076,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
         (r) => {
           ++accountCheck.current;
           showFolder(r?.folder ?? null);
+          setSkipped(null);
           setPhase("ready");
           if (!model) checkAccount();
         },
@@ -973,6 +1106,16 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
         if (!closing.current && !unmounted.current) setFolderErr(e?.path ? refusedText(e.path, e, "codex", folderRef.current) : errorCopy(e?.kind ?? "internal").title);
       },
     );
+  };
+  /** S35: Default's chip also offers its own folder ("own"): the chat then has none until its first message */
+  const onPick = (pick: FolderPick) => {
+    if (defaultHome && pick !== "choose") {
+      if (!canRefold()) return;
+      setSkipped(null);
+      setNoHome(pick === null);
+    }
+    if (pick !== "own") pickFolder(pick);
+    else if (folderRef.current !== null) pickFolder(null);
   };
   /** The chip may move the chat now: a new chat with no message, not opening, no move or dialog under way, and ready
    *  (or Codex failed to start). Read from refs: it is checked again when the dialog comes back. */
@@ -1040,16 +1183,17 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
     if (!activeRef.current) return; // focus moves only in the chat on screen
     // never out of another text field, such as the list's search field while the chat starts (Tester, #61)
     const at = document.activeElement;
-    if (keepListFocus && at?.closest("nav.chats")) return;
+    if (keepListFocus && at?.closest("nav.chats, .chats-of")) return; // .chats-of: the header's Chats panel (S33)
     const elsewhere = at instanceof HTMLInputElement || (at instanceof HTMLTextAreaElement && at !== box.current);
     if (elsewhere && (phase === "start_error" || before === "starting")) return;
-    if (phase === "start_error") startAction.current?.focus();
+    // a new start error in the same box (a Stop that failed) takes the focused button with it: back to Try again
+    if (phase === "start_error" && (before !== "start_error" || at === document.body)) startAction.current?.focus();
     else if (phase === "ready" && before === "starting") box.current?.focus();
     else if (phase === "ready" && before === "working") {
       const at = document.activeElement;
       if (!at || at === document.body) box.current?.focus(); // it was on Stop, which is gone now
     }
-  }, [phase]);
+  }, [phase, startKind]);
 
   // Tell the list whether this chat may be dropped (after every render: steers and held text live in refs, and
   // every change to them also changes what is drawn)
@@ -1080,7 +1224,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
   // Opened (made the chat on screen): focus goes to the box
   const wasActive = useRef(active);
   useEffect(() => {
-    const listKeepsFocus = keepListFocus && document.activeElement?.closest("nav.chats");
+    const listKeepsFocus = keepListFocus && document.activeElement?.closest("nav.chats, .chats-of");
     if (active && !wasActive.current && !listKeepsFocus && (phaseRef.current === "ready" || phaseRef.current === "working")) box.current?.focus();
     wasActive.current = active;
   }, [active]);
@@ -1274,12 +1418,16 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
     setBackError(null);
     setFolderErr(null);
     try {
-      await api.invoke("chat_new_claude", { model: id, ...(swap ? { swap: true } : {}), ...(folder !== null ? { folder } : {}) });
+      // S35: a bot's own folder, had or refused, is asked for again (the other engine may hold it); Default's waits again
+      const home = !!bot && (isOwn(folder) || (folder === null && skipped !== null));
+      const waits = !!defaultHome && isOwn(folder);
+      const made = await api.invoke<{ folder?: string; folderSkipped?: FolderSkipped } | undefined>("chat_new_claude", { model: id, ...(swap || (home && folder !== null) ? { swap: true } : {}), ...(home ? { ownFolder: true } : folder !== null && !waits ? { folder } : {}) });
       if (unmounted.current) return;
       ++accountCheck.current;
       rustTurns.current = lastEnded.current = 0;
       setClaudeModel(name);
-      showFolder(folder);
+      showFolder(home ? made?.folder ?? null : waits ? null : folder);
+      if (home || defaultHome) setSkipped(made?.folderSkipped ?? null);
       setPhase("ready");
       requestAnimationFrame(() => box.current?.focus());
     } catch (e) {
@@ -1304,6 +1452,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
     setRefolding(true);
     setBackError(null);
     try {
+      const home = !!bot && (isOwn(folder) || (folder === null && skipped !== null));
       await api.invoke("chat_new_codex");
       if (unmounted.current) return;
       ++accountCheck.current;
@@ -1312,6 +1461,17 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
       setClaudeStartError(null);
       showSignIn(null);
       showFolder(null);
+      if (home) {
+        // S35: a second step: the text chat above let the Claude one go, so the bot's folder is free for this one
+        try {
+          const made = await api.invoke<{ folder?: string; folderSkipped?: FolderSkipped } | undefined>("chat_refolder", { own: true });
+          if (unmounted.current) return;
+          showFolder(made?.folder ?? null);
+          setSkipped(made?.folderSkipped ?? null);
+        } catch (e) {
+          setFolderErr(errorCopy((e as ErrorPayload)?.kind ?? "internal").title);
+        }
+      } else if (defaultHome) setSkipped(null);
       setPhase("ready");
       checkAccount(); // the Codex chat checks its sign-in as a new one does
       requestAnimationFrame(() => box.current?.focus());
@@ -1355,8 +1515,8 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
       requestAnimationFrame(() => box.current?.focus());
     } catch (e) {
       const err = e as ErrorPayload;
-      if (err?.kind === "engine_not_allowed") setSwitchInfo({ claude: false, why: "note", ...(err.note !== undefined && { note: err.note }), busy: false });
-      setSwitchError(err?.kind === "engine_not_allowed" && err.note ? T.switched.note(err.note) : err?.kind === "busy" ? T.switched.busy : err?.kind === "switch_limit" ? T.switched.limit : T.switched.failed);
+      if (err?.kind === "engine_not_allowed") setSwitchInfo({ claude: false, why: err.why === "note_unlisted" ? err.why : "note", ...(err.note !== undefined && { note: err.note }), busy: false });
+      setSwitchError(err?.why === "note_unlisted" ? T.model.lock.unlisted("Claude") : err?.kind === "engine_not_allowed" && err.note ? T.switched.note(err.note) : err?.kind === "busy" ? T.switched.busy : err?.kind === "switch_limit" ? T.switched.limit : T.switched.failed);
     } finally {
       refoldingRef.current = false;
       setRefolding(false);
@@ -1545,13 +1705,14 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
   };
 
   const startError = phase === "start_error" && (
-    <ErrorBox kind={startKind} path={startPath} why={startWhy} canAct start opening={opening !== undefined} onAct={() => latest.current.start()} actionRef={startAction} />
+    <ErrorBox kind={startKind} path={startPath} why={startWhy} canAct start opening={opening !== undefined} onAct={() => latest.current.start()} onStop={startKind === "still_answering" ? stopThenOpen : undefined} actionRef={startAction} />
   );
   const engineOf = (t: Turn): "codex" | "claude" => t.engine ?? (claude ? "claude" : "codex");
   const blank = turns.length === 0 && pending === null;
   const shown: Turn[] = pending === null ? turns : [...turns, { id: -1, you: pending.text, segs: [], state: "waiting", sentAt: pending.at }];
   /** S10: a card waits in the running turn */
   const asking = working && !halting && (turns.find((t) => t.id === currentRef.current)?.cards?.length ?? 0) > 0;
+  useEffect(() => hooksRef.current?.onAsking?.(asking), [asking]);
   /** The queue strip's send: it declines a waiting card and goes as the reason (Tester #76 follow-up: not "Steer") */
   const queueAct = halting ? T.stopping : asking ? T.ask.sendDecline : STEER_LABEL;
   const replyFromBox = () => {
@@ -1561,6 +1722,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
   /** Decline gets focus when a card comes, unless you are typing in the box */
   const focusCard = active && !(typeof document !== "undefined" && document.activeElement === box.current && hasText);
   const folderName = baseName(folder ?? "");
+  const modelName = (id: string) => claudeModelName(id) ?? modelPick.models?.find((m) => m.id === id)?.name ?? id;
   const steerHint = canQueue && working && hasText && !tooLong && !asking; // S7 risk 2: the one key hint the gray theme shows
   const asked = reading === null ? undefined : turns.find((t) => t.id === reading);
 
@@ -1569,7 +1731,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
       {/* the window's top row (S9 overlay title bar): pressing it moves the window, a double click zooms it */}
       <header {...DRAG}>
         {toolbar}
-        <h1><Mark />{T.app}</h1>
+        {head ?? <h1><Mark />{T.app}</h1>}
         <p className="status label" role="status" data-phase={asking ? "needs" : phase}>{claude || signIn ? "Claude" : "Codex"} · {signIn ? T.claude.signIn.status : halting ? T.status.stopping : asking ? T.ask.status : STATUS[phase]}{said && <span className="sr"> · {said}</span>}</p>
         {asked && <div className="ask" aria-hidden="true" {...NO_DRAG}><p>{asked.you}</p></div>}
       </header>
@@ -1588,11 +1750,12 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
             {claudeStartError === "failed" && <p role="alert">{T.claude.startFailed}</p>}
             {backError !== null && <p role="alert">{backError}</p>}
             {compactState === "running" && <p className="compacted" role="status"><span className="spin-s" aria-hidden="true" />{T.compacting}</p>}
-            {!signIn && claude && (opening === undefined || phase === "ready") && <ClaudeEmpty folder={folder === null ? null : baseName(folder)} />}
+            {!signIn && claude && (opening === undefined || phase === "ready") && <ClaudeEmpty folder={workIn} later={later} unknown={homeUnknown} />}
             {!signIn && !claude && (phase === "ready" || working) && (
               <>
                 <h2>{T.emptyTitle}</h2>
-                <p>{folder !== null ? T.folder.emptyFolder(baseName(folder)) : T.emptyTextOnly}</p>
+                {!homeUnknown && <p>{workIn !== null ? T.folder.emptyFolder(workIn) : T.emptyTextOnly}</p>}
+                {defaultHome && workIn !== null && <p>{later ? `${T.folder.own.mcp} ${later}` : T.folder.own.mcp}</p>}
                 <p>{T.emptySaved}</p>
               </>
             )}
@@ -1620,6 +1783,10 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
         )}
       </main>
       <footer>
+        {notUsed && (bot?.folder
+          ? <BotNote text={B.folderSkipped(baseName(bot.folder), refusedWhy(notUsed, claude ? "claude" : "codex"))} />
+          : (bot || defaultHome) && <BotNote text={T.folder.own.skipped(bot?.name ?? "Default", ownWhy(notUsed, claude ? "claude" : "codex"))} />)}
+        {bot && modelPick.inUse && (modelPick.bot?.why === "unavailable" || modelPick.bot?.why === "no_list") && <BotNote text={B.modelDiffers(modelName(modelPick.inUse.model), bot.name, modelName(modelPick.bot.wanted))} />}
         {working && !follow && (
           <div className="jump-wrap">
             <button className="jump" type="button" onClick={jump}>{T.jump}</button>
@@ -1636,8 +1803,8 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
             </button>
           </div>
         )}
-        {(folderKnown || (phase === "start_error" && opening === undefined)) && (
-          <FolderChip provider={claude ? T.engine.claude : T.engine.codex} folder={folder} known={knownFolder} fixed={opening !== undefined || turns.length > 0 || pending !== null} busy={refolding} error={folderErr} onPick={pickFolder} onMemory={claude ? undefined : onMemory} after={<McpChip list={mcp} />} />
+        {(folderKnown || (phase === "start_error" && opening === undefined)) && !homeUnknown && (
+          <FolderChip provider={claude ? T.engine.claude : T.engine.codex} folder={folder} known={bot?.folder ?? knownFolder ?? ownPath} {...(bot?.folder && { note: B.botFolder(bot.name) })} own={ownPath} home={defaultHome && newChat && dflt && !dflt.skipped && !skipped ? { path: dflt.path ?? null, checked: waitsHome } : null} fixed={opening !== undefined || turns.length > 0 || pending !== null} busy={refolding} error={folderErr} onPick={onPick} onMemory={claude ? undefined : onMemory} after={<McpChip list={mcp} />} />
         )}
         <div className={canType ? "box" : "box off"}>
           <label className="sr" htmlFor={`box${uid}`}>{claude || signIn ? T.claude.boxLabel : T.boxLabel}</label>
@@ -1784,7 +1951,7 @@ const TurnView = memo(function TurnView({ turn: t, claude = false, latest, now, 
         {t.state === "waiting" && !card && <p className="wait" role="status">{waitingText(now - t.sentAt)}</p>}
         {t.state === "stopped" && <p className="after">{text.trim() !== "" ? T.stoppedKept : T.stopped}</p>}
         {t.state === "unsaved" && <p className="after">{NOT_SAVED}</p>}
-        {t.state === "error" && <ErrorBox kind={t.kind ?? "internal"} used={t.used} canAct={canAct} onAct={() => onAct(t)} />}
+        {t.state === "error" && <ErrorBox kind={t.kind ?? "internal"} why={t.why} used={t.used} canAct={canAct} onAct={() => onAct(t)} />}
       </>
     );
   }
@@ -1859,7 +2026,7 @@ function groups(segs: Seg[], stops: number[] = []) {
   return out;
 }
 
-function ErrorBox({ kind, path, why, used, canAct, start, opening, onAct, actionRef }: { kind: string; path?: string; why?: string; used?: boolean; canAct: boolean; start?: boolean; opening?: boolean; onAct: () => void; actionRef?: React.Ref<HTMLButtonElement> }) {
+function ErrorBox({ kind, path, why, used, canAct, start, opening, onAct, onStop, actionRef }: { kind: string; path?: string; why?: string; used?: boolean; canAct: boolean; start?: boolean; opening?: boolean; onAct: () => void; onStop?: () => void; actionRef?: React.Ref<HTMLButtonElement> }) {
   const copy = errorCopy(kind, opening, why, path);
   // starting Codex that failed can be tried again (process_died has no button inside a chat: the next send restarts)
   // a saved chat that cannot be opened for good (missing, not ours, unsafe) keeps no button
@@ -1875,9 +2042,14 @@ function ErrorBox({ kind, path, why, used, canAct, start, opening, onAct, action
         {c.code && <> <code>{c.code}</code></>}
         {path && !c.inPath && <> <code className="path">{path}</code></>}
       </p>
-      {c.action !== "none" && !used && (
+      {c.action !== "none" && !used && (onStop ? (
+        <div className="err-acts">
+          <button ref={actionRef} className="act label" type="button" disabled={!canAct} onClick={onAct}>{c.label}</button>
+          <button className="act quiet label" type="button" onClick={onStop}>{T.error.stop}</button>
+        </div>
+      ) : (
         <button ref={actionRef} className="act label" type="button" disabled={!canAct} onClick={onAct}>{c.label}</button>
-      )}
+      ))}
     </div>
   );
 }

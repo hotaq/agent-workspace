@@ -77,12 +77,222 @@ fn the_folder_process_turns_codexs_own_barrier_on() {
     assert!(args.contains("approval_policy={granular={sandbox_approval=false, rules=false, skill_approval=false, request_permissions=true, mcp_elicitations=true}}"));
     assert!(args.contains("default_permissions=\"aw_folder\""));
     assert!(args.contains(r#""/Users/a/.ssh"="deny""#) && args.contains(r#""/Users/a/we\"ird"="deny""#));
-    assert!(args.contains(r#"":workspace_roots"={"."="write", "**/*.env"="deny", "**/*.env.*"="deny"}"#));
+    assert!(args.contains(r#"":workspace_roots"={"."="write", "**.env"="deny", "**.env.*"="deny", "**.env.*/**"="deny", "#));
     assert!(args.contains("network={enabled=false}"));
     assert!(args.contains("mcp_servers.demo.default_tools_approval_mode=\"prompt\""));
     assert!(args.contains("mcp_servers.demo.tools.echo.approval_mode=\"prompt\""), "a tool's own mode wins over the default");
     assert!(!args.contains("sandbox_mode") && !args.contains("glob_scan_max_depth"), "sandbox_mode would switch the profile off");
     assert_eq!(FEATURES_OFF.len(), FEATURES_OFF.iter().collect::<HashSet<_>>().len(), "no feature twice");
+}
+
+/// I88: what configures or instructs other agents is kept from Codex's commands, at any depth and in any case
+#[test]
+fn i88_the_profile_keeps_agent_files_from_commands() {
+    let args = folder_args(&deny(), &Mcp::default()).join(" ");
+    for rule in [
+        // other agents' settings: neither read nor written
+        r#"".claude"="deny""#, r#"".[cC][lL][aA][uU][dD][eE]/**"="deny""#, r#""**[.-0].[cC][lL][aA][uU][dD][eE]"="deny""#,
+        r#"".mcp.json"="deny""#, r#""**[.-0].[mM][cC][pP].[jJ]{s,S,ſ}[oO][nN]"="deny""#,
+        r#"".codex"="deny""#, r#""**[.-0].[cC][oO][dD][eE][xX]/**"="deny""#, r#""**[.-0].[aA][gG][eE][nN][tT]{s,S,ſ}/**"="deny""#,
+        // instruction files and files that run on their own: readable at the top, not writable; denied below
+        r#""AGENTS.md"="read""#, r#""CLAUDE.md"="read""#, r#"".github"="read""#,
+        r#""**[.-0][aA][gG][eE][nN][tT]{s,S,ſ}.[mM][dD]"="deny""#, r#""**[.-0].[gG][iI][tT][hH][uU][bB]/**"="deny""#,
+    ] {
+        assert!(args.contains(rule), "missing {rule}");
+    }
+    let fs = profile_filesystem(&deny());
+    let roots = fs[":workspace_roots"].as_object().unwrap();
+    for name in PROTECTED_NAMES.iter().chain(&PROTECTED_TREES) {
+        assert!(roots.iter().any(|(path, access)| access == "read" && fold(path) == *name), "{name}");
+    }
+    // a Codex that reports the profile without one of them did not take it
+    for rule in [".claude", "AGENTS.md"] {
+        let mut config = good_config();
+        config["config"]["permissions"][PROFILE]["filesystem"][":workspace_roots"].as_object_mut().unwrap().remove(rule);
+        assert!(check_folder_config(&config, &deny(), Some(&forced())).is_err(), "{rule}");
+    }
+}
+
+/// I88: a permission card cannot open what the profile closed
+#[test]
+fn i88_no_grant_reaches_claude_settings() {
+    let root = Root::new();
+    let g = root.guard();
+    let p = root.project();
+    let check = |name: &str| {
+        let path = p.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        g.check_path(path.to_str().unwrap(), Access::Write).map(|_| ())
+    };
+    for name in [".claude/settings.json", ".Claude/x.json", ".mcp.json", "sub/.MCP.json", "sub/.claude/hooks.sh", ".claude/worktrees/w/.claude/settings.json"] {
+        assert_eq!(check(name), Err("protected"), "{name}");
+    }
+    // a checkout Claude Code keeps there is an ordinary folder
+    assert_eq!(check(".claude/worktrees/w/a.rs"), Ok(()));
+}
+
+/// What Claude's tools never reach under the home, a Codex command cannot reach either, backups included
+#[test]
+fn the_codex_deny_list_covers_the_claude_one() {
+    let root = Root::new();
+    let (home, data) = (root.0.join("home"), root.0.join("data"));
+    let claude = crate::runtime::deny_list_for_tests(&home, &data, &data).unwrap();
+    let check: Checker = Box::new(|_| Err(FolderRefusal::CannotCheck));
+    let codex = Guard::with(check, &home, &data);
+    for path in claude.iter().filter(|p| p.starts_with(&home)) {
+        assert!(codex.deny().contains(path), "{}", path.display());
+    }
+    assert!(codex.deny().contains(&home.join(".claude.json.*")), "backups");
+    // nor can a permission card open them
+    for name in [".claude.json", ".claude.json.backup", ".Claude.json.backup.1"] {
+        assert_eq!(root.guard().check_path(home.join(name).to_str().unwrap(), Access::Read).map(|_| ()), Err("protected"), "{name}");
+    }
+}
+
+/// A repository below the top keeps its `.git` from commands; the chat folder's own stays as `:workspace` has it
+#[test]
+fn the_profile_denies_git_below_the_top() {
+    let fs = profile_filesystem(&deny());
+    let roots = fs[":workspace_roots"].as_object().unwrap();
+    for rule in ["**[.-0].[gG][iI][tT]", "**[.-0].[gG][iI][tT]/**"] {
+        assert_eq!(roots.get(rule), Some(&json!("deny")), "{rule}");
+    }
+    assert!(!roots.contains_key(".git") && !roots.contains_key(".[gG][iI][tT]"), "{roots:?}");
+}
+
+/// A `/` right after `**` makes Codex forbid removing and moving folders (see `workspace_rules`)
+#[test]
+fn the_profile_has_no_glob_that_stops_folder_moves() {
+    assert!(!profile_toml(&deny()).contains("**/"));
+}
+
+/// I102: Codex reads a deny path with these as a pattern, so it would not keep that path: no Codex folder chat
+#[cfg(unix)]
+#[test]
+fn i102_a_private_folder_named_like_a_pattern_keeps_codex_out_of_folders() {
+    for c in ['[', ']', '*', '?'] {
+        let (root, fake) = (Root::new(), FolderFake::new("ok"));
+        let real = root.0.join(format!("k{c}1"));
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::remove_dir(root.0.join("home/.ssh")).unwrap();
+        std::os::unix::fs::symlink(&real, root.0.join("home/.ssh")).unwrap();
+        let ws = root.workspace(&fake);
+        let refused = ws.new_chat_in(&root.project(), Arc::default(), SHORT, &StartHandle::default(), |_| String::new()).map(drop);
+        assert!(matches!(&refused, Err(CodexError::FolderRefused(why)) if why.code() == "private_name"), "{c}: {refused:?}");
+        assert!(fake.requests("thread/start").is_empty(), "{c}");
+        fake.assert_none_running();
+    }
+}
+
+/// Codex reads a work folder's path as a pattern too and then shuts the whole folder (seen with 0.169.0): the chat is
+/// refused at the start, with the reason
+#[test]
+fn a_folder_whose_path_reads_as_a_pattern_is_refused_with_the_reason() {
+    for c in ['[', ']', '*', '?', '{', '}', '\\'] {
+        let (root, fake) = (Root::new(), FolderFake::new("ok"));
+        let dir = root.0.join(format!("k{c}1/inner"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ws = root.workspace(&fake);
+        let refused = ws.new_chat_in(&dir, Arc::default(), SHORT, &StartHandle::default(), |_| String::new()).map(drop);
+        assert!(matches!(&refused, Err(CodexError::FolderRefused(why)) if why.code() == "pattern_name"), "{c}: {refused:?}");
+        assert!(fake.requests("thread/start").is_empty(), "{c}");
+        fake.assert_none_running();
+    }
+}
+
+/// The real Codex takes the profile and enforces it, offline: `codex sandbox` with a temporary home, no sign-in, no
+/// model. Run it before changing `CODEX_VERSION`: `cargo test real_codex_sandbox -- --ignored`.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "needs the real codex of CODEX_VERSION"]
+fn real_codex_sandbox_enforces_the_folder_profile() {
+    let root = Root::new();
+    let (home, ws) = (root.0.join("home"), root.project());
+    for dir in ["codex", "tmp"] {
+        std::fs::create_dir_all(root.0.join(dir)).unwrap();
+    }
+    std::fs::write(home.join(".claude.json"), "fake").unwrap();
+    std::fs::write(home.join(".claude.json.backup"), "fake").unwrap();
+    // A denied home file may be a link into the chat's folder: moving the folders above its target must stay refused
+    std::fs::create_dir_all(ws.join("npm")).unwrap();
+    std::fs::write(ws.join("npm/npmrc"), "fake").unwrap();
+    std::os::unix::fs::symlink(ws.join("npm/npmrc"), home.join(".npmrc")).unwrap();
+    let check: Checker = Box::new(|_| Err(FolderRefusal::CannotCheck));
+    let profile = profile_toml(Guard::with(check, &home, &root.0.join("data")).deny());
+    let chosen = format!("default_permissions=\"{PROFILE}\"");
+    let run = |setup: &str, command: &str| {
+        let _ = std::fs::remove_dir_all(&ws);
+        std::fs::create_dir_all(&ws).unwrap();
+        let sh = |script: &str| {
+            let mut c = std::process::Command::new("/bin/sh");
+            c.args(["-ec", script]).current_dir(&ws).env("HOME", &home);
+            c
+        };
+        assert!(sh(setup).output().unwrap().status.success(), "setup: {setup}");
+        let out = std::process::Command::new("codex")
+            .args(["sandbox", "-c", "check_for_update_on_startup=false", "-c", "analytics.enabled=false", "-P", PROFILE])
+            .args(["-c", &profile, "-c", &chosen, "-C", ws.to_str().unwrap(), "--", "/bin/sh", "-c", command])
+            .current_dir(&ws)
+            .env("HOME", &home)
+            .env("CODEX_HOME", root.0.join("codex"))
+            .env("TMPDIR", root.0.join("tmp"))
+            .output()
+            .expect("codex on PATH");
+        out.status.success()
+    };
+    let env = "mkdir -p sub/a sub/.env.d; echo s > .env; echo s > sub/a/.env; echo s > sub/x.env; echo s > sub/.env.d/k";
+    let agent = "mkdir -p sub/.claude; echo a > sub/.claude/s; echo a > sub/AGENTS.md";
+    let git = "git init -q .; git init -q sub/n";
+    let linked = "mkdir npm docs; echo s > npm/npmrc; echo a > docs/rules.md; ln -s docs/rules.md AGENTS.md";
+    let at_home = |name: &str| format!("cat '{}'", home.join(name).display());
+    let (claude_json, backup) = (at_home(".claude.json"), at_home(".claude.json.backup"));
+    for (setup, command) in [
+        (env, "cat .env"),
+        (env, "cat sub/a/.env"),
+        (env, "cat sub/x.env"),
+        (env, "mv sub s && cat s/a/.env"),
+        (env, "cat sub/.env.d/k"),
+        (env, "echo x > sub/.env.d/new"),
+        (env, "mv sub s && cat s/.env.d/k"),
+        ("mkdir sub", "echo x > sub/new.env"),
+        (":", "mkdir .claude"),
+        ("mkdir -p sub/a", "mkdir sub/a/.Codex"),
+        ("mkdir sub", "echo x > sub/.mcp.json"),
+        (":", "echo x > AGENTS.md"),
+        ("mkdir -p sub/a", "echo x > sub/a/agents.md"),
+        (agent, "cat sub/.claude/s"),
+        (agent, "mv sub s && echo x > s/.claude/s"),
+        (agent, "echo x >> sub/AGENTS.md"),
+        (git, "cat sub/n/.git/HEAD"),
+        (git, "echo x > sub/n/.git/hooks/pre-commit"),
+        (git, "echo x >> .git/config"),
+        (":", claude_json.as_str()),
+        (":", backup.as_str()),
+        (linked, "cat npm/npmrc"),
+        (linked, "mv npm x && cat x/npmrc"),
+        (linked, "mv npm x && echo x > x/npmrc"),
+        (linked, "mv docs d && mkdir docs && echo x > docs/rules.md"),
+    ] {
+        assert!(!run(setup, command), "allowed: {command}");
+    }
+    let file = "mkdir d; echo a > d/f";
+    let module = "export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
+        git init -q ../lib; echo l > ../lib/l; git -C ../lib add .; git -C ../lib commit -qm l --allow-empty
+        git init -q .; git -c protocol.file.allow=always submodule add -q ../lib mods/m; git commit -qm one";
+    for (setup, command) in [
+        (":", "echo x > a && cat a"),
+        ("mkdir d", "rmdir d"),
+        (file, "rm -rf d"),
+        ("mkdir d", "mv d e"),
+        (file, "mv d e"),
+        ("mkdir -p node_modules/p; echo a > node_modules/p/i.js", "rm -rf node_modules"),
+        (file, "rm d/f && rmdir d"),
+        ("git init -q .; mkdir -p d/u; echo a > d/u/f", "git clean -qfd && [ ! -e d ]"),
+        (module, "git status --porcelain && git log --oneline"),
+    ] {
+        let _ = std::fs::remove_dir_all(root.0.join("lib"));
+        assert!(run(setup, command), "refused: {command}");
+    }
 }
 
 #[test]
@@ -180,7 +390,7 @@ fn the_config_check_fails_closed() {
         ("an odd MCP tool name", Box::new(|c| c["config"]["mcp_servers"]["demo"]["tools"] = json!({ "a.b": { "approval_mode": "prompt" } }))),
         ("the profile with a merged writable folder", Box::new(|c| c["config"]["permissions"][PROFILE]["filesystem"]["/Users/a/x"] = json!("write"))),
         ("the profile without a deny entry", Box::new(|c| { c["config"]["permissions"][PROFILE]["filesystem"].as_object_mut().unwrap().remove("/Users/a/.ssh"); })),
-        ("the profile's folder writable for .env", Box::new(|c| c["config"]["permissions"][PROFILE]["filesystem"][":workspace_roots"]["**/*.env"] = json!("write"))),
+        ("the profile's folder writable for .env", Box::new(|c| c["config"]["permissions"][PROFILE]["filesystem"][":workspace_roots"]["**.env"] = json!("write"))),
         ("the profile with a glob depth", Box::new(|c| c["config"]["permissions"][PROFILE]["filesystem"]["glob_scan_max_depth"] = json!(1))),
         ("the profile with more roots", Box::new(|c| c["config"]["permissions"][PROFILE]["workspace_roots"] = json!(["/Users/a"]))),
         ("the profile on another base", Box::new(|c| c["config"]["permissions"][PROFILE]["extends"] = json!(":danger-no-sandbox"))),
@@ -346,7 +556,7 @@ fn the_deny_list_is_real_paths_even_where_nothing_exists_yet() {
     assert!(g.deny().contains(&root.0.join("real/home/.ssh")));
     let check: Checker = Box::new(|_| Err(FolderRefusal::CannotCheck));
     let twice = Guard::with(check, &root.0.join("home"), &root.0.join("home/.ssh"));
-    assert_eq!(twice.deny().len(), HOME_DENY.len(), "no entry twice");
+    assert_eq!(twice.deny().len(), HOME_DENY.len() + 1, "no entry twice"); // and the backups glob
 }
 
 /// S15 PR 1d: the filter's own answers, as they were before it took typed requests (it read Codex's JSON itself). Kept
@@ -1110,6 +1320,8 @@ impl FakeFolderProcess {
             kids.len() == sandboxed + helpers
                 && kids.iter().all(|&k| unsafe { libc::getpgid(k) } == k)
                 && kids.iter().filter(|&&k| sandboxed_group(k)).count() == sandboxed
+                // and the first command's shell has started its background member, which can come later than the sandbox
+                && (sandboxed == 0 || kids.iter().any(|&k| sandboxed_group(k) && group_members(k).len() >= 2))
         };
         let until = Instant::now() + Duration::from_secs(10);
         while !ready() && Instant::now() < until {
@@ -1601,4 +1813,51 @@ fn s30_a_thoth_row_sent_by_codex_is_dropped_and_only_the_row_thoth_made_is_shown
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(rows[0].item, "c1");
     assert!(!rows[0].detail.to_string().contains("forged"));
+}
+
+// ---- I84: the owner's MCP servers are for Default's folder chats only ----
+
+fn turns_of(who: &crate::bots::Who) -> Arc<Turns> {
+    let turns = Arc::<Turns>::default();
+    turns.who_cell().set(who.clone());
+    turns
+}
+
+#[test]
+fn i84_only_defaults_folder_process_keeps_the_owners_mcp_servers() {
+    use crate::bots::Who;
+    for who in [Who::Default, Who::Bot("0123456789abcdef".into()), Who::NoBot] {
+        let (root, fake) = (Root::new(), FolderFake::new("mcp"));
+        let ws = root.workspace(&fake);
+        let check = |way: &str| {
+            let (args, var) = (fake.args(), fake.env().contains(&"CARGO_MANIFEST_DIR".to_owned()));
+            if who == Who::Default {
+                // C6: Default's command line is what it was, to the letter
+                assert_eq!(args, folder_args(ws.guard().deny(), &forced()).join(" "), "{way}");
+                assert!(var, "{way}: the variable its server declares");
+            } else {
+                assert!(args.contains("-c mcp_servers.demo.enabled=false") && !args.contains("approval_mode"), "{way} {who:?}: {args}");
+                assert!(!var, "{way} {who:?}: no variable of a server that is off");
+            }
+        };
+        let chat = ws.new_chat_in(&root.project(), turns_of(&who), SHORT, &StartHandle::default(), |_| String::new()).unwrap();
+        check("new chat");
+        let id = chat.conversation.thread_id().to_owned();
+        drop(chat);
+        let (chat, _) = ws.open_chat(&id, turns_of(&who), SHORT, &StartHandle::default()).unwrap();
+        check("reopened");
+        drop(chat);
+        fake.assert_none_running();
+    }
+}
+
+#[test]
+fn i84_a_bots_folder_chat_does_not_start_while_a_server_stays_on() {
+    let (root, fake) = (Root::new(), FolderFake::new("mcp_stays_on"));
+    let ws = root.workspace(&fake);
+    let who = crate::bots::Who::Bot("0123456789abcdef".into());
+    let started = ws.new_chat_in(&root.project(), turns_of(&who), SHORT, &StartHandle::default(), |_| String::new());
+    assert!(matches!(started, Err(CodexError::Unsafe(_))));
+    assert!(fake.requests("thread/start").is_empty());
+    fake.assert_none_running();
 }

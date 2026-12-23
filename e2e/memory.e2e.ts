@@ -1,92 +1,93 @@
-import { expect, test, type Page } from "@playwright/test";
+// The Memory page as one list (docs/design/memory-simple), in the real built page (WebKit) with a fake Tauri.
+// Sample text only. SHOTS_DIR keeps a screenshot of the pages at 1200 and 1600 px.
+import { expect, type Page, test } from "@playwright/test";
 import { argsOf, fakeTauri, settle } from "./fake-tauri.ts";
 
+const SHOTS = process.env.SHOTS_DIR;
 const path = "/Users/x/Projects/demo-app";
-const note = (id: string, text: string) => ({ id, text, updatedAt: 1 });
+type Note = { id: string; text: string; updatedAt: number; engine?: string; chatId?: string; createdAt?: number; outside?: boolean; pinned?: boolean };
+type Data = { own?: Record<string, Note[]>; model?: Record<string, Note[]>; folders?: string[] };
+const note = (id: string, text: string, over: Partial<Note> = {}): Note => ({ id, text, updatedAt: Date.now(), ...over });
+const waiting = (id: string, text: string, over: Partial<Note> = {}) => note(id, text, { engine: "codex", chatId: "c", createdAt: Date.now(), outside: true, ...over });
+const BOT = { id: "rev", name: "Review", role: "General", color: 1, chats: 0, unread: 0 };
+const DEFAULT = { id: "default", name: "Default", role: "General", color: 8, chats: 0, unread: 0 };
 const long = "W".repeat(500);
-const sample = note("sample", long);
-const listing = (notes: ReturnType<typeof note>[]) => ({
-  notes,
-  bytes: notes.reduce((bytes, n) => bytes + new TextEncoder().encode(n.text).length, 0),
-  limit: 8192,
-});
 
-async function chat(page: Page, width: number, folder?: string) {
+async function start(page: Page, width: number, folder?: string) {
   await fakeTauri(page);
-  await page.setViewportSize({ width, height: 480 });
+  await page.addInitScript(() => { (globalThis as unknown as { isTauri: boolean }).isTauri = true; }); // the Mac app: Settings is on offer
+  await page.setViewportSize({ width, height: 700 });
   await page.goto("/");
+  await settle(page, "bot_list", true, { bots: [DEFAULT, BOT], pins: [], hidden: 0, broken: [], partial: false });
   await settle(page, "chat_list", true, { chats: [], next: null });
   await settle(page, "chat_new", true, { chat: "new", folder });
-  await expect(page.getByRole("textbox", { name: "Message" })).toBeEnabled();
+  await expect(page.locator("section.pane:not([hidden]) textarea")).toBeEnabled();
 }
+const memory = (page: Page) => page.getByRole("button", { name: "Memory", exact: true });
+const drawer = async (page: Page, width: number) => {
+  if (width <= 560 && (await page.locator("nav.chats").count()) === 0) await page.locator("button.list-toggle:visible").click();
+};
+/** Answers every list the page asks for, until it has all of them */
+async function answer(page: Page, data: Data = {}) {
+  await expect(page.locator(".pane.mem")).toBeVisible();
+  await expect(async () => {
+    await page.evaluate((d) => {
+      const fake = (window as unknown as { __fake: { pending: { cmd: string; args: { folder?: string; bot?: string } | undefined; resolve: (v: unknown) => void }[] } }).__fake;
+      for (const p of [...fake.pending]) {
+        if (!/^memory_(list|model_list|folders)$/.test(p.cmd)) continue;
+        const key = p.args?.bot ? `bot:${p.args.bot}` : p.args?.folder ? `folder:${p.args.folder}` : "all";
+        const notes = (p.cmd === "memory_list" ? d.own : d.model)?.[key] ?? [];
+        fake.pending.splice(fake.pending.indexOf(p), 1);
+        p.resolve(p.cmd === "memory_folders" ? { folders: d.folders ?? [], unreadable: 0, hidden: 0, failed: [] } : { notes, bytes: 0, limit: 8192 });
+      }
+    }, data);
+    await expect(page.locator(".pane.mem p.mem-lead[role=status]")).toHaveCount(0, { timeout: 100 });
+  }).toPass({ timeout: 5_000 });
+}
+async function openMemory(page: Page, width: number, data: Data) {
+  await drawer(page, width);
+  await memory(page).click();
+  await answer(page, data);
+}
+const fits = (page: Page) => page.locator(".pane.mem main").evaluate((main) => main.scrollWidth <= main.clientWidth);
 
 for (const width of [420, 1200]) {
-  test(`Memory at ${width}×480: a 500-character note fits, edits and restores focus`, async ({ page }) => {
-    await chat(page, width);
-    if (width === 420) await page.getByRole("button", { name: /show sidebar/i }).click();
-    const memory = page.getByRole("button", { name: "Memory", exact: true });
-    await memory.click();
-    expect(await argsOf(page, "memory_list")).toEqual({ folder: null });
-    await settle(page, "memory_list", true, listing([sample]));
-    await expect(page.getByRole("tab")).toHaveCount(1);
+  test(`${width} px: a 500-character memory fits, is changed in its row and focus comes back to it`, async ({ page }) => {
+    await start(page, width);
+    await openMemory(page, width, { own: { all: [note("sample", long)] } });
     await expect(page.getByRole("textbox", { name: "Message" })).toHaveCount(0);
-    if (width === 1200) {
-      await page.keyboard.press("Meta+Backslash");
-      await expect(page.locator("nav.chats")).toHaveCount(0);
-      await page.keyboard.press("Meta+Backslash");
-      await expect(memory).toBeVisible();
-    }
-    const row = page.getByRole("listitem").filter({ hasText: long });
-    const bounds = (await row.boundingBox())!;
-    expect(bounds.x).toBeGreaterThanOrEqual(0);
-    expect(bounds.x + bounds.width).toBeLessThanOrEqual(width);
-    await row.hover();
-    await row.getByRole("button", { name: "More for this memory" }).click();
-    await page.getByRole("menuitem", { name: "Edit" }).click();
+    expect(await fits(page)).toBe(true);
+    await page.locator(".mem-row").click();
     const field = page.getByRole("textbox", { name: "Memory" });
     await expect(field).toBeFocused();
     await expect(field).toHaveValue(long);
-    await expect(field).toHaveCSS("overflow-y", "auto");
-    expect(await field.evaluate((element) => {
-      element.scrollTop = element.scrollHeight;
-      return element.scrollTop;
-    })).toBeGreaterThan(0);
     await expect(page.getByText("500 / 500")).toBeVisible();
     const save = page.getByRole("button", { name: "Save", exact: true });
-    const rect = (await save.boundingBox())!;
-    expect(rect.y).toBeGreaterThanOrEqual(40);
-    expect(rect.y + rect.height).toBeLessThanOrEqual(480);
-    expect(rect.height).toBe(28);
+    expect((await save.boundingBox())!.height).toBeGreaterThanOrEqual(32);
     await field.fill(long + "W");
     await expect(save).toBeDisabled();
     await field.fill("Keep\nshort notes");
     await field.press("Enter");
     expect(await argsOf(page, "memory_edit")).toEqual({ folder: null, id: "sample", text: "Keep short notes" });
     await settle(page, "memory_edit", true, note("sample", "Keep short notes"));
-    const updated = page.getByRole("listitem").filter({ hasText: "Keep short notes" });
-    const updatedEdit = updated.getByRole("button", { name: "More for this memory" });
-    await expect(updatedEdit).toBeFocused();
-    await expect(updatedEdit).toHaveCSS("outline-width", "1px");
-    await expect(updatedEdit).toHaveCSS("outline-offset", "-1px");
-    await expect(page.getByText("16 of 8,192 bytes")).toBeVisible();
+    const row = page.locator(".mem-row");
+    await expect(row).toBeFocused();
+    await expect(row).toHaveCSS("outline-width", "1px");
     await page.keyboard.press("Escape");
-    await expect(memory).toBeFocused();
-    await expect(page.getByRole("heading", { name: "Memory", exact: true })).toHaveCount(0);
+    await expect(memory(page)).toBeFocused();
+    await expect(page.locator(".pane.mem")).toHaveCount(0);
     if (width === 420) {
       await page.keyboard.press("Escape");
-      await expect(page.getByRole("button", { name: /show sidebar/i })).toBeFocused();
+      await expect(page.locator("button.list-toggle:visible")).toBeFocused();
     }
   });
 
   for (const action of ["click Close", "Escape on Close", "Escape in Search"]) {
-    test(`Memory at ${width}×480: ${action} closes Search and restores focus`, async ({ page }) => {
-      await chat(page, width);
-      if (width === 420) await page.getByRole("button", { name: /show sidebar/i }).click();
-      const memory = page.getByRole("button", { name: "Memory", exact: true });
-      await memory.click();
-      await settle(page, "memory_list", true, listing([]));
+    test(`${width} px: ${action} closes Search and restores focus`, async ({ page }) => {
+      await start(page, width);
+      await openMemory(page, width, {});
       await page.keyboard.press("Meta+f");
-      const search = page.getByRole("searchbox", { name: "Search chats by name" });
+      const search = page.getByRole("searchbox", { name: "Search bots and chats" });
       await expect(search).toBeFocused();
 
       const close = page.getByRole("button", { name: "Close Memory" });
@@ -99,33 +100,51 @@ for (const width of [420, 1200]) {
         else await close.press("Escape");
       }
 
-      await expect(search).toHaveCount(0);
-      await expect(memory).toBeFocused();
-      await expect(page.getByRole("heading", { name: "Memory", exact: true, includeHidden: true }))
-        .toHaveCount(action === "Escape in Search" ? 1 : 0);
-      await expect(memory).toHaveAttribute("data-ring", action === "click Close" ? "off" : "on");
+      await expect(search).not.toBeFocused();
+      await expect(memory(page)).toBeFocused();
+      await expect(page.locator(".pane.mem")).toHaveCount(action === "Escape in Search" ? 1 : 0);
+      await expect(memory(page)).toHaveAttribute("data-ring", action === "click Close" ? "off" : "on");
       if (action === "click Close") {
-        await expect(memory).toHaveCSS("outline-style", "none");
+        await expect(memory(page)).toHaveCSS("outline-style", "none");
         await page.keyboard.press("ArrowRight");
       }
-      await expect(memory).toHaveCSS("outline-width", "1px");
-      await expect(memory).toHaveCSS("outline-offset", "-1px");
+      await expect(memory(page)).toHaveCSS("outline-width", "1px");
+      await expect(memory(page)).toHaveCSS("outline-offset", "-1px");
     });
   }
 }
 
-test("folder Memory opens on its own scope, uses the Rust preview and forgets Undo on tab change", async ({ page }) => {
-  await chat(page, 1200, path);
+test("Tab goes Add then every row; a held Enter or a second click on a row presses nothing in Check", async ({ page }) => {
+  await start(page, 1200);
+  await openMemory(page, 1200, { own: { all: [note("a", "Reply in Thai.")] }, model: { all: [waiting("w", long)] } });
+  await expect(page.getByRole("button", { name: "Close Memory" })).toBeFocused();
+  const rows = page.locator(".mem-row");
+  for (const next of [page.getByRole("button", { name: "Add a memory" }), rows.nth(0), rows.nth(1)]) {
+    await page.keyboard.press("Alt+Tab"); // WebKit, as Safari: Option+Tab walks every control
+    await expect(next).toBeFocused();
+  }
+  await page.keyboard.down("Enter");
+  const cancel = page.getByRole("button", { name: "Cancel" });
+  await expect(cancel).toBeFocused();
+  await page.keyboard.down("Enter"); // the key is still down: this one repeats
+  await page.keyboard.up("Enter");
+  await expect(page.locator(".mem-panel .words")).toHaveText(long); // all 500, still open
+  await expect(page.locator(".mem-panel").locator("textarea, input, [contenteditable]")).toHaveCount(0);
+  expect(await page.locator(".mem-panel .words").evaluate((el) => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight)).toBe(true);
+  await page.keyboard.press("Escape");
+  await expect(rows.nth(1)).toBeFocused();
+  await rows.nth(1).dblclick();
+  await expect(page.locator(".mem-panel")).toHaveCount(1);
+});
+
+test("a folder chat's Memory lists its folder and shows what a new chat reads", async ({ page }) => {
+  await start(page, 1200, path);
   await page.locator("button.folder").click();
   await page.getByRole("menuitem", { name: "Memory for demo-app…" }).click();
-  expect(await argsOf(page, "memory_list")).toEqual({ folder: path });
-  const n = note("folder-note", "Run unit tests before sending changes.");
-  await settle(page, "memory_list", true, listing([n]));
-  const folder = page.getByRole("tab", { name: "demo-app" });
-  await expect(folder).toHaveAttribute("aria-selected", "true");
-  await page.getByText("What a new chat sees in demo-app").click();
-  expect(await argsOf(page, "memory_preview")).toEqual({ folder: path });
-  const label = "Your Codex file ~/.codex/AGENTS.override.md · read-only here";
+  await answer(page, { own: { [`folder:${path}`]: [note("f", "Run unit tests before sending changes.")] }, folders: [path] });
+  await expect(page.getByRole("heading", { name: "Any bot in the demo-app folder uses this" })).toBeVisible();
+  await page.getByText("Show what a new chat reads").click();
+  expect(await argsOf(page, "memory_preview")).toEqual({ folder: path, chat: "new" }); // S33 I34: from a chat, so the chat too
   await settle(page, "memory_preview", true, {
     notes: "Notes as formatted in Rust",
     codexFile: { name: "AGENTS.override.md", state: "sent", text: "Sample instruction. <b>Plain text.</b>", cut: true },
@@ -133,107 +152,125 @@ test("folder Memory opens on its own scope, uses the Rust preview and forgets Un
     claudeFile: { name: "CLAUDE.md", state: "missing", text: null, cut: false },
   });
   await expect(page.getByText("Notes as formatted in Rust")).toBeVisible();
-  await expect(page.getByText(label)).toBeVisible();
+  await expect(page.getByText("Your Codex file ~/.codex/AGENTS.override.md · read-only here")).toBeVisible();
   await expect(page.getByText("Sample instruction. <b>Plain text.</b>", { exact: false })).toBeVisible();
   await expect(page.getByText("… (cut at 32 KiB)")).toBeVisible();
-  await page.getByRole("button", { name: "More for this memory" }).click();
-  await page.getByRole("menuitem", { name: "Delete" }).click();
-  expect(await argsOf(page, "memory_delete")).toEqual({ folder: path, id: n.id });
-  await settle(page, "memory_delete", true);
-  const undo = page.getByRole("button", { name: "Undo" });
-  await expect(undo).toBeFocused();
-  await expect(undo).toHaveCSS("outline-style", "none");
-  await undo.click();
-  expect(await argsOf(page, "memory_restore")).toEqual({ folder: path, text: n.text, at: 0 });
-  await settle(page, "memory_restore", true, { ...n, id: "restored" });
-  await expect(page.getByText(n.text, { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "More for this memory" }).click();
-  await page.getByRole("menuitem", { name: "Delete" }).click();
-  await settle(page, "memory_delete", true);
-  await folder.focus();
-  await page.keyboard.press("ArrowLeft");
-  expect(await argsOf(page, "memory_list")).toEqual({ folder: null });
-  await settle(page, "memory_list", true, listing([]));
-  await expect(page.getByRole("tab", { name: "All chats" })).toBeFocused();
-  await expect(undo).toHaveCount(0);
-  await page.getByRole("button", { name: "Close Memory" }).click();
-  await expect(page.getByRole("button", { name: "Memory", exact: true })).toBeFocused();
-  await page.getByRole("button", { name: "Memory", exact: true }).click();
-  expect(await argsOf(page, "memory_list")).toEqual({ folder: path });
 });
 
-test("failed memory writes leave the draft or note in place and show fixed error copy", async ({ page }) => {
-  await chat(page, 1200);
-  await page.getByRole("button", { name: "Memory", exact: true }).click();
-  const saved = note("note", "Reply in Thai.");
-  await settle(page, "memory_list", true, listing([saved]));
-  await page.getByRole("button", { name: "Add a memory" }).click();
+const DATA: Data = {
+  own: { all: [note("a", "Reply in Thai.", { pinned: true }), note("b", long)], "bot:rev": [note("r", "Be strict.")] },
+  model: { all: [waiting("w", "Run pnpm seed before the end to end tests.")] },
+};
+
+for (const width of [420, 600, 1200]) {
+  test(`${width} px: no sideways scroll in the list or any panel${width === 420 ? "; rows are 44 px" : ""}`, async ({ page }) => {
+    await start(page, width);
+    await openMemory(page, width, DATA);
+    expect(await fits(page)).toBe(true);
+    if (width === 420) for (const h of await page.locator(".mem-row").evaluateAll((all) => all.map((e) => e.getBoundingClientRect().height))) expect(h).toBeGreaterThanOrEqual(44);
+    for (const [name, open] of [
+      ["change", () => page.locator(".mem-row").filter({ hasText: "Reply in Thai." }).click()],
+      ["check", () => page.locator(".mem-row").filter({ hasText: "pnpm seed" }).click()],
+      ["add", () => page.getByRole("button", { name: "Add a memory" }).click()],
+    ] as const) {
+      await open();
+      await expect(page.locator(".mem-panel")).toBeVisible();
+      expect(await fits(page)).toBe(true);
+      if (SHOTS) await page.screenshot({ path: `${SHOTS}/${name}-${width}.png` });
+      await page.keyboard.press("Escape");
+      await expect(page.locator(".mem-panel")).toHaveCount(0);
+    }
+  });
+}
+
+for (const width of [420, 1200, 1600]) {
+  test(`${width} px: Memory, Settings, New bot and bot settings start 16 px from the pane's left edge, 680 px at most`, async ({ page }) => {
+    await start(page, width);
+    const check = async (name: string, ...parts: string[]) => {
+      const pane = (await page.locator(".pane.mem").boundingBox())!;
+      for (const part of parts) {
+        const lefts = await page.locator(`.pane.mem ${part}`).evaluateAll((all) => all.map((e) => {
+          const r = document.createRange(); // where the words start, not the box (a row's fill is wider)
+          r.selectNodeContents(e);
+          return r.getBoundingClientRect().left;
+        }));
+        expect(lefts.length, `${name} ${part}`).toBeGreaterThan(0);
+        for (const left of lefts) expect(Math.round(left - pane.x), `${name} ${part}`).toBe(16);
+      }
+      const col = (await page.locator(".pane.mem .col").first().boundingBox())!;
+      expect(col.width, name).toBeLessThanOrEqual(680);
+      expect(await fits(page), name).toBe(true);
+      if (SHOTS && width > 420) await page.screenshot({ path: `${SHOTS}/${name}-${width}.png` });
+    };
+
+    await openMemory(page, width, DATA);
+    await check("memory", ".mem-head h2", "p.mem-lead", ".mem-row .txt");
+    await page.getByRole("button", { name: "Close Memory" }).click();
+
+    await drawer(page, width);
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await settle(page, "mcp_servers_list", true, [{ name: "demo-notes", status: "on" }]);
+    await check("settings", "h2", ".srv .nm");
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".pane.mem")).toHaveCount(0);
+
+    await drawer(page, width);
+    await page.getByRole("button", { name: "New bot" }).click();
+    await check("newbot", "h2");
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".pane.mem")).toHaveCount(0);
+
+    await drawer(page, width);
+    await page.locator(".bot-row[data-bot=rev]").hover();
+    await page.getByRole("button", { name: "More for Review" }).click();
+    await page.getByRole("menuitem", { name: "Bot settings" }).click();
+    await check("botsettings", "h2");
+  });
+}
+
+for (const width of [420, 1200]) {
+  test(`${width} px: a double click on Add or a row leaves focus in the panel`, async ({ page }) => {
+    await start(page, width);
+    await openMemory(page, width, { own: { all: [note("a1", "Use metric units.")] } });
+    const inPanel = () => page.evaluate(() => !!document.activeElement?.closest("[data-panel]"));
+    for (const opener of [page.getByRole("button", { name: "Add a memory" }), page.locator(".mem-row")]) {
+      await opener.dblclick();
+      await expect(page.locator(".mem-panel")).toBeVisible();
+      expect(await inPanel()).toBe(true);
+      await page.keyboard.press("Escape");
+      await expect(page.locator(".mem-panel")).toHaveCount(0);
+    }
+  });
+}
+
+// a refused leave from the chat list: the reason is on the page behind it
+test("420 px: words not saved keep Memory, and the chat list closes so \"Save or cancel\" is seen", async ({ page }) => {
+  await start(page, 420);
+  await openMemory(page, 420, { own: { all: [note("a", "Reply in Thai.")] } });
+  await page.locator(".mem-row").click();
   const field = page.getByRole("textbox", { name: "Memory" });
-  await field.fill("sample refused draft");
-  await field.press("Enter");
-  await settle(page, "memory_add", false, { kind: "secret_detected", message: "do not echo this diagnostic" });
-  await expect(field).toHaveAttribute("aria-invalid", "true");
-  await expect(field).toHaveValue("sample refused draft");
-  await expect(page.getByRole("alert")).toHaveText(/This looks like a key or token/);
-  await expect(page.getByText("do not echo this diagnostic")).toHaveCount(0);
-  await field.fill("Keep this new draft.");
-  await field.press("Enter");
-  await settle(page, "memory_add", false, { kind: "memory_unsafe", message: "/private/path" });
-  await expect(page.getByRole("alert")).toContainText("Couldn’t save the memory");
-  await expect(page.getByText("/private/path")).toHaveCount(0);
-  await expect(field).toHaveValue("Keep this new draft.");
-  await page.getByRole("button", { name: "Try again" }).click();
-  expect(await argsOf(page, "memory_add")).toEqual({ folder: null, text: "Keep this new draft." });
-  await settle(page, "memory_add", false, { kind: "memory_store_full" });
-  await expect(page.getByText(/all memory is full/)).toBeVisible();
-  await field.press("Escape");
-  await page.getByRole("button", { name: "More for this memory" }).click();
-  await page.getByRole("menuitem", { name: "Delete" }).click();
-  await settle(page, "memory_delete", false, { kind: "memory_unsafe" });
-  await expect(page.getByRole("button", { name: "Undo" })).toHaveCount(0);
-  await expect(page.getByText(saved.text, { exact: true })).toBeVisible();
+  await field.fill("Reply in English.");
+  await drawer(page, 420);
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.waitForTimeout(400); // the drawer's way out, for the picture
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/memory-refused-420.png` });
+  await expect(page.locator("nav.chats")).toHaveCount(0);
+  await expect(page.getByText("Save or cancel this one first.")).toBeVisible();
+  await expect(field).toBeFocused();
+  await expect(field).toHaveValue("Reply in English.");
 });
 
-test("a full scope still permits shortening, and restricted Codex files show a warning without their text", async ({ page }) => {
-  await chat(page, 1200);
-  await page.getByRole("button", { name: "Memory", exact: true }).click();
-  const full = Array.from({ length: 16 }, (_, i) => note(`full-${i}`, "n".repeat(500)));
-  await settle(page, "memory_list", true, listing([...full, note("last", "a".repeat(192))]));
-  await expect(page.getByText(/8,192 of 8,192 bytes · full/)).toBeVisible();
-  await expect(page.getByRole("button", { name: "Add a memory" })).toBeDisabled();
-  await page.getByRole("button", { name: "More for this memory" }).first().click();
-  await page.getByRole("menuitem", { name: "Edit" }).click();
-  const field = page.getByRole("textbox", { name: "Memory" });
-  await field.fill("Shorter");
-  await field.press("Enter");
-  await settle(page, "memory_edit", true, note("full-0", "Shorter"));
-  await expect(page.getByText("7,699 of 8,192 bytes")).toBeVisible();
-  await expect(page.getByRole("button", { name: "Add a memory" })).toBeEnabled();
-
-  const preview = page.getByText("What a new chat sees in a text-only chat");
-  for (const [problem, label] of [["link", "symbolic link"], ["permissions", "permissions"], ["unreadable", "unreadable"]]) {
-    await preview.click();
-    await settle(page, "memory_preview", true, {
-      notes: "Notes",
-      codexFile: { name: "AGENTS.md", state: problem, text: null, cut: false },
-      claudeFile: { name: "CLAUDE.md", state: problem, text: null, cut: false },
-    });
-    await expect(page.getByText(`Can’t be shown here (${label}). Codex may still read it.`)).toBeVisible();
-    await expect(page.getByText("content is unavailable")).toHaveCount(0);
-    await preview.click();
-  }
-});
-
-test("a real Tab or Shift+Tab in the ⋯ menu closes it and focus lands on that row's ⋯ (not further away)", async ({ page }) => {
-  await chat(page, 1200);
-  await page.getByRole("button", { name: "Memory", exact: true }).click();
-  await settle(page, "memory_list", true, listing([note("a", "Reply in Thai."), note("b", "Tabs, not spaces.")]));
-  const more = page.getByRole("button", { name: "More for this memory" });
-  for (const key of ["Tab", "Shift+Tab"]) {
-    await more.first().click();
-    await expect(page.getByRole("menu")).toBeVisible();
-    await page.keyboard.press(key);
-    await expect(page.getByRole("menu")).toHaveCount(0);
-    await expect(more.first()).toBeFocused();
-  }
+test("420 px: a refused name keeps the bot's settings, and the chat list closes onto that field", async ({ page }) => {
+  await start(page, 420);
+  await drawer(page, 420);
+  await page.locator(".bot-row[data-bot=rev]").hover();
+  await page.getByRole("button", { name: "More for Review" }).click();
+  await page.getByRole("menuitem", { name: "Bot settings" }).click();
+  const name = page.locator("[data-field=name] input");
+  await name.fill("Default");
+  await page.keyboard.press("Meta+Backslash");
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await settle(page, "bot_save", false, { kind: "bot_name_taken" });
+  await expect(page.locator("nav.chats")).toHaveCount(0);
+  await expect(name).toBeFocused();
 });

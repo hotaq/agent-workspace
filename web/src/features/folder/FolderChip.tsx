@@ -4,16 +4,24 @@
 // Split with UX/UI: props, ARIA, labels, order, keys and data-* are the logic's; the look and `.ico` are UX/UI's.
 import { useEffect, useRef, useState } from "react";
 import { T } from "../../copy/strings.ts";
-import { baseName } from "./folder.ts";
+import { baseName, tilde } from "./folder.ts";
 import { Chevron, Glyph } from "../../ui/icons.tsx";
 
-export type FolderPick = { path: string } | "choose" | null;
+export type FolderPick = { path: string } | "choose" | "own" | null;
+/** S35: Default's own folder, offered in a chat with no message yet. `checked`: the chat will use it (it has no
+ *  folder until then); `path`: once it is made */
+export type OwnRow = { path: string | null; checked: boolean };
 
-export function FolderChip({ folder, known, fixed, busy, error, onPick, onMemory, after, provider = "Codex" }: {
+export function FolderChip({ folder, known, fixed, busy, error, onPick, onMemory, after, provider = "Codex", note = T.folder.lastUsed, own = null, home = null }: {
+  /** S35: the bot's own folder, once made */
+  own?: string | null;
+  home?: OwnRow | null;
   /** S17: whose chat it is, for the menu label */
   provider?: string;
   /** The chat's folder (real path); null: text only */
   folder: string | null;
+  /** S33: what the offered folder is, after its path (a bot's chat: B.botFolder) */
+  note?: string;
   /** The folder the menu offers ("last used"): the chat's, or the one it had before No folder */
   known: string | null;
   /** The chat has a message: the folder can't change */
@@ -49,7 +57,7 @@ export function FolderChip({ folder, known, fixed, busy, error, onPick, onMemory
     if (folder === null) return null; // a text-only chat: as before S10
     return (
       <div className="folder-row" data-testid="folder-row">
-        <span className="folder fixed" title={folder}>
+        <span className="folder fixed" title={tilde(folder)}>
           <Glyph name="folder" />
           <span className="name">{baseName(folder)}</span>
         </span>
@@ -81,7 +89,12 @@ export function FolderChip({ folder, known, fixed, busy, error, onPick, onMemory
     } else if (e.key === "Tab") setOpen(false);
   };
   const on = folder !== null;
-  const offered = known ?? folder;
+  // Default's own folder has its own row (`home`), never a second one here
+  const offered = home && (known ?? folder) === home.path ? null : known ?? folder;
+  /** The chat will use Default's own folder, not made or not yet in it */
+  const waits = !on && !!home?.checked;
+  const homeName = home?.path ? baseName(home.path) : F.own.chip;
+  const memoryOf = folder ?? (waits ? home!.path : null);
   return (
     <div className="folder-row" data-testid="folder-row">
       <button
@@ -90,44 +103,54 @@ export function FolderChip({ folder, known, fixed, busy, error, onPick, onMemory
         type="button"
         aria-haspopup="menu"
         aria-expanded={open}
-        title={F.chip(folder)}
+        title={waits ? home!.path ? F.chip(tilde(home!.path)) : F.own.title : F.chip(folder && tilde(folder))}
         disabled={busy}
         data-busy={busy || undefined}
         onClick={() => setOpen((o) => !o)}
       >
-        {on && <Glyph name="folder" />}
-        <span className="name">{on ? baseName(folder) : F.none}</span>
+        {(on || waits) && <Glyph name="folder" />}
+        <span className="name">{on ? baseName(folder) : waits ? homeName : F.none}</span>
         <Chevron to="down" />
       </button>
       {after}
       {open && (
         <div ref={menu} className="menu wide up" role="menu" aria-label={F.menu} onKeyDown={onMenuKey}>
           <div className="menu-label" aria-hidden="true">{F.menuLabel(provider)}</div>
+          {home && (
+            <button className="mi two" type="button" role="menuitemradio" aria-checked={waits || (on && folder === home.path)} tabIndex={-1} onClick={() => pick("own")}>
+              <Glyph name="folder" />
+              <span className="txt">
+                {homeName}
+                <small>{home.path ? `${tilde(home.path)} · ${F.own.note}` : F.own.sub}</small>
+              </span>
+              {(waits || (on && folder === home.path)) && <span className="ck"><Glyph name="ok" /></span>}
+            </button>
+          )}
           {offered !== null && (
             <button className="mi two" type="button" role="menuitemradio" aria-checked={on && folder === offered} tabIndex={-1} onClick={() => pick({ path: offered })}>
               <Glyph name="folder" />
               <span className="txt">
                 {baseName(offered)}
-                <small>{offered} · {F.lastUsed}</small>
+                <small>{tilde(offered)} · {offered === own ? F.own.note : note}</small>
               </span>
               {on && folder === offered && <span className="ck"><Glyph name="ok" /></span>}
             </button>
           )}
           <button className="mi" type="button" role="menuitem" tabIndex={-1} onClick={() => pick("choose")}>{F.choose}</button>
           <hr />
-          <button className="mi two" type="button" role="menuitemradio" aria-checked={!on} tabIndex={-1} onClick={() => pick(null)}>
+          <button className="mi two" type="button" role="menuitemradio" aria-checked={!on && !waits} tabIndex={-1} onClick={() => pick(null)}>
             <span className="txt">
               {F.none}
               <small>{F.noneNote}</small>
             </span>
-            {!on && <span className="ck"><Glyph name="ok" /></span>}
+            {!on && !waits && <span className="ck"><Glyph name="ok" /></span>}
           </button>
-          {folder !== null && onMemory && <>
+          {memoryOf !== null && onMemory && <>
             <hr />
             <button className="mi" type="button" role="menuitem" tabIndex={-1} onClick={() => {
               setOpen(false);
-              onMemory(folder);
-            }}>Memory for {baseName(folder)}…</button>
+              onMemory(memoryOf);
+            }}>{memoryOf === own || memoryOf === home?.path ? F.own.memory : `Memory for ${baseName(memoryOf)}…`}</button>
           </>}
         </div>
       )}

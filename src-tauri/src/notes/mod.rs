@@ -1,32 +1,31 @@
 //! S18 L3: the owner's side of the notes. The Tauri commands behind the Notes page, on top of [`crate::vault`].
 //!
-//! - `note_list { refresh? }` → [`Listing`]; `note_get { id }` → [`NoteFull`]; `note_create { folder, title, tags, body }` and
-//!   `note_restore` (the same, for an undo of a delete) → `Summary`; `note_update { id, baseRev, title, tags, body }` →
-//!   `Summary`; `note_delete { id }` → `Note` (its text, for the undo); `note_search { query }` → `[Hit]`;
+//! - `note_list { refresh? }` → [`Listing`]; `note_get { id }` → [`NoteFull`]; `note_create { folder, title, tags, body }` →
+//!   `Summary`; `note_update { id, baseRev, title, tags, body }` → `Summary`; `note_delete { id }` → `Summary`;
+//!   `note_restore { id }` (the undo of the last delete) → `Summary`; `note_search { query }` → `[Hit]`;
 //!   `note_backlinks { id }` → `Backlinks`; `note_share { id, shared }` → [`NoteItem`]
 //! - `access_get` → [`AccessView`]; `access_set { agent, kind, target, level }` → [`AccessView`] (`level` is `always`,
 //!   `relevant` or `never`; `never` removes the rule); `access_preview { agent }` → [`Preview`]
 //! - Errors are `{ kind, message }`: `note_secret_detected`, `note_invalid`, `note_too_big`, `note_duplicate_title`,
-//!   `note_not_found`, `note_conflict`, `note_unsafe`, `note_io`, `access_unsafe`, `notes_unavailable`.
+//!   `note_not_found`, `note_unreadable`, `note_conflict`, `note_unsafe`, `note_io`, `access_unsafe`, `notes_unavailable`.
 //!
 //! Who sees what stays in `vault::access` (B1/B2): nothing here decides it. These commands are the owner's own view, so
 //! they never go through a bot's `visible()`; what they show about the bots is read from the same rules
 //! ([`Access::rule_level`]). A new note has no rule and is not shared, so no bot sees it (the owner's decision); sharing
 //! it makes the category's rules reach it. Deleting a note drops every rule, share and label that named it.
 //!
-//! Until agents exist (L5) there is one bot, `default`. Nothing here is sent to a model: that is L2, which reads
-//! [`Notes::vault`] and [`Notes::access`] so the app holds one vault.
+//! The bots are Default and the owner's own (S33 N1, `bots.json`): a new one has no rule, so it sees no note, and nothing is
+//! copied from Default. Nothing here is sent to a model: that is L2, which reads [`Notes::vault`] and [`Notes::access`] so the
+//! app holds one vault.
 
 use crate::chat::{ErrorPayload, NoteSource};
-use crate::vault::access::{Access, Kind, Level, Mode, NoteRef, Rule};
+use crate::vault::access::{Access, DEFAULT_AGENT, Kind, Level, Mode, NoteRef, Rule};
 use crate::vault::{Backlinks, Hit, Note, Summary, Vault, VaultError};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-/// The bots of this build: one, until agents (L5)
-const BOTS: [(&str, &str); 1] = [(crate::vault::access::DEFAULT_AGENT, "Default")];
 const MAX_RULES: usize = 10_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,8 +48,8 @@ impl NotesError {
     pub fn kind(&self) -> &'static str {
         match self {
             Self::Vault(VaultError::Unsafe) => "note_unsafe",
-            Self::Vault(VaultError::SecretDetected) => "note_secret_detected",
-            Self::Vault(VaultError::Invalid) | Self::Invalid => "note_invalid",
+            Self::Vault(VaultError::SecretDetected(_)) => "note_secret_detected",
+            Self::Vault(VaultError::Invalid(_)) | Self::Invalid => "note_invalid",
             Self::Vault(VaultError::TooBig) => "note_too_big",
             Self::Vault(VaultError::DuplicateTitle) => "note_duplicate_title",
             Self::Vault(VaultError::NotFound) => "note_not_found",
@@ -58,8 +57,17 @@ impl NotesError {
             Self::Vault(VaultError::Io) => "note_io",
             Self::Vault(VaultError::Truncated) => "note_truncated",
             Self::Vault(VaultError::Indexing) => "note_indexing",
+            Self::Vault(VaultError::Unreadable) => "note_unreadable",
             Self::AccessUnsafe => "access_unsafe",
             Self::Unavailable => "notes_unavailable",
+        }
+    }
+
+    /// The field of the note that was refused, if one was
+    pub fn field(&self) -> Option<&'static str> {
+        match self {
+            Self::Vault(VaultError::SecretDetected(f) | VaultError::Invalid(f)) => Some(f.name()),
+            _ => None,
         }
     }
 
@@ -75,7 +83,7 @@ impl NotesError {
 
 impl From<NotesError> for ErrorPayload {
     fn from(e: NotesError) -> Self {
-        ErrorPayload { kind: e.kind(), message: e.message(), turn: None, chat: None, path: None, why: None, note: None }
+        ErrorPayload { kind: e.kind(), message: e.message(), turn: None, chat: None, path: None, why: e.field(), note: None }
     }
 }
 
@@ -123,6 +131,10 @@ pub struct Listing {
     pub limit: u64,
     /// The last index stopped at a cap or the depth limit: some notes on disk are not listed and nothing is written
     pub truncated: bool,
+    /// The last index could not see into something (a link, a folder or file that would not open): notes may be missing
+    pub unread: bool,
+    /// Some notes are links, which are never opened (I85)
+    pub linked: bool,
     /// `access.json` was refused (see [`NotesError::AccessUnsafe`])
     pub access_unsafe: bool,
 }
@@ -199,10 +211,6 @@ pub struct Notes {
     access_unsafe: bool,
 }
 
-fn bots() -> Vec<BotInfo> {
-    BOTS.iter().map(|(agent, label)| BotInfo { agent: (*agent).into(), label: (*label).into() }).collect()
-}
-
 impl Notes {
     /// The notes in `<data>/notes` and `<data>/access.json`. A vault that cannot be opened leaves the commands answering
     /// `notes_unavailable`; an `access.json` that is refused leaves nobody seeing anything.
@@ -222,6 +230,14 @@ impl Notes {
             Err(_) => (Access::default(), true),
         };
         Self { data: data.to_owned(), vault, access: Mutex::new(access), access_unsafe }
+    }
+
+    /// Default, then every bot of `bots.json` that is not being deleted, by its id (S33 B2). A refused `bots.json` leaves
+    /// Default alone: no bot's rule can be shown or set until the file is fixed (G2).
+    fn bots(&self) -> Vec<BotInfo> {
+        let own = crate::bots::Bots::at(&self.data).list().unwrap_or_default();
+        let default = BotInfo { agent: DEFAULT_AGENT.into(), label: "Default".into() };
+        std::iter::once(default).chain(own.into_iter().filter(|b| !b.deleting).map(|b| BotInfo { agent: b.id, label: b.name })).collect()
     }
 
     /// The vault, for the context builder (L2): one vault in the app
@@ -245,13 +261,13 @@ impl Notes {
         self.vault.as_deref().ok_or(NotesError::Unavailable)
     }
 
-    fn item(access: &Access, secret: &HashSet<String>, s: Summary) -> NoteItem {
+    fn item(access: &Access, bots: &[BotInfo], secret: &HashSet<String>, s: Summary) -> NoteItem {
         let flagged = secret.contains(&s.id);
         let note = NoteRef { id: &s.id, folder: &s.folder };
         let seen_by = if flagged {
             vec![]
         } else {
-            BOTS.iter().filter_map(|(agent, _)| access.rule_level(agent, &note).map(|level| Seen { agent: (*agent).into(), level })).collect()
+            bots.iter().filter_map(|b| access.rule_level(&b.agent, &note).map(|level| Seen { agent: b.agent.clone(), level })).collect()
         };
         NoteItem { shared: access.shared.contains(&s.id), flagged, seen_by, summary: s }
     }
@@ -264,16 +280,16 @@ impl Notes {
         if refresh {
             v.reindex()?;
         }
-        let (access, secret) = (self.access(), v.secret_ids());
-        let notes: Vec<NoteItem> = v.owner_list().into_iter().map(|s| Self::item(&access, &secret, s)).collect();
+        let (access, secret, bots) = (self.access(), v.secret_ids(), self.bots());
+        let notes: Vec<NoteItem> = v.owner_list().into_iter().map(|s| Self::item(&access, &bots, &secret, s)).collect();
         let bytes = notes.iter().map(|n| n.summary.size).sum();
-        Ok(Listing { notes, bots: bots(), bytes, limit: crate::vault::VAULT_BYTES, truncated: v.truncated(), access_unsafe: self.access_unsafe })
+        Ok(Listing { notes, bots, bytes, limit: crate::vault::VAULT_BYTES, truncated: v.truncated(), unread: v.unread(), linked: v.linked(), access_unsafe: self.access_unsafe })
     }
 
     pub fn get(&self, id: &str) -> Result<NoteFull, NotesError> {
         let v = self.v()?;
         let Note { summary, body } = v.owner_get(id)?;
-        Ok(NoteFull { item: Self::item(&self.access(), &v.secret_ids(), summary), body })
+        Ok(NoteFull { item: Self::item(&self.access(), &self.bots(), &v.secret_ids(), summary), body })
     }
 
     /// A new note: shared with nobody, in any category
@@ -287,7 +303,7 @@ impl Notes {
 
     /// Removes the note, then every rule, share, label, engine ceiling and chat narrowing that named it. If `access.json`
     /// cannot be written the note is still gone (a rule for an id nobody has grants nothing).
-    pub fn delete(&self, id: &str) -> Result<Note, NotesError> {
+    pub fn delete(&self, id: &str) -> Result<Summary, NotesError> {
         let note = self.v()?.delete(id)?;
         if !self.access_unsafe {
             let mut access = self.access.lock().unwrap_or_else(|e| e.into_inner());
@@ -304,6 +320,11 @@ impl Notes {
             }
         }
         Ok(note)
+    }
+
+    /// The Undo of [`Notes::delete`] (`Vault::restore`): a new id, so no rule or share of the old one comes back
+    pub fn restore(&self, id: &str) -> Result<Summary, NotesError> {
+        Ok(self.v()?.restore(id)?)
     }
 
     pub fn search(&self, query: &str) -> Result<Vec<Hit>, NotesError> {
@@ -324,6 +345,22 @@ impl Notes {
         Ok(())
     }
 
+    /// S33 DS2: removes the rules whose subject is exactly bot `agent`. An `access.json` that is refused, now or when it was
+    /// read, is left as it is and nothing is removed.
+    pub(crate) fn forget_bot(&self, agent: &str) -> Result<(), NotesError> {
+        let mut access = self.access.lock().unwrap_or_else(|e| e.into_inner());
+        if self.access_unsafe || Access::load(&self.data).is_err() {
+            return Err(NotesError::AccessUnsafe);
+        }
+        let subject = format!("agent:{agent}");
+        let mut next = access.clone();
+        next.rules.retain(|r| r.subject != subject);
+        if next != *access {
+            self.put(&mut access, next)?;
+        }
+        Ok(())
+    }
+
     /// Shares a note (the rules of its category reach it) or stops sharing it
     pub fn share(&self, id: &str, shared: bool) -> Result<NoteItem, NotesError> {
         let v = self.v()?;
@@ -337,28 +374,28 @@ impl Notes {
             }
             self.put(&mut access, next)?;
         }
-        Ok(Self::item(&access, &v.secret_ids(), summary))
+        Ok(Self::item(&access, &self.bots(), &v.secret_ids(), summary))
     }
 
     pub fn access_get(&self) -> AccessView {
-        let access = self.access();
+        let (access, bots) = (self.access(), self.bots());
         let rules = access
             .rules
             .iter()
             .filter(|r| matches!(r.kind, Kind::Folder | Kind::Note))
             .filter_map(|r| {
                 let agent = r.subject.strip_prefix("agent:")?;
-                BOTS.iter().any(|(a, _)| *a == agent).then(|| RuleView { agent: agent.into(), kind: r.kind, target: r.target.clone(), level: r.level })
+                bots.iter().any(|b| b.agent == agent).then(|| RuleView { agent: agent.into(), kind: r.kind, target: r.target.clone(), level: r.level })
             })
             .collect();
-        AccessView { bots: bots(), rules, access_unsafe: self.access_unsafe }
+        AccessView { bots, rules, access_unsafe: self.access_unsafe }
     }
 
     /// Sets what `agent` gets of a category (`folder`, which must hold a note now) or of one note. `never` removes the
     /// rule. A category rule reaches the notes in it that are shared, and no others.
     pub fn access_set(&self, agent: &str, kind: SetKind, target: &str, level: Setting) -> Result<AccessView, NotesError> {
         let v = self.v()?;
-        if !BOTS.iter().any(|(a, _)| *a == agent) {
+        if !self.bots().iter().any(|b| b.agent == agent) {
             return Err(NotesError::Invalid);
         }
         let (kind, target) = match kind {
@@ -400,7 +437,7 @@ impl Notes {
     /// What `agent` is given, by the rules: the notes at each level
     pub fn access_preview(&self, agent: &str) -> Result<Preview, NotesError> {
         let v = self.v()?;
-        if !BOTS.iter().any(|(a, _)| *a == agent) {
+        if !self.bots().iter().any(|b| b.agent == agent) {
             return Err(NotesError::Invalid);
         }
         let (access, secret) = (self.access(), v.secret_ids());
@@ -447,10 +484,10 @@ pub async fn note_create(state: State<'_>, folder: String, title: String, tags: 
     on_notes(state.inner().clone(), move |n| n.create(&folder, &title, &tags, &body)).await
 }
 
-/// The undo of a delete: the text again as a new note (a new id, shared with nobody), through every check of a create
+/// The undo of a delete, by the deleted note's id alone: the screen sends no text (see [`Notes::restore`])
 #[tauri::command]
-pub async fn note_restore(state: State<'_>, folder: String, title: String, tags: Vec<String>, body: String) -> Result<Summary, ErrorPayload> {
-    on_notes(state.inner().clone(), move |n| n.create(&folder, &title, &tags, &body)).await
+pub async fn note_restore(state: State<'_>, id: String) -> Result<Summary, ErrorPayload> {
+    on_notes(state.inner().clone(), move |n| n.restore(&id)).await
 }
 
 #[tauri::command]
@@ -460,7 +497,7 @@ pub async fn note_update(state: State<'_>, id: String, base_rev: String, title: 
 }
 
 #[tauri::command]
-pub async fn note_delete(state: State<'_>, id: String) -> Result<Note, ErrorPayload> {
+pub async fn note_delete(state: State<'_>, id: String) -> Result<Summary, ErrorPayload> {
     on_notes(state.inner().clone(), move |n| n.delete(&id)).await
 }
 

@@ -1,7 +1,7 @@
 // S19 in the real built page (WebKit) with a fake Tauri: the / command menu above the text box at 1200 and 420 px wide.
 // `SLASH_SHOTS=<folder>` also saves a screenshot of each state (for review; not part of the check).
 import { expect, test, type Page } from "@playwright/test";
-import { argsOf, fakeTauri, settle } from "./fake-tauri.ts";
+import { argsOf, fakeTauri, settle, openChats } from "./fake-tauri.ts";
 
 const SHOTS = process.env.SLASH_SHOTS;
 const H = 700;
@@ -135,7 +135,7 @@ for (const width of [1200, 420]) {
 
   test(`${width} px: Claude folder chat: the row is dimmed with its reason; Enter sends nothing and shows the notice (R7)`, async ({ page }) => {
     await open(page, width);
-    if (width === 420) await page.locator("button.list-toggle:visible").click();
+    await openChats(page);
     await page.locator('li[data-managed-chat="c"] button.row').click();
     await settle(page, "chat_open", true, { chat: "c", engine: "claude", model: "claude-haiku-5-5", folder: "/work/demo-app", loaded: false, turns: [], lastTurn: 0 });
     await expect(box(page)).toHaveAttribute("placeholder", "Ask Claude");

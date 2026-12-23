@@ -42,6 +42,7 @@ function install() {
         if ((args as { archived?: boolean } | null)?.archived === true && (cmd === "chat_list" || cmd === "chat_folders")) {
           return Promise.resolve({ chats: [], next: null, partial: false });
         }
+        if (cmd === "default_folder") return Promise.resolve(null); // S35: these tests give Default no folder of its own
         if (cmd === "settings_get" || cmd === "settings_set") return Promise.resolve({ sidebarOpen: true }); // S22: the settings file, nothing saved
         if (cmd === "plugin:event|listen") {
           const a = args as { event: string; handler: number };
@@ -74,4 +75,10 @@ export async function emit(page: Page, event: string, payload: unknown) {
 export async function argsOf(page: Page, cmd: string): Promise<unknown> {
   await page.waitForFunction((c) => (window as unknown as { __fake: Fake }).__fake.pending.some((p) => p.cmd === c), cmd, { timeout: 5_000 });
   return page.evaluate((c) => (window as unknown as { __fake: Fake }).__fake.pending.find((p) => p.cmd === c)!.args, cmd);
+}
+
+/** Saved chats' rows are in the open chat's Chats panel (S33): opens it when it is shut */
+export async function openChats(page: Page) {
+  const pane = page.locator("section.pane:not([hidden])");
+  if ((await pane.locator(".chats-of").count()) === 0) await pane.locator(".bot-chats-btn").click();
 }

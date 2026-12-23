@@ -2,9 +2,11 @@
 // notes-access-1200). Display only, like ClaudeLook: every piece takes props and calls back; no state, no invoke, no
 // timers. Dev 2 wires it in NotesPage.tsx. A button shows only when its callback is given, so none stands without a
 // feature. The look is the "S18 notes" part of app.css (tokens only); every word is copy/notes.ts.
-import { useId, type ReactNode } from "react";
+import { useEffect, useId, useRef, type ReactNode } from "react";
 import { T } from "../../copy/strings.ts";
 import { N } from "../../copy/notes.ts";
+import { BS } from "../../copy/botsettings.ts";
+import { RANK } from "./level.ts";
 import { Chevron, type Engine, EngineIcon, ErrGlyph, Glyph } from "../../ui/icons.tsx";
 
 /** The shapes note_* returns (Dev 2, camelCase) */
@@ -13,17 +15,18 @@ export type Summary = { id: string; folder: string; title: string; tags: string[
 export type Bot = { agent: string; label: string };
 export type Seen = { agent: string; level: Level };
 export type Hit = { note: Summary; snippet: string };
-export type NoteError = { kind: string; message: string };
+/** The field of a refused note (`why` of the error); the name only */
+export type NoteField = "folder" | "title" | "tags" | "text";
+export type NoteError = { kind: string; message: string; field?: NoteField };
 
 // words: copy/notes.ts
 const LEVELS: Level[] = ["always", "relevant", "never"];
 /** 943 → "0.9 KB": every size on the page */
 export const kb = (bytes: number) => `${(bytes / 1024).toFixed(1)} KB`;
-/** Kinds the owner fixes in the fields (said under them); every other kind shows in the banner that keeps the text */
-const TITLE_ERRORS = ["note_invalid", "note_duplicate_title"];
-const TEXT_ERRORS = ["note_secret_detected", "note_too_big"];
+/** The field the owner fixes (the words go under it): these two kinds always have the same one, a refusal says its own */
+const fieldOf = (e: NoteError): NoteField | undefined => e.kind === "note_duplicate_title" ? "title" : e.kind === "note_too_big" ? "text" : e.field;
 /** Fixed words for an error kind, never the raw message */
-const say = (e: NoteError) => N.error[e.kind] ?? N.error.note_io;
+const say = (e: NoteError) => (e.field && N.fieldError[e.kind]?.[e.field]) ?? N.error[e.kind] ?? N.error.note_io;
 /** The first `find` in `text` underlined (a backlink's snippet, a picker row) */
 const marked = (text: string, find: string) => {
   const i = find ? text.toLowerCase().indexOf(find.toLowerCase()) : -1;
@@ -40,10 +43,11 @@ export const NotesSplit = ({ show, list, children }: { show: "list" | "note"; li
 
 /** The list: search, then each category's notes; `hits` (a search) replaces the categories, [] says nothing matched */
 export const NoteList = ({ folders, total, current, query, hits, plain, onQuery, onOpen, onNew, onFolder }: {
-  folders: [string, Summary[]][]; total: number; current?: string; query: string; hits?: Hit[] | null;
+  /** `total`: left out when the count is not known (nothing listed because the folder can't be seen) */
+  folders: [string, Summary[]][]; total?: number; current?: string; query: string; hits?: Hit[] | null;
   /** the group that is not a category (notes at the top of the folder): no "who sees" button */
   plain?: string;
-  onQuery: (q: string) => void; onOpen: (id: string) => void; onNew?: () => void; onFolder?: (folder: string) => void;
+  onQuery: (q: string) => void; onOpen: (id: string, keyboard: boolean) => void; onNew?: () => void; onFolder?: (folder: string) => void;
 }) => (
   <>
     <div className="tools">
@@ -56,7 +60,7 @@ export const NoteList = ({ folders, total, current, query, hits, plain, onQuery,
     {hits
       ? hits.length
         ? <ul aria-label={N.search}>{hits.map((h) => (
-            <li key={h.note.id}><button type="button" className="nrow hit" aria-current={h.note.id === current || undefined} onClick={() => onOpen(h.note.id)}>
+            <li key={h.note.id}><button type="button" className="nrow hit" data-note={h.note.id} aria-current={h.note.id === current || undefined} onClick={(e) => onOpen(h.note.id, e.detail === 0)}>
               <span className="t">{h.note.title}</span><small>{marked(h.snippet, query)}</small>
             </button></li>
           ))}</ul>
@@ -68,28 +72,29 @@ export const NoteList = ({ folders, total, current, query, hits, plain, onQuery,
               {onFolder && name !== plain && <button type="button" className="icon" aria-label={N.whoSees(name)} title={N.whoSees(name)} onClick={() => onFolder(name)}><Glyph name="more" /></button>}
             </h3>
             <ul>{notes.map((n) => (
-              <li key={n.id}><button type="button" className="nrow" aria-current={n.id === current || undefined} onClick={() => onOpen(n.id)}>
+              <li key={n.id}><button type="button" className="nrow" data-note={n.id} aria-current={n.id === current || undefined} onClick={(e) => onOpen(n.id, e.detail === 0)}>
                 <span className="t">{n.title}</span><span className="end">{kb(n.size)}</span>
               </button></li>
             ))}</ul>
           </section>
         ))}
-    {!hits && <p className="nl-note">{N.count(total)}</p>}
+    {!hits && total !== undefined && <p className="nl-note">{N.count(total)}</p>}
   </>
 );
 
 /** Back to the list: shown on a narrow window only, where the list is hidden */
-const Back = ({ onBack }: { onBack?: () => void }) =>
-  onBack ? <button type="button" className="icon back" aria-label={N.back} title={N.back} onClick={onBack}><Chevron to="right" /></button> : null;
+type OnBack = (keyboard: boolean) => void;
+const Back = ({ onBack }: { onBack?: OnBack }) =>
+  onBack ? <button type="button" className="icon back" aria-label={N.back} title={N.back} onClick={(e) => onBack(e.detail === 0)}><Chevron to="right" /></button> : null;
 
 /** Where the open note is ("demo-app › editing"), with Back on a narrow window */
-export const NoteCrumb = ({ folder, where, onBack }: { folder: string; where: string; onBack?: () => void }) => (
+export const NoteCrumb = ({ folder, where, onBack }: { folder: string; where: string; onBack?: OnBack }) => (
   <div className="crumb"><Back onBack={onBack} /><span>{folder}</span><Chevron to="right" /><span>{where}</span></div>
 );
 
 /** Above a note: where it is, its title, and what the owner can do with it. `menu` is open under More when given */
 export const NoteHead = ({ folder, where, title, onBack, onEdit, onAccess, onMore, menu }: {
-  folder: string; where: string; title: string; onBack?: () => void; onEdit?: () => void; onAccess?: () => void;
+  folder: string; where: string; title: string; onBack?: OnBack; onEdit?: () => void; onAccess?: () => void;
   onMore?: () => void; menu?: ReactNode;
 }) => (
   <>
@@ -114,7 +119,7 @@ export const NoteMenu = ({ onDelete, onUnshare }: { onDelete: () => void; onUnsh
 );
 
 /** After Delete: the note's text is kept until the page closes, so Undo puts it back; Back (narrow window) returns to the list */
-export const NoteDeleted = ({ title, onUndo, onBack }: { title: string; onUndo?: () => void; onBack?: () => void }) => (
+export const NoteDeleted = ({ title, onUndo, onBack }: { title: string; onUndo?: () => void; onBack?: OnBack }) => (
   <p className="note-gone" role="status"><Back onBack={onBack} />{N.deleted(title)}{onUndo && <button type="button" className="act quiet" onClick={onUndo}>{N.undo}</button>}</p>
 );
 
@@ -144,10 +149,10 @@ export const UnsharedBanner = ({ who, onChoose }: { who?: string; onChoose?: () 
 export const NoteBody = ({ children }: { children: ReactNode }) => <div className="note-body md">{children}</div>;
 
 /** [[A link]] in a note: opens the note, or says it isn't written yet (Create when given) */
-export const WikiLink = ({ title, missing, onOpen, onCreate }: { title: string; missing?: boolean; onOpen?: () => void; onCreate?: () => void }) =>
+export const WikiLink = ({ title, missing, onOpen, onCreate }: { title: string; missing?: boolean; onOpen?: (keyboard: boolean) => void; onCreate?: () => void }) =>
   missing
     ? <><span className="wl missing" title={N.missing}>{title}</span>{onCreate && <button type="button" className="act quiet inline" onClick={onCreate}>{N.create}</button>}</>
-    : <button type="button" className="wl" onClick={onOpen}>{title}</button>;
+    : <button type="button" className="wl" onClick={(e) => onOpen?.(e.detail === 0)}>{title}</button>;
 
 /** B9: a link that runs code: its text, crossed out, and why it can't open */
 export const UnsafeLink = ({ text }: { text: string }) => <><span className="unsafe">{text}</span><span className="why-tag">{N.unsafeLink}</span></>;
@@ -165,9 +170,9 @@ export const LinkConfirm = ({ url, onOpen, onCancel }: { url: string; onOpen: ()
 export const BlockedImage = ({ src }: { src: string }) => <span className="blocked" role="note"><Glyph name="image" />{N.blockedImage(src)}</span>;
 
 /** Notes that link here, then notes that only say this title */
-export const Backlinks = ({ title, linked, mentions, onOpen }: { title: string; linked: Hit[]; mentions: Hit[]; onOpen: (id: string) => void }) => {
+export const Backlinks = ({ title, linked, mentions, onOpen }: { title: string; linked: Hit[]; mentions: Hit[]; onOpen: (id: string, keyboard: boolean) => void }) => {
   const list = (hits: Hit[]) => <ul>{hits.map((h) => (
-    <li key={h.note.id}><button type="button" className="bl" onClick={() => onOpen(h.note.id)}><b>{h.note.title}</b><span>{marked(h.snippet, title)}</span></button></li>
+    <li key={h.note.id}><button type="button" className="bl" onClick={(e) => onOpen(h.note.id, e.detail === 0)}><b>{h.note.title}</b><span>{marked(h.snippet, title)}</span></button></li>
   ))}</ul>;
   return <>
     {linked.length > 0 && <section className="sec"><h3>{N.linkedFrom(linked.length)}</h3>{list(linked)}</section>}
@@ -189,13 +194,24 @@ export const NoteEditor = ({ folder, folders, title, text, size, error, saving, 
   stale?: { state: "found" | "copied" | "failed"; onCopy: () => void; onDiscard: () => void };
 }) => {
   const id = useId();
-  const onTitleField = !!error && TITLE_ERRORS.includes(error.kind);
-  const onTextField = !!error && TEXT_ERRORS.includes(error.kind);
+  const field = error ? fieldOf(error) : undefined;
+  // no box for tags, and none for the category of a note that has one: the banner says it
+  const marked = field === "tags" || (field === "folder" && !onFolder) ? undefined : field;
+  const folderRef = useRef<HTMLInputElement>(null);
+  const titleRef = useRef<HTMLInputElement>(null);
+  const textRef = useRef<HTMLTextAreaElement>(null);
+  // each refused Save is a new `error`: focus goes to the box that has to change
+  useEffect(() => {
+    if (marked) ({ folder: folderRef, title: titleRef, text: textRef })[marked].current?.focus();
+  }, [error]);
+  const bad = (f: NoteField) => (marked === f ? { "aria-invalid": true, "aria-describedby": `${id}e` } : {});
+  const under = (f: NoteField) => marked === f && <p className="field-err" id={`${id}e`} role="alert">{say(error!)}</p>;
   return (
     <>
       {onFolder && <>
-        <input className="ed-folder" value={folder ?? ""} list={`${id}f`} placeholder={N.folderField} aria-label={N.folderField} onChange={(e) => onFolder(e.target.value)} />
+        <input ref={folderRef} className="ed-folder" value={folder ?? ""} list={`${id}f`} placeholder={N.folderField} aria-label={N.folderField} {...bad("folder")} onChange={(e) => onFolder(e.target.value)} />
         <datalist id={`${id}f`}>{(folders ?? []).map((f) => <option key={f} value={f} />)}</datalist>
+        {under("folder")}
       </>}
       {stale && (
         <div className="note-banner stale" role="status">
@@ -208,20 +224,19 @@ export const NoteEditor = ({ folder, folders, title, text, size, error, saving, 
           </div>
         </div>
       )}
-      <input className="ed-title" value={title} placeholder={N.titleField} aria-label={N.titleField} aria-invalid={onTitleField || undefined}
-        aria-describedby={onTitleField ? `${id}e` : undefined} onChange={(e) => onTitle(e.target.value)} />
-      {onTitleField && <p className="field-err" id={`${id}e`} role="alert">{say(error)}</p>}
+      <input ref={titleRef} className="ed-title" value={title} placeholder={N.titleField} aria-label={N.titleField} {...bad("title")} onChange={(e) => onTitle(e.target.value)} />
+      {under("title")}
       <div className="edw">
-        <textarea className="ed" value={text} aria-label={N.textField} aria-invalid={onTextField || undefined}
-          aria-describedby={onTextField ? `${id}e` : undefined} onChange={(e) => onText(e.target.value)} />
+        <textarea ref={textRef} className="ed" value={text} aria-label={N.textField} {...bad("text")} onChange={(e) => onText(e.target.value)} />
         {picker}
       </div>
-      {error && !onTitleField && (onTextField
-        ? <p className="field-err" id={`${id}e`} role="alert">{say(error)}</p>
-        : <div className="note-banner bad" role="alert">
-            <p><b>{N.couldntSave}</b> {say(error)} {N.kept}</p>
-            {onRetry && <button type="button" className="act quiet" onClick={onRetry}>{N.tryAgain}</button>}
-          </div>)}
+      {under("text")}
+      {error && !marked && (
+        <div className="note-banner bad" role="alert">
+          <p><b>{N.couldntSave}</b> {say(error)} {N.kept}</p>
+          {onRetry && <button type="button" className="act quiet" onClick={onRetry}>{N.tryAgain}</button>}
+        </div>
+      )}
       {full && (
         <div className="note-banner bad" role="alert">
           <p>{full}</p>
@@ -257,9 +272,11 @@ export const LinkPicker = ({ query, items, active, onPick, onNew }: {
 );
 
 /** Who sees a category: one row per bot with Always / When relevant / Never. `sent`: what each bot gets per chat */
-export const AccessView = ({ folder, count, size, bots, levels, sent, onLevel, onBack }: {
+export const AccessView = ({ folder, count, size, bots, levels, above, sent, onLevel, onBack }: {
   folder: string; count: number; size: number; bots: Bot[]; levels: Record<string, Level>; sent?: Record<string, string>;
-  onLevel: (agent: string, level: Level) => void; onBack?: () => void;
+  /** per bot, what a category above already gives and which one: nothing lower can be chosen here */
+  above?: Record<string, { floor: Level; from?: string }>;
+  onLevel: (agent: string, level: Level) => void; onBack?: OnBack;
 }) => (
   <>
     <div className="crumb"><Back onBack={onBack} /><span>{N.category}</span></div>
@@ -269,11 +286,12 @@ export const AccessView = ({ folder, count, size, bots, levels, sent, onLevel, o
       <thead><tr><th>{N.colBot}</th><th>{N.colSees}</th>{sent && <th className="sent">{N.colSent}</th>}</tr></thead>
       <tbody>{bots.map((b) => {
         const now = levels[b.agent] ?? "never";
+        const { floor = "never", from } = above?.[b.agent] ?? {};
         return (
           <tr key={b.agent}>
-            <td>{b.label}</td>
-            <td><span className="lvl" role="group" aria-label={N.levelLabel(b.label)}>
-              {LEVELS.map((l) => <button key={l} type="button" aria-pressed={l === now} onClick={() => onLevel(b.agent, l)}>{N.levels[l]}</button>)}
+            <td>{b.label}{from && <small id={`above-${b.agent}`}>{BS.notesFrom(N.levels[floor], from, now !== floor)}</small>}</td>
+            <td><span className="lvl" role="group" aria-label={N.levelLabel(b.label)} aria-describedby={from && `above-${b.agent}`}>
+              {LEVELS.map((l) => <button key={l} type="button" aria-pressed={l === now} disabled={RANK[l] < RANK[floor]} onClick={() => onLevel(b.agent, l)}>{N.levels[l]}</button>)}
             </span></td>
             {sent && <td className="sent">{sent[b.agent] ?? "—"}</td>}
           </tr>
@@ -286,10 +304,11 @@ export const AccessView = ({ folder, count, size, bots, levels, sent, onLevel, o
 );
 
 /** No notes at all: the page says what notes are for */
-export const NotesEmpty = ({ onNew }: { onNew?: () => void }) => (
+export const NotesEmpty = ({ onNew, note }: { onNew?: () => void; note?: string }) => (
   <div className="notes-empty">
     <h2>{N.emptyTitle}</h2>
     <p>{N.emptyBody}</p>
+    {note && <p role="status">{note}</p>}
     {onNew && <button type="button" className="act" onClick={onNew}><Glyph name="plus" />{N.newNote}</button>}
   </div>
 );

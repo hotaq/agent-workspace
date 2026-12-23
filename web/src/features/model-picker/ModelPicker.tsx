@@ -18,6 +18,7 @@ function LockNote({ lock, provider }: { lock: NonNullable<Providers["lock"]>; pr
     const [before, after] = L.note(provider);
     return <p className="eng-note why">{before}<b>“{lock.note ?? "a note"}”</b>{after}</p>;
   }
+  if (lock.why === "note_unlisted") return <p className="eng-note why">{L.unlisted(provider)}</p>;
   if (lock.why === "note_history_unknown") return <p className="eng-note why">{L.history(provider)}</p>;
   return <p className={lock.why === "folder" ? "eng-note why" : "eng-note"}>{lock.why === "folder" ? L.folder : L.started(provider)}</p>;
 }

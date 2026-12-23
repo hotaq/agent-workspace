@@ -138,7 +138,9 @@ pub fn default_pick(list: &[ModelInfo]) -> Option<Pick> {
 /// or without a saved pick (Codex keeps what the thread has).
 pub fn sendable(list: Option<&[ModelInfo]>, saved: Option<&Pick>) -> Option<Pick> {
     let (list, saved) = (list?, saved?);
-    checked(list, &saved.model, saved.effort.as_deref()).or_else(|| default_pick(list))
+    // a pick without a level (S33: a bot's model, picked before a list came) takes that model's start level, never another model
+    let effort = saved.effort.as_deref().or_else(|| list.iter().find(|m| m.id == saved.model).and_then(ModelInfo::start_effort));
+    checked(list, &saved.model, effort).or_else(|| default_pick(list))
 }
 
 /// What a thread really runs on (`thread/read`: `model`, `reasoningEffort`), checked as plain ids

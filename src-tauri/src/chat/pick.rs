@@ -21,6 +21,16 @@ pub struct ModelList {
 pub struct ChatModel {
     pub pick: Option<Pick>,
     pub in_use: Option<InUse>,
+    /// S33: the chat's bot names a model and the chat does not use it
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bot: Option<BotModel>,
+}
+
+/// The model the bot names, and why another is in use: `engine`, `no_list`, `unavailable` or `chosen`
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct BotModel {
+    pub wanted: String,
+    pub why: &'static str,
 }
 
 pub(super) fn bad_model() -> ErrorPayload {
@@ -76,20 +86,53 @@ impl Chats {
         *entry.pick.lock().unwrap() = models::sendable(list.as_deref().map(Vec::as_slice), last.as_ref());
     }
 
-    /// An archived chat's pick waits here for the chat to be opened again
+    /// S33: a new bot chat starts with the bot's own model and thinking level instead of the last pick, which stays as it
+    /// is. Codex: checked against the list when a message goes ([`models::sendable`], which fills in a missing level); a
+    /// level without a model waits for [`Chats::bot_level`]. Claude keeps its model, so only the level is set, and one its
+    /// model does not take is left out.
+    pub(super) fn bot_pick(&self, chat: &str, model: Option<&str>, effort: Option<&str>) {
+        let Some(entry) = self.entry(chat) else { return };
+        if let Some(claude) = &entry.claude {
+            if let Some(level) = effort {
+                let _ = claude.set_effort(level);
+            }
+        } else if let Some(model) = model {
+            *entry.pick.lock().unwrap() = Some(Pick { model: model.to_owned(), effort: effort.map(str::to_owned) });
+        } else {
+            *entry.level.lock().unwrap() = effort.map(str::to_owned);
+        }
+    }
+
+    /// S33: a Codex bot that names a thinking level and no model: the level goes onto the model the chat really uses (its
+    /// pick, else the one `thread/start` named), as the chat's pick, once the list is there. A level that model does not take
+    /// is dropped; without a list or a model it waits. `None` when there is nothing to put.
+    pub(super) fn bot_level(&self, entry: &Entry) -> Option<Pick> {
+        let level = entry.level.lock().unwrap().clone()?;
+        let list = self.latest_models()?;
+        let model = self.sendable_pick(entry).map(|p| p.model).or_else(|| entry.turn.thread_model())?;
+        let mut waiting = entry.level.lock().unwrap();
+        waiting.take()?; // gone: the owner picked meanwhile
+        let pick = models::checked(&list, &model, Some(&level))?;
+        *entry.pick.lock().unwrap() = Some(pick.clone());
+        Some(pick)
+    }
+
+    /// An archived chat's pick, and a bot's level still waiting for its model (S33), wait here for the chat to be opened again
     pub(super) fn park_pick(&self, key: &str, entry: &Entry) {
-        if let Some(pick) = entry.pick.lock().unwrap().clone() {
+        let waiting = (entry.pick.lock().unwrap().clone(), entry.level.lock().unwrap().clone());
+        if waiting != (None, None) {
             let mut parked = self.parked_picks.lock().unwrap();
             if parked.len() < PARKED_PICKS {
-                parked.insert(key.to_owned(), pick);
+                parked.insert(key.to_owned(), waiting);
             }
         }
     }
 
-    /// A chat opened again takes back the pick it had when it was archived
+    /// A chat opened again takes back what it had when it was archived
     pub(super) fn restore_pick(&self, key: &str, entry: &Entry) {
-        if let Some(pick) = self.parked_picks.lock().unwrap().remove(key) {
-            *entry.pick.lock().unwrap() = Some(pick);
+        if let Some((pick, level)) = self.parked_picks.lock().unwrap().remove(key) {
+            *entry.pick.lock().unwrap() = pick;
+            *entry.level.lock().unwrap() = level;
         }
     }
 
@@ -109,6 +152,7 @@ impl Chats {
     pub(super) fn set_pick(&self, entry: &Entry, model: &str, effort: Option<&str>) -> Result<Pick, ErrorPayload> {
         let list = self.latest_models().ok_or_else(bad_model)?;
         let pick = models::checked(&list, model, effort).ok_or_else(bad_model)?;
+        *entry.level.lock().unwrap() = None; // S33: the owner's own pick replaces a bot's level
         *entry.pick.lock().unwrap() = Some(pick.clone());
         *self.last_pick.lock().unwrap() = Some(pick.clone());
         Ok(pick)

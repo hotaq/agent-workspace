@@ -174,6 +174,18 @@ describe("cards (folder.ts)", () => {
     expect(cardView(mcp(), "demo-app")).toMatchObject({ title: T.ask.tool, rows: [[T.ask.server, "github"], [T.ask.toolName, "create_issue"]], args: '{"repo":"a/b"}', why: null, scope: T.ask.scope.tool, target: "github · create_issue" });
   });
 
+  test("a file card says outside the folder only when every file is, compared part by part", () => {
+    const dir = "/Users/x/demo-app";
+    const title = (c: Card) => cardView(c, "demo-app", dir).title;
+    const at = (...paths: string[]): Card => ({ ...patch(), paths } as Card);
+    expect(title(at(`${dir}/AGENTS.md`))).toBe("Write a file in demo-app");
+    expect(title(files([[`${dir}/a`, "read"]]))).toBe("Read a file in demo-app");
+    expect(title(at(`${dir}/AGENTS.md`, "/Users/x/b"))).toBe("Use 2 files");
+    expect(title(files([["/a", "read"], [`${dir}/b`, "write"]]))).toBe("Use 2 files");
+    expect(title(at("/Users/x/a", "/Users/x/b"))).toBe("Use 2 files outside demo-app");
+    expect(title(at(`${dir}-2/a`))).toBe("Write a file outside demo-app");
+  });
+
   test("a card turns into one line; the decision sent for each answer; a nonce shows once", () => {
     expect(logLine(mcp(), "chat", "demo-app")).toEqual({ row: "log", id: "card-m1", kind: "mcp", how: "chat", target: "github · create_issue" });
     expect(["once", "chat", "declined", "reply"].map((a) => decisionOf(a as never))).toEqual(["once", "chat", "decline", "decline"]);
@@ -184,11 +196,14 @@ describe("cards (folder.ts)", () => {
   });
 
   test("a refused folder says why, by the rule Rust names; anything else says Codex couldn't start there", () => {
-    expect(refusedText("/Users/x/link", { kind: "folder_refused", why: "symlink" })).toBe(`link (/Users/x/link). ${T.folder.why.symlink}`);
-    expect(refusedText("/Users/x/.ssh", { kind: "folder_refused", why: "hidden_home" })).toBe(`.ssh (/Users/x/.ssh). ${T.folder.why.hidden_home}`);
+    expect(refusedText("/Users/x/link", { kind: "folder_refused", why: "symlink" })).toBe(`link (~/link). ${T.folder.why.symlink}`);
+    expect(refusedText("/Users/x/.ssh", { kind: "folder_refused", why: "hidden_home" })).toBe(`.ssh (~/.ssh). ${T.folder.why.hidden_home}`);
     expect(refusedText("/x", { kind: "folder_refused", why: "toString" })).toBe(`x (/x). ${T.folder.why.other}`);
+    expect(refusedText("/x", { kind: "folder_refused", why: "private_name" })).toBe("x (/x). Codex can’t start here: a private folder in your home folder has a name Thoth can’t protect."); // I102
+    expect(refusedText("/x[1]", { kind: "folder_refused", why: "pattern_name" })).toBe("x[1] (/x[1]). Codex can’t work in a folder whose path has [ ] * ? { } or \\. Rename it, or choose another folder.");
     expect(refusedText("/x", { kind: "folder_refused", why: "system" }, "codex", "/Users/x/old")).toBe(`x (/x). ${T.folder.why.system} ${T.folder.still("old")}`); // the chip stays on the old folder
     expect(refusedText("/x", { kind: "timeout" })).toBe(`x (/x). ${T.folder.why.other}`);
+    expect(refusedText("/x", { kind: "folder_refused", why: "missing" })).toBe("x (/x). This folder can’t be found.");
   });
 });
 
@@ -602,6 +617,16 @@ describe("a folder chat's turn", () => {
     expect(lines().map((l) => l[1])).toEqual(["done", "failed"]);
   });
 
+  test("I93: a send refused because of the chat's folder says so and why, and can be sent again", async () => {
+    await folderChat();
+    await send("go");
+    await tauri.reject("chat_send", "folder_refused", { why: "symlink" });
+    expect($(".err h2")!.textContent).toBe(T.error.folderGoneTitle);
+    expect($(".err p")!.textContent).toBe(T.error.folderGone(T.folder.why.symlink));
+    await click($(".err button"));
+    expect(tauri.last("chat_send")).toMatchObject({ text: "go" });
+  });
+
   test("a turn that ends with a card still there: the card closes as not needed", async () => {
     await folderChat();
     await send("go");
@@ -622,7 +647,7 @@ describe("the folder chip", () => {
     await click(chip());
     const items = $$("[role=menu] [role^=menuitem]");
     expect(items.map((i) => [i.getAttribute("role"), i.getAttribute("aria-checked"), i.textContent])).toEqual([
-      ["menuitemradio", "true", `demo-app${DIR} · ${T.folder.lastUsed}`],
+      ["menuitemradio", "true", `demo-app${DIR.replace("/Users/x", "~")} · ${T.folder.lastUsed}`],
       ["menuitem", null, T.folder.choose],
       ["menuitemradio", "false", `${T.folder.none}${T.folder.noneNote}`],
     ]);
@@ -647,13 +672,13 @@ describe("the folder chip", () => {
     expect(chip()!.textContent).toBe(T.folder.none);
     expect($("main .blank p")!.textContent).toBe(T.emptyTextOnly);
     await click(chip());
-    expect($$("[role=menu] [role^=menuitem]")[0].textContent).toContain(DIR); // the last folder is still offered
+    expect($$("[role=menu] [role^=menuitem]")[0].textContent).toContain(DIR.replace("/Users/x", "~")); // the last folder is still offered
     await click($$("[role=menu] [role^=menuitem]")[1]); // Choose folder…
     expect(tauri.has("chat_choose_folder")).toBe(true);
     await tauri.resolve("chat_choose_folder", "/Users/x/link");
     expect(tauri.last("chat_refolder")).toEqual({ folder: "/Users/x/link" });
     await tauri.reject("chat_refolder", "folder_refused", { why: "symlink" });
-    expect($(".folder-err")!.textContent).toBe(`link (/Users/x/link). ${T.folder.why.symlink}`);
+    expect($(".folder-err")!.textContent).toBe(`link (~/link). ${T.folder.why.symlink}`);
     expect($(".folder-err")!.getAttribute("role")).toBe("alert");
     expect(chip()!.textContent).toBe(T.folder.none); // unchanged
     expect(box().disabled).toBe(false);
@@ -664,7 +689,7 @@ describe("the folder chip", () => {
     await click(chip());
     await click($$("[role=menu] [role^=menuitem]")[1]);
     await tauri.reject("chat_choose_folder", "folder_refused", { why: "hidden_home", path: "/Users/x/.config" }); // Rust checked the pick
-    expect($(".folder-err")!.textContent).toBe(`.config (/Users/x/.config). ${T.folder.why.hidden_home}`);
+    expect($(".folder-err")!.textContent).toBe(`.config (~/.config). ${T.folder.why.hidden_home}`);
     expect(tauri.count("chat_refolder")).toBe(2);
   });
 
@@ -729,7 +754,7 @@ describe("the folder chip", () => {
     await send("hi");
     expect(chip()).toBeNull();
     expect($(".folder.fixed")!.textContent).toBe("demo-app");
-    expect($(".folder.fixed")!.getAttribute("title")).toBe(DIR);
+    expect($(".folder.fixed")!.getAttribute("title")).toBe(DIR.replace("/Users/x", "~"));
     await act(async () => root.unmount());
     host.remove();
     await mount("Saved chat");
@@ -776,6 +801,15 @@ describe("scopedApi (S10)", () => {
     const again = scopedApi(api, { chat: null, folder: null }, () => {});
     await again.invoke("chat_start");
     expect(seen.at(-1)).toEqual(["chat_new", undefined]);
+  });
+});
+
+describe("S35: a Claude chat switched to the bot's own folder", () => {
+  test("the pane keeps the folder Rust answered, not text only", async () => {
+    const api: Api = { invoke: async <T,>() => ({ chat: "n1", folder: "/Users/x/Thoth/Bots/B" }) as T, listen: async () => () => {} };
+    const pane = { chat: "c" as string | null, folder: null as string | null };
+    await scopedApi(api, pane, () => {}).invoke("chat_new_claude", { model: "claude-opus-4-8", swap: true, ownFolder: true });
+    expect(pane.folder).toBe("/Users/x/Thoth/Bots/B");
   });
 });
 
@@ -1236,5 +1270,89 @@ describe("steps and text in the order they happened, folded under the reply (S29
     expect(flow()).toEqual(["[bad.ts]", "[boom]", "Stopped", "fold: 4 steps · 0s"]); // the real failures above the fold line; the 4 that Stop cut off are inside it
     await emit({ item: "e3", kind: "fileChange", phase: "completed", status: "failed", detail: { changes: [{ path: `${DIR}/late.ts`, kind: "update", diff: "" }] } }); // Codex's own end comes late: a real failure
     expect(flow()).toEqual(["[bad.ts]", "[boom]", "[late.ts]", "Stopped", "fold: 3 steps · 0s"]);
+  });
+});
+
+describe("S35: Default's own folder", () => {
+  const OWN = "/Users/x/Thoth/Bots/Default";
+  async function mountDefault(home: object | "waiting" = {}, start: object = {}) {
+    tauri = fake();
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root.render(<ChatPane api={tauri.api} defaultHome={{}} />));
+    await tauri.resolve("chat_start", { chat: "c", loaded: false, turns: [], lastTurn: 0, ...start });
+    if (home !== "waiting") await tauri.resolve("default_folder", home);
+  }
+  const blank = () => $("main .blank")!.textContent!;
+  const chip = () => $<HTMLButtonElement>("button.folder")!;
+  const note = () => host.textContent!;
+
+  test("opening it sends nothing: the chip says Own folder and the folder is named as not made yet", async () => {
+    await mountDefault();
+    expect(chip().textContent).toContain(T.folder.own.chip);
+    expect(blank()).toContain(T.folder.emptyFolder(T.folder.own.place));
+    expect(blank()).toContain(`${T.folder.own.mcp} ${T.folder.own.later}`);
+    expect([tauri.count("chat_refolder"), tauri.count("chat_send"), tauri.count("chat_mcp_servers")]).toEqual([0, 0, 0]);
+  });
+
+  test.each([["codex", T.emptyTextOnly], ["claude", T.claude.emptyTextOnly]])("%s: until default_folder answers, the screen says neither text only nor No folder", async (engine, textOnly) => {
+    await mountDefault("waiting", engine === "claude" ? { engine, model: "claude-opus-4-8" } : {});
+    expect(blank()).not.toContain(textOnly);
+    expect($("button.folder")).toBeNull();
+    await tauri.resolve("default_folder", null); // no folder of its own here: now it is text only
+    expect(blank()).toContain(textOnly);
+    expect(chip().textContent).toContain(T.folder.none);
+  });
+
+  test("the first message makes the folder, then goes; no full home path is on screen", async () => {
+    await mountDefault();
+    await send("hello");
+    expect(tauri.last("chat_refolder")).toEqual({ own: true });
+    expect(tauri.count("chat_send")).toBe(0);
+    await tauri.resolve("chat_refolder", { folder: OWN });
+    expect(tauri.last("chat_send")).toMatchObject({ text: "hello" });
+    expect(tauri.count("chat_send")).toBe(1);
+    expect([...host.querySelectorAll("*")].some((e) => e.getAttribute("title")?.includes("/Users/x"))).toBe(false);
+    expect(host.textContent).not.toContain("/Users/x");
+  });
+
+  test("a folder that can't be made: the message is back in the box with the reason, and the next send goes without one", async () => {
+    await mountDefault();
+    await send("hello");
+    await tauri.reject("chat_refolder", "bot_folder", { why: "make" });
+    expect(box().value).toBe("hello");
+    expect(note()).toContain(T.folder.own.skipped("Default", T.folder.own.why.make));
+    expect(tauri.count("chat_send")).toBe(0);
+    await key(box(), "Enter");
+    expect(tauri.last("chat_send")).toMatchObject({ text: "hello" });
+    expect(tauri.count("chat_refolder")).toBe(1);
+  });
+
+  test("a folder the other engine has is said when the chat opens", async () => {
+    await mountDefault({ skipped: { kind: "bot_folder", why: "in_use" } });
+    expect(note()).toContain(T.folder.own.skipped("Default", T.folder.own.why.inUse(T.engine.claude)));
+    await send("hello");
+    expect(tauri.last("chat_send")).toMatchObject({ text: "hello" });
+    expect(tauri.count("chat_refolder")).toBe(0);
+  });
+
+  test("a message sent with no folder keeps the reason in that chat", async () => {
+    await mountDefault({ skipped: { kind: "bot_folder", why: "record" } });
+    await send("hello");
+    expect([tauri.count("chat_send"), tauri.count("chat_refolder")]).toEqual([1, 0]);
+    const said = T.folder.own.skipped("Default", T.folder.own.why.record);
+    expect(note()).toContain(said);
+    await tauri.resolve("chat_send");
+    expect(note()).toContain(said);
+  });
+
+  test("a chat that already has a folder, or No folder picked, never takes Default's own", async () => {
+    await mountDefault();
+    await click(chip());
+    await click($$("[role=menu] [role^=menuitem]").find((e) => e.textContent!.startsWith(T.folder.none)));
+    await send("hello");
+    expect(tauri.last("chat_send")).toMatchObject({ text: "hello" });
+    expect(tauri.count("chat_refolder")).toBe(0);
   });
 });

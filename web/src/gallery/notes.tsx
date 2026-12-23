@@ -62,7 +62,7 @@ function Detail() {
       return <>
         <NoteCrumb folder="demo-app" where={N.editing} onBack={no} />
         <NoteEditor title="demo-app overview" text={state === "refused" ? SECRET : DRAFT} size={930} saving={state === "saving"} onTitle={no} onText={no} onCancel={no} onSave={no} onRetry={no}
-          error={state === "refused" ? { kind: "note_secret_detected", message: "" } : state === "error" ? { kind: "note_io", message: "" } : null}
+          error={state === "refused" ? { kind: "note_secret_detected", message: "", field: "text" } : state === "error" ? { kind: "note_io", message: "" } : null}
           picker={state === "link" ? <LinkPicker query="da" items={[by("e"), by("c")]} active={0} onPick={no} onNew={no} /> : undefined} />
       </>;
     case "access":

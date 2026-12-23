@@ -1,6 +1,6 @@
 # Retro: S35, every bot its own folder (2026-12-23)
 
-This retro covers [#352](https://github.com/hotaq/agent-workspace/pull/352) (story), [#354](https://github.com/hotaq/agent-workspace/pull/354) (PR 1, Rust), [#358](https://github.com/hotaq/agent-workspace/pull/358) (PR 2, Default and the screens) and the follow-up PR that carries this file.
+This retro covers [#352](https://github.com/hotaq/agent-workspace/pull/352) (story), [#354](https://github.com/hotaq/agent-workspace/pull/354) (PR 1, Rust), [#358](https://github.com/hotaq/agent-workspace/pull/358) (PR 2, Default and the screens; merged 2026-12-23 as `9ffc271c`) and the follow-up PR that carries this file.
 
 ## What shipped
 
@@ -13,7 +13,7 @@ This retro covers [#352](https://github.com/hotaq/agent-workspace/pull/352) (sto
 ## Real runs
 
 - Tester, 2 calls at `4c00cf74`: Codex 1, Claude 1.
-- The third call was not used: a Codex chat takes MCP servers only from the user's own Codex config, so no test server could be added. **A real MCP tool card in a Codex chat of Default has not been tried.**
+- The third call was not used: a Codex chat takes MCP servers only from the user's own Codex config, so no test server could be added. **A real MCP tool card in a Codex chat of Default has not been tried; the owner accepted that when approving #358.** Calls used: 2 of 3.
 
 ## Review rounds
 

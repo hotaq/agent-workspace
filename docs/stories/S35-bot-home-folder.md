@@ -102,8 +102,8 @@ Owner's words (2026-12-23): "ให้บอตทุกตัวมีโฟล
 ## Tasks
 
 - [x] PR 1, Rust: make, record and use the folder for bots (not Default); skip it as last used folder; tests; no screen change (#354)
-- [x] PR 2, screen: Bot settings, New bot, delete box; Default's own folder (#358)
-- [ ] User test in the built app, at most 3 real engine calls: 2 of 3 used, both passed (Codex 1, Claude 1). The third was not used: a Codex chat takes MCP servers only from the user's own Codex config, so no test server could be added. **A real MCP tool card in a Codex chat of Default has not been tried.**
+- [x] PR 2, screen: Bot settings, New bot, delete box; Default's own folder (#358, merged 2026-12-23 as `9ffc271c`)
+- [ ] User test in the built app, at most 3 real engine calls: 2 of 3 used, both passed (Codex 1, Claude 1). The third was not used: a Codex chat takes MCP servers only from the user's own Codex config, so no test server could be added. **A real MCP tool card in a Codex chat of Default has not been tried; the owner accepted that.**
 - [x] Retro (`docs/retro/2026-12-23-s35-bot-folders.md`)
 
 ## Numbers
@@ -141,3 +141,4 @@ Owner's words (2026-12-23): "ให้บอตทุกตัวมีโฟล
 - 2026-12-23: PR 1 (Rust). No owner MCP server in any chat in a bot's folder, by where the folder is (also one the owner picks by hand). Change log: a Codex bot can read most files on this Mac outside its own folder without asking; the screen wording comes with PR 2.
 - 2026-12-23: PR 2 (screen and Default). Default gets its own folder at its first message: it can then edit files and run commands there without asking. In Codex chats only, it can use the MCP servers set up in Codex (not the ones added in Thoth's Settings) and asks before it uses a tool. Codex can read most files on this Mac. A folder chat whose folder can't be used says so, in both engines. Still open: real-app pictures and the owner's approval of them.
 - 2026-12-23: follow-ups after review: the two lines about servers added in Thoth's Settings now say Claude and a project folder the owner chose (Codex reads its own config, not that list); the line in Default's Codex chat says its servers come from the Codex setup; a chat sent with no folder keeps the reason on screen. Retro written. Real engine calls: 2 of 3, see Tasks.
+- 2026-12-23: the owner approved #358 and accepted that a real MCP tool card in a Codex chat of Default has not been tried. #358 merged as `9ffc271c`.

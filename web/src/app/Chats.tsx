@@ -1121,6 +1121,8 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
   /** Hooks of one pane. They change state by the pane's key and never read `open`. */
   const hooksFor = (key: string) => ({
     onPhase: (p: Phase) => {
+      // Codex came back (Restart Codex in any chat): a list that failed is asked for again, once per start
+      if (p === "ready" && phasesRef.current[key] === "starting" && typeof listState === "object") loadList();
       phasesRef.current = { ...phasesRef.current, [key]: p };
       setPhases((ps) => ({ ...ps, [key]: p }));
     },

@@ -835,6 +835,40 @@ fn count(folder: &Path) -> usize {
     std::fs::read_dir(folder).map(|d| d.count()).unwrap_or(0)
 }
 
+/// I94: `Thoth/Bots` is matched as macOS matches names (`\u{17f}`, long s, is `s`)
+#[test]
+fn i94_a_bots_folder_is_known_however_macos_would_take_its_name() {
+    use super::home::in_bot_folders;
+    for path in ["/x/THOTH/bots/a", "/x/Thoth/Bot\u{17f}", "/x/thoth/bot\u{17f}/a"] {
+        assert!(in_bot_folders(Path::new(path)), "{path}");
+    }
+    assert!(!in_bot_folders(Path::new("/x/Thoth/Bot/a")));
+    let t = Tmp::new();
+    std::fs::create_dir_all(t.0.join("users")).unwrap();
+    let b = t.bots().with_home(Some(t.0.join("users")));
+    assert!(b.never_last(&t.0.join("u\u{17f}ers")), "a folder above the bots' folders");
+}
+
+/// I95: the record holds the names as the disk has them, so it is the folder the chat is given
+#[cfg(target_os = "macos")]
+#[test]
+fn i95_a_bot_folder_is_recorded_as_the_disk_names_it() {
+    let t = Tmp::new();
+    let b = homed(&t);
+    shared_read(&t.0.join("me/thoth"));
+    let id = b.add(&bot("Scribe")).unwrap().id;
+    let own = b.home_folder(&id).unwrap().unwrap();
+    assert!(own.ends_with("/me/thoth/Bots/Scribe"), "{own}");
+    assert_eq!(b.homes().unwrap()[&id], own);
+    // recorded in another spelling (by the app before this, or the folder was renamed in case only): the same folder
+    for old in [own.replace("/thoth/", "/Thoth/"), own.replace("/Scribe", "/scribe")] {
+        t.put("homes.json", &json!({ "version": 1, "homes": { &id: old } }).to_string(), 0o600);
+        assert_eq!(b.home_folder(&id).unwrap(), Some(own.clone()));
+        assert_eq!(b.homes().unwrap()[&id], own);
+    }
+    assert_eq!(count(&t.0.join("me/thoth/Bots")), 1);
+}
+
 #[test]
 fn s35_a_folder_name_keeps_letters_marks_digits_and_nothing_else() {
     use super::home::folder_name;

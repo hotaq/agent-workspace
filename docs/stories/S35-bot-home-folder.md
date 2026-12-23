@@ -122,3 +122,4 @@ Owner's words (2026-12-23): "ให้บอตทุกตัวมีโฟล
 - 2026-12-23: the owner accepted that Codex bots can read outside their folder, and approved the mock pictures.
 - 2026-12-23: UX/UI's spec updated (f5058fa3): true wording for what Codex can read, and Default before its first message. Story ready.
 - 2026-12-23: PR 1 (Rust). No owner MCP server in any chat in a bot's folder, by where the folder is (also one the owner picks by hand). Change log: a Codex bot can read most files on this Mac outside its own folder without asking; the screen wording comes with PR 2.
+- 2026-12-23: PR 2 (screen and Default). Default gets its own folder at its first message: it can then edit files and run commands there without asking, it can use the MCP servers the owner added and asks before it uses a tool, and Codex can read most files on this Mac. A folder chat whose folder can't be used says so, in both engines. Still open: real-app pictures and the owner's approval of them.

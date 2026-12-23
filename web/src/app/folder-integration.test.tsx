@@ -1337,6 +1337,16 @@ describe("S35: Default's own folder", () => {
     expect(tauri.count("chat_refolder")).toBe(0);
   });
 
+  test("a message sent with no folder keeps the reason in that chat", async () => {
+    await mountDefault({ skipped: { kind: "bot_folder", why: "record" } });
+    await send("hello");
+    expect([tauri.count("chat_send"), tauri.count("chat_refolder")]).toEqual([1, 0]);
+    const said = T.folder.own.skipped("Default", T.folder.own.why.record);
+    expect(note()).toContain(said);
+    await tauri.resolve("chat_send");
+    expect(note()).toContain(said);
+  });
+
   test("a chat that already has a folder, or No folder picked, never takes Default's own", async () => {
     await mountDefault();
     await click(chip());

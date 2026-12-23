@@ -1426,4 +1426,55 @@ describe("levels, an unread folder, and the way back", () => {
     expect($(".note-gone")).not.toBeNull();
     expect($(".note-banner.bad")).toBeNull();
   });
+
+  test("with only some rows missing a quiet line says so, and it goes when all are back", async () => {
+    const b = backend();
+    await mount(b.api);
+    const line = () => $(".nl").textContent!.includes("Some notes can’t be read right now.");
+    expect(line()).toBe(false);
+    b.st.unread = true;
+    await open("Reply style");
+    await click(btn("All notes"));
+    await open("Test commands"); // the open before it did not read the list again: it was whole then
+    b.st.fail.set("note_get", { kind: "note_unsafe", message: "x" });
+    await open("Reply style");
+    expect(line()).toBe(true);
+    expect($(".nl [role=alert]")).toBeNull();
+    b.st.fail.delete("note_get");
+    b.st.unread = false;
+    await click(btn("Try again"));
+    await flush();
+    expect(line()).toBe(false);
+  });
+
+  test("an open that fails puts the focus on Try again, also the second time, and Dismiss goes back to the row", async () => {
+    const b = backend();
+    await mount(b.api);
+    b.st.fail.set("note_get", { kind: "note_unsafe", message: "x" });
+    await open("Reply style");
+    expect(document.activeElement?.textContent).toBe("Try again");
+    await click(btn("Try again"));
+    await flush();
+    expect(document.activeElement?.textContent).toBe("Try again");
+    await click(btn("Dismiss"));
+    await flush();
+    expect(document.activeElement?.classList.contains("nrow")).toBe(true);
+    expect(document.activeElement?.textContent).toContain("Reply style");
+  });
+
+  test("when Try again brings the list back the focus goes to the search box; while it can't, it stays", async () => {
+    const b = backend([]);
+    b.st.unread = true;
+    await mount(b.api);
+    const again = btn("Try again")!;
+    again.focus();
+    await click(again);
+    await flush();
+    expect(document.activeElement).toBe(btn("Try again"));
+    b.st.unread = false;
+    b.st.notes = seed();
+    await click(btn("Try again"));
+    await flush();
+    expect(document.activeElement).toBe($(".nl input"));
+  });
 });

@@ -1129,6 +1129,30 @@ fn a_link_to_a_file_does_not_make_a_deleted_note_block() {
 }
 
 #[test]
+fn a_link_to_a_plain_file_does_not_leave_the_list_unread_but_a_note_file_not_taken_in_does() {
+    let d = Data::new();
+    let v = d.vault();
+    let outside = Data::new();
+    fs::write(outside.0.join("readme.txt"), "text").unwrap();
+    symlink(outside.0.join("readme.txt"), d.notes().join(format!("{ID_B}.md"))).unwrap(); // named like a note
+    v.reindex().unwrap();
+    assert!(!v.unread(), "no note is behind it");
+    assert_eq!(v.owner_get(ID_B).map(|_| ()), Err(VaultError::Unreadable), "its id is still not called deleted");
+    // a real file that is not taken in (two names for one file) counts, also under the same id as the link
+    let file = put(&d.notes().join("work"), ID_B, &doc("Plan", "", "x"));
+    fs::hard_link(&file, outside.0.join("copy.md")).unwrap();
+    v.reindex().unwrap();
+    assert!(v.unread());
+    fs::remove_file(&file).unwrap();
+    v.reindex().unwrap();
+    assert!(!v.unread());
+    // and so does a link to a folder
+    symlink(&outside.0, d.notes().join("linked")).unwrap();
+    v.reindex().unwrap();
+    assert!(v.unread());
+}
+
+#[test]
 fn a_link_named_like_a_note_that_leads_to_a_folder_is_a_folder_not_looked_into() {
     let d = Data::new();
     let v = d.vault();

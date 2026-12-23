@@ -86,6 +86,9 @@ pub enum VaultError {
     Truncated,
     /// The notes are still being read for the first time
     Indexing,
+    /// The id's file was seen but the note could not be taken in (two files with one id, over [`NOTE_BYTES`], cannot be
+    /// opened or parsed), so it is not said to be deleted
+    Unreadable,
     /// Another note has this title (NFC, any case): a `[[link]]` to it would be ambiguous
     DuplicateTitle,
     /// No such note, or the asker may not see it (the same answer for both)
@@ -104,6 +107,7 @@ impl std::fmt::Display for VaultError {
             Self::TooBig => "the note or the vault is over its size limit",
             Self::Truncated => "the notes folder is too big, or has a folder nested deeper than 8 levels (even an empty one), so notes cannot be saved until that is fixed",
             Self::Indexing => "the notes are still being read, try again in a moment",
+            Self::Unreadable => "the note's file is still there, but it cannot be used",
             Self::DuplicateTitle => "another note already has this title",
             Self::NotFound => "no such note",
             Self::Conflict => "the note changed since it was read",
@@ -186,12 +190,26 @@ struct Index {
     notes: HashMap<String, Arc<Entry>>,
     total: u64,
     truncated: bool,
+    /// ids of note files the last walk saw but did not take in
+    skipped: HashSet<String>,
+    /// a folder could not be opened, or is a link (never followed), so which ids are in it is not known
+    unopened: bool,
     /// raised by every write, so a read of the files that began before it is not swapped in over it
     epoch: u64,
 }
 
+impl Index {
+    /// Whether the file of an id that is not in `notes` may still be on disk
+    fn may_hold(&self, id: &str) -> bool {
+        self.truncated || self.unopened || self.skipped.contains(id)
+    }
+}
+
 /// One walk of the vault
 struct Walk {
+    /// the id of every `<id>.md` entry, taken in or not
+    seen: HashSet<String>,
+    unopened: bool,
     found: Vec<Arc<Entry>>,
     bytes: u64,
     truncated: bool,
@@ -310,6 +328,14 @@ fn file_at(parent: i32, name: &str, cap: u64) -> io::Result<File> {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     Ok(File::from(fd))
+}
+
+/// Whether the link `name` is known to lead to a file, so no note can be behind it. Only the target's kind is read.
+fn links_to_file(parent: i32, name: &str) -> bool {
+    let Ok(name) = cstr(name) else { return false };
+    let mut st = std::mem::MaybeUninit::<libc::stat>::zeroed();
+    // SAFETY: `name` is NUL-terminated, `st` is ours, and it is read only after fstatat filled it
+    unsafe { libc::fstatat(parent, name.as_ptr(), st.as_mut_ptr(), 0) == 0 && st.assume_init().st_mode & libc::S_IFMT == libc::S_IFREG }
 }
 
 /// The names in a folder, sorted, with their `d_type`; `.` and `..` and names that are not UTF-8 left out
@@ -640,7 +666,7 @@ impl Vault {
                     (index.epoch, index.notes.clone())
                 }
             };
-            let mut walk = Walk { found: vec![], bytes: 0, truncated: false };
+            let mut walk = Walk { seen: HashSet::new(), unopened: false, found: vec![], bytes: 0, truncated: false };
             #[cfg(test)]
             {
                 self.walks.fetch_add(1, Ordering::Relaxed);
@@ -662,11 +688,13 @@ impl Vault {
             if index.epoch != epoch {
                 continue; // a note was written while the files were read
             }
-            let mut next = Index { truncated: walk.truncated, epoch, ..Index::default() };
+            let mut next = Index { truncated: walk.truncated, unopened: walk.unopened, epoch, ..Index::default() };
             for e in walk.found.into_iter().filter(|e| !dup.contains(&e.summary.id)) {
                 next.total += e.summary.size;
                 next.notes.insert(e.summary.id.clone(), e);
             }
+            // collected anew, so a full list does not keep room for every id it saw
+            next.skipped = walk.seen.into_iter().filter(|id| !next.notes.contains_key(id)).collect();
             *index = next;
             self.ready.store(true, Ordering::Release);
             *self.refreshed.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
@@ -709,7 +737,11 @@ impl Vault {
                 parts.pop();
                 continue;
             }
-            let Some(id) = name.strip_suffix(".md").filter(|id| is_id(id)) else { continue };
+            let id = name.strip_suffix(".md").filter(|id| is_id(id));
+            // a folder that was not walked (one that could be opened was walked above), or a link that may lead to one
+            w.unopened |= kind == libc::DT_DIR || (kind == libc::DT_LNK && id.is_none() && !links_to_file(dir.as_raw_fd(), &name));
+            let Some(id) = id else { continue };
+            w.seen.insert(id.to_owned());
             if !matches!(kind, libc::DT_REG | libc::DT_UNKNOWN) {
                 continue;
             }
@@ -760,16 +792,18 @@ impl Vault {
     }
 
     fn parsed(bytes: &[u8]) -> Result<(Parsed, String, u64), VaultError> {
-        let text = std::str::from_utf8(bytes).map_err(|_| VaultError::NotFound)?;
-        Ok((parse(text).ok_or(VaultError::NotFound)?, rev_of(bytes), bytes.len() as u64))
+        let text = std::str::from_utf8(bytes).map_err(|_| VaultError::Unreadable)?;
+        Ok((parse(text).ok_or(VaultError::Unreadable)?, rev_of(bytes), bytes.len() as u64))
     }
 
     fn read_bytes(&self, dirs: &[String], id: &str) -> Result<Vec<u8>, VaultError> {
-        let dir = dirs_at(&self.root, dirs, false).map_err(|_| VaultError::NotFound)?;
+        // only a file that is not there is "no such note": one changed since the last read of the folder is still there
+        let why = |e: io::Error| if e.kind() == io::ErrorKind::NotFound { VaultError::NotFound } else { VaultError::Unreadable };
+        let dir = dirs_at(&self.root, dirs, false).map_err(why)?;
         let mut buf = vec![];
         file_at(dir.as_raw_fd(), &format!("{id}.md"), self.limits.note)
             .and_then(|f| f.take(self.limits.note + 1).read_to_end(&mut buf))
-            .map_err(|_| VaultError::NotFound)?;
+            .map_err(why)?;
         Ok(buf)
     }
 
@@ -820,6 +854,10 @@ impl Vault {
 
     /// A new note in `folder` (made if missing). No bot can see it until the owner adds a rule.
     pub fn create(&self, folder: &str, title: &str, tags: &[String], body: &str) -> Result<Summary, VaultError> {
+        self.look_again(|| self.create_new(folder, title, tags, body))
+    }
+
+    fn create_new(&self, folder: &str, title: &str, tags: &[String], body: &str) -> Result<Summary, VaultError> {
         let parts = folder_parts(folder)?;
         if parts.iter().any(|p| folder_secret(p)) {
             return Err(VaultError::SecretDetected(Field::Folder));
@@ -840,8 +878,12 @@ impl Vault {
 
     /// Replaces a note's title, tags and text; `base_rev` must be the `rev` it was read at
     pub fn update(&self, id: &str, base_rev: &str, title: &str, tags: &[String], body: &str) -> Result<Summary, VaultError> {
+        self.look_again(|| self.update_listed(id, base_rev, title, tags, body))
+    }
+
+    fn update_listed(&self, id: &str, base_rev: &str, title: &str, tags: &[String], body: &str) -> Result<Summary, VaultError> {
         let (mut index, _lock) = self.hold()?;
-        let old = index.notes.get(id).ok_or(VaultError::NotFound)?;
+        let old = index.notes.get(id).ok_or_else(|| Self::missing(&index, id))?;
         if self.read(old)?.1 != base_rev {
             return Err(VaultError::Conflict);
         }
@@ -861,8 +903,12 @@ impl Vault {
     /// Removes a note: its file is unlinked, and its bytes are kept in memory for [`Vault::restore`] (the last delete
     /// only: the screen offers no older one). Allowed on a cut index: it makes room.
     pub fn delete(&self, id: &str) -> Result<Summary, VaultError> {
+        self.look_again(|| self.delete_listed(id))
+    }
+
+    fn delete_listed(&self, id: &str) -> Result<Summary, VaultError> {
         let (mut index, _lock) = self.hold()?;
-        let e = index.notes.get(id).ok_or(VaultError::NotFound)?;
+        let e = index.notes.get(id).ok_or_else(|| Self::missing(&index, id))?;
         let bytes = self.read_bytes(&e.dirs, id)?;
         let (p, rev, size) = Self::parsed(&bytes)?;
         let note = Summary { rev, size, title: p.title, tags: p.tags, ..e.summary.clone() };
@@ -912,10 +958,43 @@ impl Vault {
         Ok(summary)
     }
 
+    /// The list may be behind the files (a note moved, or the owner fixed what an answer asked for), so before a note is
+    /// said to be deleted or out of use the folder is read again and `ask` asked once more. `ask` takes the locks itself
+    /// and has changed no note when it gives one of these answers.
+    fn look_again<T>(&self, ask: impl Fn() -> Result<T, VaultError>) -> Result<T, VaultError> {
+        match ask() {
+            Err(VaultError::NotFound | VaultError::Truncated | VaultError::Unreadable | VaultError::Unsafe) => {
+                self.refresh();
+                ask()
+            }
+            answer => answer,
+        }
+    }
+
+    /// Why an id is not in the index: its file may have been left out, so it is only said to be deleted if no file for
+    /// it can be there
+    fn missing(index: &Index, id: &str) -> VaultError {
+        if index.truncated {
+            VaultError::Truncated
+        } else if index.skipped.contains(id) {
+            VaultError::Unreadable
+        } else if index.unopened {
+            VaultError::Unsafe
+        } else {
+            VaultError::NotFound
+        }
+    }
+
+    /// Whether a note is not in the list though its file may be there, so who may see it cannot be checked
+    pub fn unlisted(&self, id: &str) -> bool {
+        let index = self.index.lock().unwrap_or_else(|e| e.into_inner());
+        !self.ready() || (!index.notes.contains_key(id) && index.may_hold(id))
+    }
+
     /// One note's line, for the owner
     pub fn owner_summary(&self, id: &str) -> Result<Summary, VaultError> {
         let index = self.index.lock().unwrap_or_else(|e| e.into_inner());
-        index.notes.get(id).map(|e| e.summary.clone()).ok_or(VaultError::NotFound)
+        index.notes.get(id).map(|e| e.summary.clone()).ok_or_else(|| Self::missing(&index, id))
     }
 
     /// The notes whose title, tags or text look like a secret (B4): no bot is given one, whatever the rules say. The
@@ -1008,7 +1087,8 @@ impl Vault {
 
     /// S18 L4 (B11): the first of `ids` (by id) that `bot` may not see now: a note it is not shown by the rules, the chat's
     /// narrowing or the engine ceiling, or one marked secret. A note that is gone is no reason, unless the ceiling kept `bot`
-    /// out of it; a vault that has not read its folder yet hides all of them.
+    /// out of it. A cut index cannot tell a gone note from one it left out, so there every missing note is hidden; a vault
+    /// that has not read its folder yet hides all of them.
     pub fn first_hidden(&self, access: &Access, bot: &Bot, ids: &std::collections::BTreeSet<String>) -> Option<String> {
         if !self.ready() {
             return ids.iter().next().cloned();
@@ -1018,7 +1098,7 @@ impl Vault {
         ids.iter()
             .find(|id| match index.notes.get(*id) {
                 Some(e) => !Self::sees(access, bot, e),
-                None => access.engines.get(*id).is_some_and(|e| !e.iter().any(|x| x == bot.engine)),
+                None => index.may_hold(id) || access.engines.get(*id).is_some_and(|e| !e.iter().any(|x| x == bot.engine)),
             })
             .cloned()
     }
@@ -1034,8 +1114,10 @@ impl Vault {
     }
 
     pub fn owner_get(&self, id: &str) -> Result<Note, VaultError> {
-        let index = self.index.lock().unwrap_or_else(|e| e.into_inner());
-        self.note(index.notes.get(id).ok_or(VaultError::NotFound)?)
+        self.look_again(|| {
+            let index = self.index.lock().unwrap_or_else(|e| e.into_inner());
+            self.note(index.notes.get(id).ok_or_else(|| Self::missing(&index, id))?)
+        })
     }
 
     /// The notes `bot` may see. A bot that may see none gets an empty list.
@@ -1053,7 +1135,8 @@ impl Vault {
         let index = self.index.lock().unwrap_or_else(|e| e.into_inner());
         let e = index.notes.get(id).filter(|e| Self::sees(access, bot, e)).ok_or(VaultError::NotFound)?;
         // the file may have changed since the index: the text read now is scanned again before it is returned (B4)
-        let note = self.note(e)?;
+        // a bot is told the same whatever is wrong with the file
+        let note = self.note(e).map_err(|_| VaultError::NotFound)?;
         let s = &note.summary;
         if looks_secret(&s.title) || s.tags.iter().any(|t| looks_secret(t)) || looks_secret(&note.body) {
             return Err(VaultError::NotFound);

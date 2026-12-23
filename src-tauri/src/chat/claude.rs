@@ -742,7 +742,7 @@ impl Chats {
         let thread = entry.thread.lock().unwrap().clone();
         let Some(row) = self.index.get(&thread).ok().flatten() else { return no("note_history_unknown") };
         if let Err(e) = self.check_handoff_notes(&key, &row, EngineId::Claude) {
-            let why = if e.note.is_some() { "note" } else { "note_history_unknown" };
+            let why = e.why.unwrap_or(if e.note.is_some() { "note" } else { "note_history_unknown" });
             return SwitchOptions { note: e.note, ..no(why) };
         }
         SwitchOptions { claude: true, why: None, note: None, busy: entry.turn.phase() != codex::Phase::Idle }

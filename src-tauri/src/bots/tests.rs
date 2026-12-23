@@ -816,3 +816,234 @@ fn s33_i9_a_refused_file_is_named_without_its_path() {
     let e = payload(&t.bots().list().unwrap_err());
     assert_eq!((e.kind, e.path.as_deref()), ("bot_unsafe", Some("bots.json")));
 }
+
+// ---- S35: a bot's own folder
+
+/// The stores, with bot folders under `<tmp>/me`
+fn homed(t: &Tmp) -> Bots {
+    std::fs::create_dir_all(t.0.join("me")).unwrap();
+    t.bots().with_home(Some(t.0.join("me")))
+}
+
+/// A folder the app accepts as `Thoth` or `Bots`, whatever the umask is
+fn shared_read(path: &Path) {
+    std::fs::create_dir_all(path).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn count(folder: &Path) -> usize {
+    std::fs::read_dir(folder).map(|d| d.count()).unwrap_or(0)
+}
+
+#[test]
+fn s35_a_folder_name_keeps_letters_marks_digits_and_nothing_else() {
+    use super::home::folder_name;
+    for (name, folder) in [
+        ("ผู้ช่วยโค้ด", "ผู้ช่วยโค้ด"),
+        ("  Code reviewer_2-b  ", "Code reviewer_2-b"),
+        ("../x", "x"),
+        ("a/b\\c.d:e*", "abcde"),
+        (" .. ", "Bot"),
+        ("", "Bot"),
+        ("Co\u{200b}d\u{202e}e\u{2066}\u{feff}\u{3164}\u{fe0f}\u{e0041}\u{34f}\u{0}\n", "Code"),
+    ] {
+        assert_eq!(folder_name(name), folder, "{name:?}");
+    }
+    // cut between characters: a Thai one is 3 bytes
+    assert_eq!(folder_name(&"ก".repeat(100)), "ก".repeat(66));
+}
+
+#[test]
+fn s35_a_bots_folder_is_made_private_recorded_and_kept() {
+    let t = Tmp::new();
+    let b = homed(&t);
+    let id = b.add(&bot("ผู้ช่วยโค้ด")).unwrap().id;
+    let bots = t.0.join("me/Thoth/Bots");
+    let own = b.home_folder(&id).unwrap().unwrap();
+    assert_eq!(Some(own.as_str()), bots.join("ผู้ช่วยโค้ด").to_str());
+    for made in [t.0.join("me/Thoth"), bots.clone(), PathBuf::from(&own)] {
+        assert_eq!(mode(&made), 0o700, "{}", made.display());
+    }
+    assert_eq!(mode(&t.file("homes.json")), 0o600);
+    assert_eq!(b.homes().unwrap(), BTreeMap::from([(id.clone(), own.clone())]));
+    // renamed: still the recorded one
+    b.save(&id, Bot { name: "Other".into(), ..b.find(&id).unwrap() }).unwrap();
+    assert_eq!(b.home_folder(&id).unwrap(), Some(own.clone()));
+    // gone: made again, empty
+    std::fs::remove_dir(&own).unwrap();
+    assert_eq!(b.home_folder(&id).unwrap(), Some(own.clone()));
+    assert!(Path::new(&own).is_dir());
+    assert_eq!(count(&bots), 1);
+}
+
+#[test]
+fn s35_a_folder_that_was_not_made_for_the_bot_is_never_taken() {
+    let t = Tmp::new();
+    let b = homed(&t);
+    let bots = t.0.join("me/Thoth/Bots");
+    shared_read(&t.0.join("me/Thoth"));
+    shared_read(&bots);
+    // the owner's own folder, or one left by a stop before the record
+    shared_read(&bots.join("Scribe"));
+    std::fs::write(bots.join("Scribe/mine.txt"), "keep").unwrap();
+    let add = || b.add(&bot("Scribe")).unwrap().id;
+    let name = |own: Option<String>| Path::new(&own.unwrap()).file_name().unwrap().to_str().unwrap().to_owned();
+    let (first, second) = (add(), add());
+    assert_eq!(name(b.home_folder(&first).unwrap()), "Scribe 2");
+    // a recorded folder that is gone is still its bot's
+    std::fs::remove_dir(bots.join("Scribe 2")).unwrap();
+    assert_eq!(name(b.home_folder(&second).unwrap()), "Scribe 3");
+    assert!(bots.join("Scribe 2").is_dir());
+    // a deleted bot: only its entry goes, and its folder and files are no one's to take
+    std::fs::write(bots.join("Scribe 2/work.txt"), "done").unwrap();
+    b.mark_deleting(&first).unwrap();
+    assert_ne!(b.home_folder(&first).unwrap_err().kind, "bot_folder");
+    b.forget_entries(&first, &[]).unwrap();
+    assert_eq!(b.homes().unwrap().keys().collect::<Vec<_>>(), [&second]);
+    assert_eq!(std::fs::read_to_string(bots.join("Scribe 2/work.txt")).unwrap(), "done");
+    assert_eq!(name(b.home_folder(&add()).unwrap()), "Scribe 4");
+    assert_eq!(std::fs::read_to_string(bots.join("Scribe/mine.txt")).unwrap(), "keep");
+}
+
+#[test]
+fn s35_the_app_stops_after_a_fixed_number_of_names() {
+    let t = Tmp::new();
+    let b = homed(&t);
+    let id = b.add(&bot("Scribe")).unwrap().id;
+    let bots = t.0.join("me/Thoth/Bots");
+    shared_read(&t.0.join("me/Thoth"));
+    shared_read(&bots);
+    for n in 1..=50 {
+        shared_read(&bots.join(if n == 1 { "Scribe".into() } else { format!("Scribe {n}") }));
+    }
+    assert_eq!(b.home_folder(&id).unwrap_err().why, Some("make"));
+    assert_eq!(count(&bots), 50);
+    assert!(b.homes().unwrap().is_empty());
+}
+
+#[test]
+fn s35_a_parent_that_is_a_link_a_file_or_open_to_others_gets_nothing_made_in_it() {
+    for case in ["thoth link", "thoth file", "bots link", "bots file", "bots open"] {
+        let t = Tmp::new();
+        let b = homed(&t);
+        let id = b.add(&bot("Scribe")).unwrap().id;
+        let (thoth, bots, other) = (t.0.join("me/Thoth"), t.0.join("me/Thoth/Bots"), t.0.join("other"));
+        shared_read(&other);
+        match case {
+            "thoth link" => symlink(&other, &thoth).unwrap(),
+            "thoth file" => std::fs::write(&thoth, "").unwrap(),
+            "bots link" => {
+                shared_read(&thoth);
+                symlink(&other, &bots).unwrap();
+            }
+            "bots file" => {
+                shared_read(&thoth);
+                std::fs::write(&bots, "").unwrap();
+            }
+            _ => {
+                shared_read(&thoth);
+                shared_read(&bots);
+                std::fs::set_permissions(&bots, std::fs::Permissions::from_mode(0o770)).unwrap();
+            }
+        }
+        assert_eq!(b.home_folder(&id).unwrap_err().why, Some("parent"), "{case}");
+        assert_eq!((count(&other), count(&bots)), (0, 0), "{case}");
+        assert!(!t.file("homes.json").exists(), "{case}");
+    }
+}
+
+#[test]
+fn s35_a_bot_folder_replaced_by_a_link_or_a_file_is_refused() {
+    let t = Tmp::new();
+    let b = homed(&t);
+    let id = b.add(&bot("Scribe")).unwrap().id;
+    let own = b.home_folder(&id).unwrap().unwrap();
+    let other = t.0.join("other");
+    shared_read(&other);
+    let refused = || {
+        let why = b.home_folder(&id).unwrap_err();
+        assert_eq!((why.why, why.path.as_deref()), (Some("replaced"), Some(own.as_str())));
+    };
+    std::fs::remove_dir(&own).unwrap();
+    symlink(&other, &own).unwrap();
+    refused();
+    std::fs::remove_file(&own).unwrap();
+    std::fs::write(&own, "a file").unwrap();
+    refused();
+    assert_eq!(std::fs::read_to_string(&own).unwrap(), "a file");
+    assert_eq!((count(&other), count(&t.0.join("me/Thoth/Bots"))), (0, 1));
+}
+
+#[test]
+fn s35_a_homes_file_the_app_did_not_write_is_refused_and_left_as_it_is() {
+    let t = Tmp::new();
+    let b = homed(&t);
+    let id = b.add(&bot("Scribe")).unwrap().id;
+    let bots = t.0.join("me/Thoth/Bots").to_str().unwrap().to_owned();
+    let one = |key: &str, path: String| json!({ "version": 1, "homes": { key: path } }).to_string();
+    for (text, file_mode) in [
+        ("{".to_owned(), 0o600),
+        (one(A, format!("{bots}/a/b")), 0o600),
+        (one(A, format!("{bots}/..")), 0o600),
+        (one(A, format!("{bots}/")), 0o600),
+        (one(A, "/elsewhere/x".into()), 0o600),
+        (one("default", format!("{bots}/x")), 0o600),
+        (json!({ "version": 1, "homes": { A: format!("{bots}/x"), B: format!("{bots}/x") } }).to_string(), 0o600),
+        (json!({ "version": 1, "homes": {}, "more": 1 }).to_string(), 0o600),
+        (json!({ "version": 2, "homes": {} }).to_string(), 0o600),
+        (json!({ "version": 1, "homes": {} }).to_string(), 0o644),
+    ] {
+        t.put("homes.json", &text, file_mode);
+        assert!(b.homes().is_err(), "{text}");
+        assert_eq!(b.home_folder(&id).unwrap_err().why, Some("record"), "{text}");
+        assert!(!t.0.join("me/Thoth").exists(), "{text}");
+        // it must not keep a bot from being deleted
+        b.forget_entries(&id, &[]).unwrap();
+        assert_eq!(std::fs::read_to_string(t.file("homes.json")).unwrap(), text);
+    }
+}
+
+#[test]
+fn s35_two_first_chats_at_once_make_one_folder_also_from_two_copies_of_the_app() {
+    let t = Tmp::new();
+    let id = homed(&t).add(&bot("Scribe")).unwrap().id;
+    let gate = std::sync::Barrier::new(4);
+    let got: Vec<_> = std::thread::scope(|s| {
+        let all: Vec<_> = (0..4)
+            .map(|_| {
+                s.spawn(|| {
+                    let b = homed(&t);
+                    gate.wait();
+                    b.home_folder(&id).unwrap().unwrap()
+                })
+            })
+            .collect();
+        all.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    assert!(got.iter().all(|own| *own == got[0]), "{got:?}");
+    assert_eq!(count(&t.0.join("me/Thoth/Bots")), 1);
+}
+
+#[test]
+fn s35_with_no_home_no_folder_is_made() {
+    let t = Tmp::new();
+    let id = t.bots().add(&bot("Scribe")).unwrap().id;
+    for b in [t.bots(), t.bots().with_home(Some("relative".into()))] {
+        assert_eq!(b.home_folder(&id).unwrap(), None);
+        assert!(b.homes().unwrap().is_empty());
+    }
+    assert_eq!(t.tree(), ["bots"]);
+}
+
+#[test]
+fn s35_a_bot_folder_one_inside_or_one_above_is_never_the_last_folder() {
+    let t = Tmp::new();
+    let b = homed(&t);
+    let home = t.0.join("me");
+    for folder in [PathBuf::from("/"), t.0.clone(), home.clone(), home.join("thoth"), home.join("Thoth/BOTS"), home.join("Thoth/Bots/x"), home.join("Thoth/Bots/x/deep"), "/other/thoth/bots/y".into()] {
+        assert!(b.never_last(&folder), "{}", folder.display());
+    }
+    for folder in [home.join("project"), home.join("Thoth/Notes"), home.join("Thoth-2"), home.join("Bots")] {
+        assert!(!b.never_last(&folder), "{}", folder.display());
+    }
+}

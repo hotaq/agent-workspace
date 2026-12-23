@@ -46,7 +46,7 @@ Words: a **bot** is a saved set of settings plus its own memory. **Default** is 
 ### MCP (Security P1 to P3)
 - [x] (P1) A bot's MCP setting is a list of server names chosen from the owner's existing server list. It holds no command, args or env. A name that is not in the owner's list, or not enabled there, is ignored at use.
 - [x] (P2) A new bot has no MCP servers. A server the owner adds later does not join any bot on its own. Default is unchanged. A bot's list holds names, so when the owner deletes a server, its name is removed from every bot's list in the same step; a new server with the same name does not join any bot. Test: delete `x`, add another `x`, no bot has it.
-- [x] (P3) Approval cards, the fixed tool list and one-use allows are unchanged. A bot's list change reaches new chats only. Codex: no MCP option in v1 (all MCP stay off as today).
+- [x] (P3) Approval cards, the fixed tool list and one-use allows are unchanged. A bot's list change reaches new chats only. Codex: no MCP for bots in v1. Default's folder chats keep the owner's servers and ask before each call.
 
 ### Chat flow (Lead, D2)
 - [ ] Clicking a bot opens its newest chat; if it has none, a new chat is made. The chat header has a "Chats ▾" menu with that bot's other chats (newest first) and "New chat".

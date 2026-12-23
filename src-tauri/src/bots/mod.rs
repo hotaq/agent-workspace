@@ -5,6 +5,7 @@
 //!   (chat id to bot id), `layout.json` (pins and sidebar folders), `seen.json` (chat id to last-seen time),
 //!   `mcp.json` (chat id to the MCP server names its bot had when the chat was made); all 0600,
 //!   each with a `version`. No `bots/` folder means every chat is Default and nothing new is written. `chats.json` gets no key.
+//!   S35: `homes.json` (bot id to the bot's own folder), see [`home`].
 //! - **Identity (B1 to B4):** the bot of a chat is read here, from `assign.json`, by chat id. The one place a caller names a
 //!   bot is [`Bots::check_new`] then [`Bots::bind`] (`chat_new`). A bot id is made by the app (16 hex), never changes.
 //!   No entry is Default; an entry of an unknown or deleting bot, and any chat while `bots.json` or `assign.json` is
@@ -21,6 +22,9 @@ use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+
+mod home;
+pub(crate) use home::{in_bot_folders, no_home};
 
 /// The id of the bot made by the code (never in `bots.json`)
 pub const DEFAULT_ID: &str = "default";
@@ -382,9 +386,11 @@ struct Held<'a> {
     _file: std::fs::File,
 }
 
-/// The five stores. Reading never makes a folder or a file; only a write does.
+/// The six stores. Reading never makes a folder or a file; only a write does.
 pub struct Bots {
     dir: PathBuf,
+    /// S35: where bot folders are made (`<home>/Thoth/Bots`)
+    home: Option<PathBuf>,
     lock: Mutex<()>,
     #[cfg(test)]
     pub(crate) fail_write: std::sync::atomic::AtomicBool,
@@ -392,7 +398,7 @@ pub struct Bots {
 
 impl Bots {
     pub fn at(app_data: &Path) -> Self {
-        Self { dir: app_data.join("bots"), lock: Mutex::new(()), #[cfg(test)] fail_write: Default::default() }
+        Self { dir: app_data.join("bots"), home: None, lock: Mutex::new(()), #[cfg(test)] fail_write: Default::default() }
     }
 
     fn unsafe_at(p: &Path) -> BotsError {
@@ -800,6 +806,7 @@ impl Bots {
     pub(crate) fn forget_entries(&self, id: &str, chats: &[String]) -> Result<(), BotsError> {
         self.drop_chat_mcp(chats)?;
         let _l = self.hold()?;
+        self.forget_home(id)?;
         let mut seen = self.seen()?;
         let before = seen.len();
         seen.retain(|chat, _| !chats.contains(chat));

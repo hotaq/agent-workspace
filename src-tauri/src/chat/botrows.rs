@@ -25,6 +25,9 @@ pub struct BotChat {
 pub struct BotRow {
     #[serde(flatten)]
     pub bot: Bot,
+    /// S35: the bot's own folder, once it is made
+    #[serde(rename = "ownFolder", skip_serializing_if = "Option::is_none")]
+    pub own_folder: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub latest: Option<BotChat>,
     pub chats: usize,
@@ -139,9 +142,10 @@ impl Chats {
             broken.push("seen.json");
             Default::default()
         });
+        let mut homes = bots.homes().unwrap_or_default(); // refused: none shown; a new chat says why
         let mut rows: Vec<BotRow> = std::iter::once(Bot::default_bot())
             .chain(made.unwrap_or_default())
-            .map(|bot| BotRow { bot, latest: None, chats: 0, unread: 0 })
+            .map(|bot| BotRow { own_folder: homes.remove(&bot.id), bot, latest: None, chats: 0, unread: 0 })
             .collect();
         let (mut hidden, mut partial) = (0, false);
         if let Ok(assign) = assign {

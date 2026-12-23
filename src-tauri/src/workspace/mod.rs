@@ -18,6 +18,7 @@
 pub mod approvals;
 pub mod folder;
 
+use crate::bots::Who;
 use crate::codex::{history_of, initialize_params, valid_id, CodexError, Conversation, HistoryTurn, MemoryLink, Proc, StartHandle, Turns, WorkDir};
 use crate::engine::approval::{Change, Kind, MovePath, PathAsk};
 use crate::workspace::folder::{check_folder, FolderRefusal};
@@ -123,7 +124,7 @@ impl Workspace {
         let deadline = Instant::now() + timeout;
         let folder = self.guard.folder(folder).map_err(CodexError::FolderRefused)?;
         self.record.check_room(&folder)?; // no process is started for a chat the chat index could not keep
-        let (proc, dir) = self.open(&folder, deadline, handle)?;
+        let (proc, dir) = self.open(&folder, deadline, handle, turns.who_cell().get())?;
         // S28: a chat with the memory tools is told their index in place of the notes and the suggestion line, and declares them with the thread
         let link = self.memory_link();
         let text = match &link {
@@ -160,7 +161,7 @@ impl Workspace {
         if folder != recorded {
             return Err(CodexError::Unsafe("the chat's folder is not the same folder any more"));
         }
-        let (proc, dir) = self.open(&folder, deadline, handle)?;
+        let (proc, dir) = self.open(&folder, deadline, handle, turns.who_cell().get())?;
         // S28: a chat with the memory tools gets them again, as its record says; a record with no flag (the chat has none) gets none. A chat that
         // already has them (its process restarted) keeps its own, with the call ids it has seen
         let host = self.memory_link().and_then(|m| turns.memory().or_else(|| m.recorded(id).map(|tainted| m.host(id, Some(&folder), Some(tainted), turns.who_cell()))));
@@ -182,25 +183,31 @@ impl Workspace {
     /// A checked folder process for `folder`. The first start (core environment, MCP servers as configured) reads
     /// which MCP servers the user has; with any, it starts again with each forced to `prompt` and the environment
     /// variables they declare. Its config is then checked from its private folder and from `folder`.
-    fn open(&self, folder: &Path, deadline: Instant, handle: &StartHandle) -> Result<(Arc<Proc>, WorkDir), CodexError> {
+    /// I84: only Default's chats get those servers. For a bot or `NoBot` it starts again with each one off and none of
+    /// their variables. S35: the same for any chat in a bot's folder.
+    fn open(&self, folder: &Path, deadline: Instant, handle: &StartHandle, who: Who) -> Result<(Arc<Proc>, WorkDir), CodexError> {
         let closed = |e| if handle.cancelled() { CodexError::Closed } else { e };
         let dir = WorkDir::new()?;
         let get = |n: &str| std::env::var(n).ok();
         // `account/read` (~1.4 s) runs off the critical path via `check_account` / before `turn/start`, same as text chats.
-        let start = |mcp: &Mcp| -> Result<Proc, CodexError> {
+        let start = |mcp: &Mcp, off: &[String]| -> Result<Proc, CodexError> {
             let env = folder_env(get, &mcp.env_vars);
-            let proc = handle.spawn(|| Proc::spawn_with(&self.program, &dir.0, folder_args(self.guard.deny(), mcp), Some((folder, &env)), handle.abort(deadline)))?;
+            let mut args = folder_args(self.guard.deny(), mcp);
+            args.extend(off.iter().flat_map(|name| ["-c".into(), format!("mcp_servers.{name}.enabled=false")]));
+            let proc = handle.spawn(|| Proc::spawn_with(&self.program, &dir.0, args, Some((folder, &env)), handle.abort(deadline)))?;
             proc.handshake_with(folder_initialize_params(), deadline, false)?;
             Ok(proc)
         };
         let read = |proc: &Proc, cwd: &Path| proc.request("config/read", json!({ "cwd": cwd, "includeLayers": true }), deadline);
-        let mut proc = start(&Mcp::default()).map_err(closed)?;
+        let mut proc = start(&Mcp::default(), &[]).map_err(closed)?;
         let deny = self.guard.deny();
-        let mcp = check_folder_config(&read(&proc, &dir.0).map_err(closed)?, deny, None)?;
+        let mut mcp = check_folder_config(&read(&proc, &dir.0).map_err(closed)?, deny, None)?;
+        // With `mcp` left empty, the checks below refuse any server the config still reads as on
+        let off = if who == Who::Default && !crate::bots::in_bot_folders(folder) { vec![] } else { std::mem::take(&mut mcp).names };
         let mut again: Vec<&Path> = vec![folder];
-        if !mcp.names.is_empty() || !mcp.tools.is_empty() {
+        if !mcp.names.is_empty() || !mcp.tools.is_empty() || !off.is_empty() {
             drop(proc); // stopped before the next one starts
-            proc = start(&mcp).map_err(closed)?;
+            proc = start(&mcp, &off).map_err(closed)?;
             again.insert(0, &dir.0);
         }
         for cwd in again {

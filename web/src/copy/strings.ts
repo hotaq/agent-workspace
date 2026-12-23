@@ -386,6 +386,8 @@ export const T = {
   ask: {
     readFile: (folder: string) => `Read a file outside ${folder}`,
     writeFile: (folder: string) => `Write a file outside ${folder}`,
+    readFileIn: (folder: string) => `Read a file in ${folder}`,
+    writeFileIn: (folder: string) => `Write a file in ${folder}`,
     cut: (lines: number, size: string, by = "Claude will write") => `… ${lines} more line${lines === 1 ? "" : "s"} (${size}) not shown. ${by} this part too. Decline if you need to see it first.`,
     /** Characters the screen would not show (controls, bidi, zero-width, tag characters) are shown as ⟨U+XXXX⟩ */
     hidden: (n: number) => `This text has ${n} hidden character${n === 1 ? "" : "s"}, shown as ⟨U+…⟩.`,
@@ -402,11 +404,15 @@ export const T = {
     showLess: "Show fewer lines",
     everyPlace: "Replaces every place the old text appears.",
     empty: "Empty",
+    /** The name in `noteAlways` when a card covers more than one file */
+    someFile: "one of these files",
     noteAlways: {
       agents: (name: string) => `Asks every time: other agents read ${name} as instructions.`,
       runs: (name: string) => `Asks every time: other tools read or run ${name} on their own.`,
     },
     useFiles: (n: number, folder: string) => `Use ${n} files outside ${folder}`,
+    /** Some or all of them are inside the folder */
+    useSomeFiles: (n: number) => `Use ${n} files`,
     tool: "Use a tool on an MCP server",
     file: "File",
     read: "Read",

@@ -13,7 +13,7 @@ impl Chats {
         entry.told.store(told, Ordering::SeqCst);
         self.inherit_pick(&entry);
         self.chats.lock().unwrap().insert(chat.clone(), entry);
-        Ok(NewChat { chat, folder: None, folder_skipped: None })
+        Ok(NewChat { chat, folder: None, folder_skipped: None, own_folder: false })
     }
 
     /// Starts a folder process with `start`, so a close that comes meanwhile stops it: after a close since `since`
@@ -47,15 +47,8 @@ impl Chats {
         Approvals::new(chat, self.card_timeout, move |nonce, turn, why| emit(ClosedPayload { chat: key.clone(), turn, nonce: nonce.to_owned(), reason: why.as_str() }))
     }
 
-    /// The cards of Claude folder chat `chat`: as [`Chats::approvals_for`], and an edit of an instruction file (`AGENTS.md`,
-    /// `CLAUDE.md`) is asked every time, never remembered by "Allow for this chat"
-    pub(super) fn claude_approvals_for(&self, chat: &str, emit: impl Fn(ClosedPayload) + Send + Sync + 'static) -> Arc<Approvals> {
-        let key = chat.to_owned();
-        Approvals::new_asking_for_instructions(chat, self.card_timeout, move |nonce, turn, why| emit(ClosedPayload { chat: key.clone(), turn, nonce: nonce.to_owned(), reason: why.as_str() }))
-    }
-
-    /// A new folder chat in `folder` (rule 3 first)
-    pub(super) fn new_folder_chat(&self, folder: &Path, since: u64, emit: impl Fn(ClosedPayload) + Send + Sync + 'static) -> Result<NewChat, ErrorPayload> {
+    /// A new folder chat of `who` in `folder` (rule 3 first)
+    pub(super) fn new_folder_chat(&self, folder: &Path, who: &crate::bots::Who, since: u64, emit: impl Fn(ClosedPayload) + Send + Sync + 'static) -> Result<NewChat, ErrorPayload> {
         // S17: a folder a Claude chat holds is not given to Codex (one provider per real folder); the check, the start
         // and the keep are one step under the creation lock Claude's new folder chat takes too
         let _creating = self.folder_create.lock().unwrap_or_else(|e| e.into_inner());
@@ -66,8 +59,10 @@ impl Chats {
         {
             return Err(claude::error("folder_in_use", "Another assistant already has chats in this folder"));
         }
+        let turns: Arc<Turns> = Arc::default();
+        self.serve(&turns, who);
         let (conv, real) = self
-            .start_folder(since, |ws, handle| ws.new_chat(folder, DEFAULT_TIMEOUT, handle, |real| self.notes(Some(real))).map(|c| {
+            .start_folder(since, |ws, handle| ws.new_chat_in(folder, turns, DEFAULT_TIMEOUT, handle, |real| self.notes_for(Some(real), who)).map(|c| {
                 let real = c.folder.clone();
                 (c, real)
             }))
@@ -102,7 +97,7 @@ impl Chats {
             return Err(ErrorPayload::from(&CodexError::Closed));
         }
         map.insert(chat.clone(), entry);
-        Ok(NewChat { chat, folder: Some(real.to_string_lossy().into_owned()), folder_skipped: None })
+        Ok(NewChat { chat, folder: Some(real.to_string_lossy().into_owned()), folder_skipped: None, own_folder: false })
     }
 
     #[cfg(test)]
@@ -301,7 +296,8 @@ impl Chats {
         let ws = self.workspace.as_ref()?;
         let mut tried: Vec<PathBuf> = vec![];
         for (_, folder) in ws.record().chats().ok()? {
-            if tried.contains(&folder) {
+            // S35: never a bot's own folder, by where it is: also after its bot is deleted
+            if tried.contains(&folder) || self.bots.as_ref().map_or_else(|| crate::bots::in_bot_folders(&folder), |b| b.never_last(&folder)) {
                 continue;
             }
             if ws.guard().folder(&folder).ok().as_ref() == Some(&folder) {

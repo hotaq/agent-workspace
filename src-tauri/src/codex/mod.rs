@@ -41,7 +41,8 @@ pub use protocol::*;
 pub use threads::*;
 
 /// The Codex version whose app-server schema this module was written against. When it moves, check that Codex still
-/// makes version 7 thread ids: `made_for_claude` (chat/botdelete.rs) relies on it (I63).
+/// makes version 7 thread ids: `made_for_claude` (chat/botdelete.rs) relies on it (I63). Before changing it, also run
+/// `cargo test real_codex_sandbox -- --ignored`: the folder profile relies on how this Codex turns globs into rules.
 pub const CODEX_VERSION: &str = "0.169.0";
 /// A reasonable limit for one question.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);

@@ -1,0 +1,79 @@
+// S34: the page and its three commands: a run that goes on while the page is closed, cancel, failure, Open note.
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { click } from "../../lib/test/chat-harness.tsx";
+import type { Api } from "../chat/chat.ts";
+import { LinksScreen, type LinksShelf } from "./LinksScreen.tsx";
+import type { LinksData, RunItem } from "./model.ts";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const ITEMS: RunItem[] = [
+  { ref: "i1", kind: "memory", scope: "all", note: { id: "a", text: "Use metric units." } },
+  { ref: "i2", kind: "memory", scope: "all", note: { id: "b", text: "Use imperial units." } },
+  { ref: "i3", kind: "note", id: "n-1", folder: "Study", title: "Units", text: "Metric.", chars: 7, rev: "r" },
+  { ref: "i4", kind: "note", id: "n-2", folder: "Study", title: "Plan", text: "Read.", chars: 5, rev: "r" },
+];
+const BEFORE: LinksData = { engine: "codex", items: ITEMS, over: 0, otherEngine: 0, result: null };
+const AFTER: LinksData = { ...BEFORE, result: { at: Date.now(), items: ITEMS, over: 0, otherEngine: 0, cards: [{ kind: "conflict", refs: ["i1", "i3"], why: "They disagree.", draft: null }] } };
+
+let root: Root;
+let host: HTMLDivElement;
+let shelf: LinksShelf;
+let asked: { cmd: string; yes: (v: unknown) => void; no: (e: unknown) => void }[];
+const api = { invoke: (cmd: string) => new Promise((yes, no) => asked.push({ cmd, yes, no })) } as unknown as Api;
+const answer = (cmd: string, value: unknown, fail = false) => act(async () => {
+  const at = asked.findIndex((a) => a.cmd === cmd);
+  const [a] = asked.splice(at, 1);
+  (fail ? a.no : a.yes)(value);
+});
+const onOpenNote = vi.fn();
+const open = () => act(async () => root.render(<LinksScreen api={api} shelf={shelf} bots={[]} onOpenNote={onOpenNote} behind={false} narrow={false} onClose={() => {}} />));
+const $ = (sel: string) => host.querySelector<HTMLElement>(sel);
+beforeEach(() => {
+  asked = [];
+  shelf = { data: null, running: false, asked: 0, dismissed: new Set() };
+  host = document.createElement("div"); document.body.append(host); root = createRoot(host);
+});
+afterEach(async () => { await act(async () => root.unmount()); host.remove(); onOpenNote.mockClear(); });
+
+test("a run goes on while the page is closed, and its cards are there on the way back", async () => {
+  await open();
+  await answer("links_view", BEFORE);
+  await click($(".lk-run .act"));
+  expect(asked.map((a) => a.cmd)).toEqual(["links_run"]);
+  await act(async () => root.render(<div />));
+  await answer("links_run", AFTER);
+  await open();
+  expect($(".lk-card")!.textContent).toContain("They disagree.");
+  // an old view answering after a newer run never takes the result away
+  await answer("links_view", AFTER);
+  await click($(".lk-card .lk-x"));
+  expect($(".lk-card")).toBeNull();
+  expect($(".lk-say h3")!.textContent).toBe("No suggestions left");
+});
+test("cancel is no error; a failure says why and Try again runs once more", async () => {
+  await open();
+  await answer("links_view", BEFORE);
+  await click($(".lk-run .act"));
+  await click($(".lk-run .quiet"));
+  await answer("links_cancel", null);
+  await answer("links_run", { kind: "links_cancelled", message: "cancelled" }, true);
+  expect($("[role=alert]")).toBeNull();
+  await click($(".lk-run .act"));
+  await answer("links_run", { kind: "links_timeout", message: "secret words of a log" }, true);
+  expect($("[role=alert]")!.textContent).toContain("The request timed out after 2 minutes.");
+  expect(host.textContent).not.toContain("secret words");
+  await click($("[role=alert] button"));
+  expect(asked.map((a) => a.cmd)).toEqual(["links_run"]);
+});
+test("when nothing can be read the page says so and reads again on Try again", async () => {
+  await open();
+  await answer("links_view", { kind: "memory_unavailable", message: "x" }, true);
+  expect($("[role=alert]")!.textContent).toContain("Couldn’t read your memories and notes.");
+  await click($("[role=alert] button"));
+  await answer("links_view", AFTER);
+  await click($(".lk-card .lk-acts button"));
+  expect(onOpenNote).toHaveBeenCalledWith("n-1");
+});

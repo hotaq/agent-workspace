@@ -8,7 +8,8 @@ import "../styles/app.css";
 import { B } from "../copy/bots.ts";
 import { T } from "../copy/strings.ts";
 import { BackButton, BotList, type BotRowData, BotsTop } from "../features/bots/BotsLook.tsx";
-import type { ItemLink, LinkBot, LinkFilter, LinkGroup, LinkItem, LinksLookProps, Spots } from "../features/links/LinksLook.tsx";
+import { groupLayout, layout } from "../features/links/layout.ts";
+import type { ItemLink, LinkBot, LinkFilter, LinkGroup, LinkItem, LinksLookProps } from "../features/links/LinksLook.tsx";
 import { LinksPage } from "../features/links/LinksPage.tsx";
 import { Glyph } from "../ui/icons.tsx";
 
@@ -60,9 +61,11 @@ const LINKS: ItemLink[] = [
   { id: "x1", kind: "idea", refs: ["i9", "i12"], draft: "Chapter 2 sources: Lee 2021 (120 people) and Ortiz 2023 (80) disagree on sample size." },
   ...([["i3", "i13"], ["i5", "i9"], ["i6", "i9"], ["i9", "i12"], ["i7", "i11"]] as const).map((refs, n): ItemLink => ({ id: `r${n}`, kind: "related", refs: [...refs] })),
 ];
-const SPOTS: Spots = { i3: [66, 12], i4: [86, 27], i13: [60, 36], i8: [36, 24], i10: [40, 48], i5: [16, 42], i6: [16, 64], i9: [40, 62], i12: [24, 80], x1: [52, 74], i7: [84, 48], i14: [58, 54], i15: [76, 80], i11: [84, 65] };
-const GROUPS: LinkGroup[] = [{ id: "g1", name: "Thesis", count: 46, at: [22, 32] }, { id: "g2", name: "demo-app", count: 61, at: [70, 26] }, { id: "g3", name: "Travel", count: 22, at: [74, 74] }, { id: "g4", name: "Cooking", count: 18, at: [36, 78] }];
-const GROUP_LINKS: [string, string][] = [["g1", "g2"], ["g2", "g3"], ["g1", "g4"]];
+/** 200 read items, grouped by where they are; the numbers count what was read, not the 40 left out */
+const PLACES = ([["all", "All chats", 70], ["review", "Code review", 46], ["study", "Study", 52], ["work", "Work", 32]] as const);
+const GROUP_PLACES = groupLayout(PLACES.length);
+const GROUPS: LinkGroup[] = PLACES.map(([id, name, count], n) => ({ id, name, count, at: GROUP_PLACES.at[n] }));
+const GROUP_LINKS: [string, string][] = [["all", "review"], ["all", "work"], ["all", "study"]];
 /** 200+ items: the same few cards again, as many as a run may return */
 const MANY: ItemLink[] = [
   ...(["conflict", "duplicate", "stale", "idea"] as const).flatMap((kind) => {
@@ -71,21 +74,21 @@ const MANY: ItemLink[] = [
   }),
   ...Array.from({ length: 120 }, (_, n): ItemLink => ({ id: `rel${n}`, kind: "related", refs: ["i5", "i9"] })),
 ];
-const IN_GROUP: Record<string, string[]> = { g1: ["i5", "i6", "i9", "i12", "x1"], g2: ["i3", "i4", "i8", "i10", "i13"], g3: ["i7", "i11", "i14", "i15"], g4: [] };
+const IN_GROUP: Record<string, string[]> = { all: ["i1", "i2", "i6", "i8"], review: ["i3", "i4"], study: ["i9", "i12"], work: ["i10", "i13"] };
 
 const RUN = { engine: "Codex", counts: { memories: 8, notes: 7, reads: 15 }, bots: ROWS } as const;
 const LAST = { when: "today 9:42" };
-const DATA = { links: LINKS, spots: SPOTS, unlinked: 2 };
+const DATA = { links: LINKS, unlinked: 2 };
 const STATES: Record<string, LinksLookProps> = {
   results: { ...RUN, ...DATA, last: LAST },
   few: { ...RUN, counts: { memories: 2, notes: 1, reads: 3 } },
   zero: { ...RUN, counts: { memories: 0, notes: 0, reads: 0 } },
   never: RUN,
-  running: { ...RUN, spots: Object.fromEntries(Object.entries(SPOTS).filter(([id]) => id !== "x1")), running: true, last: LAST },
+  running: { ...RUN, running: true, last: LAST },
   none: { ...RUN, last: { ...LAST, items: 15 } },
   error: { ...RUN, ...DATA, last: LAST, error: { when: "10:05", reason: "The request timed out after 2 minutes." } },
   "error-first": { ...RUN, error: { when: "10:05", reason: "The request timed out after 2 minutes." } },
-  large: { ...RUN, counts: { memories: 90, notes: 150, reads: 200 }, links: MANY, last: { ...LAST, read: 200, of: 240 }, groups: GROUPS, groupLinks: GROUP_LINKS, unlinked: 93 },
+  large: { ...RUN, counts: { memories: 90, notes: 110, reads: 200 }, links: MANY, last: { ...LAST, read: 200, of: 240 }, groups: GROUPS, groupLinks: GROUP_LINKS, mapHeight: GROUP_PLACES.height, unlinked: 93 },
   "left-one": { ...RUN, ...DATA, last: LAST, leftOut: 1 },
   "left-many": { ...RUN, ...DATA, last: LAST, leftOut: 12 },
   dismissed: { ...RUN, ...DATA, links: LINKS.filter((l) => l.kind === "related"), dismissed: 5, last: LAST },
@@ -100,18 +103,18 @@ function Sample() {
   const start = STATES[state] ?? STATES.results;
   const [gone, setGone] = useState<string[]>([]);
   const [running, setRunning] = useState(!!start.running);
-  const [group, setGroup] = useState<string | null>(state === "group" ? "g1" : null);
+  const [group, setGroup] = useState<string | null>(state === "group" ? "study" : null);
   const [filter, setFilter] = useState<LinkFilter>({ bot: state === "nomatch" ? "cooking" : null, scope: "both" });
   const fits = (ref: string) => {
     const { kind, where } = ITEMS[ref];
     return (filter.scope === "both" || filter.scope === kind) && (!filter.bot || where === "all" ? !filter.bot || filter.bot !== "cooking" : "bot" in where && where.bot.id === filter.bot);
   };
-  const inGroup = (l: ItemLink) => group === null || l.refs.every((r) => IN_GROUP[group].includes(r));
+  const inGroup = (l: ItemLink) => group === null || l.refs.some((r) => IN_GROUP[group].includes(r));
   const links = start.links?.filter((l) => !gone.includes(l.id) && l.refs.some(fits) && inGroup(l));
-  const spots = group === null ? start.spots : Object.fromEntries(Object.entries(SPOTS).filter(([id]) => IN_GROUP[group].includes(id)));
+  const map = running ? layout([], Object.keys(ITEMS), 8, 40) : layout(links ?? []);
   return (
     <LinksPage behind={false} narrow={narrow} onClose={no} toolbar={narrow ? <BackButton onBack={no} /> : undefined}
-      {...start} items={ITEMS} links={links} spots={spots} group={group} unlinked={group === null ? start.unlinked : 0} dismissed={(start.dismissed ?? 0) + gone.length} running={running} filter={filter} onFilter={setFilter}
+      {...start} items={ITEMS} links={links} {...((start.groups && group === null) ? {} : { spots: map.spots, mapHeight: map.height })} group={group} unlinked={group === null ? start.unlinked : 0} dismissed={(start.dismissed ?? 0) + gone.length} running={running} filter={filter} onFilter={setFilter}
       onGroup={start.groups && setGroup} onFind={() => setRunning(true)} onCancel={() => setRunning(false)} onRetry={() => setRunning(true)} onDismiss={(id) => setGone([...gone, id])} onOpenNote={no} />
   );
 }

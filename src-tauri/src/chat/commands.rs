@@ -90,23 +90,49 @@ pub async fn chat_new<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>
     let own_effort = own.effort.clone().filter(|_| same && model.is_none()); // a model the owner names drops the bot's level
     // a Claude chat must name its model: Sonnet when neither the owner nor the bot does
     let model = model.or_else(|| own_model.clone()).or_else(|| (claude && fresh).then(|| crate::engine::claude::protocol::MODELS[1].to_owned()));
-    // F1: the owner's folder, else the bot's (same guard; refused or held elsewhere: none, and why), else none. A bot chat
-    // never takes `last`, which is the newest folder of any chat
-    let own_folder = own.folder.clone().filter(|_| fresh && folder.is_none() && no_folder != Some(true));
+    // F1: the owner's folder, else the bot's project folder, else (S35) the bot's own, made now (same guard; refused or held
+    // elsewhere: none, and why). A bot chat never takes `last`, which is the newest folder of any chat
+    let wants = fresh && folder.is_none() && no_folder != Some(true);
+    let mut own_folder = own.folder.clone().filter(|_| wants);
+    let project = own_folder.is_some();
+    let mut skipped = None;
+    if wants && !project {
+        let (c, id) = (chats.clone(), bot.clone());
+        match work(move || c.bots().ok_or_else(crate::bots::unavailable)?.home_folder(&id)).await {
+            Ok(home) => own_folder = home,
+            Err(why) if why.kind == "bot_folder" => skipped = Some(why),
+            Err(e) => return Err(e),
+        }
+    }
     let from_bot = own_folder.is_some();
     let made = chat_made(app.clone(), state.clone(), folder.or(own_folder), None, engine.clone(), model.clone(), retry_sign_in, replace.clone(), Some(bot.clone())).await;
-    let made = match made {
-        Err(why) if from_bot && matches!(why.kind, "folder_refused" | "folder_in_use") => NewChat { folder_skipped: Some(why), ..chat_made(app, state, None, None, engine, model.clone(), retry_sign_in, replace, None).await? },
+    let mut made = match made {
+        Err(why) if from_bot && matches!(why.kind, "folder_refused" | "folder_in_use") => {
+            // the screen has words for a project folder's own refusal; for the bot's own folder the reason is one of five
+            let why = if project { why } else { crate::bots::no_home(if why.kind == "folder_in_use" { "in_use" } else { "make" }, None) };
+            NewChat { folder_skipped: Some(why), ..chat_made(app, state, None, None, engine, model.clone(), retry_sign_in, replace, None).await? }
+        }
         made => made?,
     };
-    let (c, id) = (chats.clone(), made.chat.clone());
-    if let Err(e) = work(move || c.bots().ok_or_else(crate::bots::unavailable)?.bind(&id, &bot).map_err(|e| crate::bots::payload(&e))).await {
-        // never a chat left as Default: the new chat is let go, and its id is never returned. When its index row cannot be removed
-        // (I4), that is said: the chat stays in the list and the owner can delete it. It has no bot then (a plain chat), except
-        // when `assign.json` was written and `mcp.json` was not: that one is the bot's chat with no server (I27).
-        let id = made.chat;
-        let gone = work(move || Ok(chats.discard_new(&id))).await.unwrap_or(false);
-        return Err(if gone { e } else { crate::bots::payload_chat_left() });
+    made.folder_skipped = made.folder_skipped.or(skipped);
+    let (c, id, of) = (chats.clone(), made.chat.clone(), bot.clone());
+    let bound = work(move || {
+        let bots = c.bots().ok_or_else(crate::bots::unavailable)?;
+        bots.bind(&id, &of).map_err(|e| crate::bots::payload(&e))?;
+        Ok(bots.homes().ok().and_then(|mut all| all.remove(&of)))
+    })
+    .await;
+    match bound {
+        // S35: the screen is told when the folder is the bot's own
+        Ok(home) => made.own_folder = made.folder.is_some() && made.folder == home,
+        Err(e) => {
+            // never a chat left as Default: the new chat is let go, and its id is never returned. When its index row cannot be removed
+            // (I4), that is said: the chat stays in the list and the owner can delete it. It has no bot then (a plain chat), except
+            // when `assign.json` was written and `mcp.json` was not: that one is the bot's chat with no server (I27).
+            let id = made.chat;
+            let gone = work(move || Ok(chats.discard_new(&id))).await.unwrap_or(false);
+            return Err(if gone { e } else { crate::bots::payload_chat_left() });
+        }
     }
     // S33: the new chat was told its notes before its bot was known: it is told again, with the bot's own memories, before its first message
     chats.told_again(&made.chat);

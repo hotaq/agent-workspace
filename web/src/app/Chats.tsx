@@ -8,9 +8,9 @@ import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import { flushSync } from "react-dom";
 import type { BotColour } from "../features/bots/BotAvatar.tsx";
 import { BotCreate, CLAUDE_DEFAULT } from "../features/bots/BotCreate.tsx";
-import { BotHead, BotList, BotsTop, ChatOwner, type BotTab } from "../features/bots/BotsLook.tsx";
+import { BotHead, BotList, type BotRowData, BotsTop, ChatOwner, type BotTab } from "../features/bots/BotsLook.tsx";
 import type { Folder, FolderEdit } from "../features/bots/BotFolders.tsx";
-import { type Bot, type BotListing, DEFAULT_BOT, botChats, botOf, botRows, refusedFile, shownBots } from "../features/bots/listing.ts";
+import { type Bot, type BotListing, type Deletion, DEFAULT_BOT, botChats, botOf, botRows, refusedFile, shownBots } from "../features/bots/listing.ts";
 import { B } from "../copy/bots.ts";
 import { ChatPane, type Phase } from "./ChatPane.tsx";
 import { ManagedChatRow, archivedChats, type EditChat } from "../features/chats/ManageChat.tsx";
@@ -30,6 +30,9 @@ import { FAILED_NOTE, LOADING_NOTE, type Paging, fieldKey, noMatchNote, searchKe
 const NotesPage = lazy(() => import("../features/notes/NotesPage.tsx").then((m) => ({ default: m.NotesPage })));
 /** The Settings page (S27 PR 2) is a chunk of its own too, loaded when the Settings button is first pressed */
 const SettingsPage = lazy(() => import("../features/settings/SettingsPage.tsx").then((m) => ({ default: m.SettingsPage })));
+
+/** The Bot settings page (S33 PR 8c), a chunk of its own as well */
+const BotSettings = lazy(() => import("../features/bots/BotSettings.tsx").then((m) => ({ default: m.BotSettings })));
 
 /** The screen keeps the turns of at most this many chats (S8 "Screen cap") */
 export const MAX_PANES = 5;
@@ -296,7 +299,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
   const botGen = useRef(0);
   /** Bots the owner made (Default is not one) */
   const ownBots = (l: BotListing | null) => (l?.bots ?? []).filter((b) => b.id !== DEFAULT_BOT && !b.deleting);
-  const hasBots = ownBots(listing).length > 0;
+  const hasBots = (listing?.bots ?? []).some((b) => b.id !== DEFAULT_BOT);
   /** A refused file that is not bots.json: no one knows whose a chat is, so every chat is under one row */
   const allChats = listing?.unsafe !== undefined && listing.unsafe !== "bots.json";
   const botFor = (r: { bot?: string }) => (allChats ? DEFAULT_BOT : botOf(r));
@@ -336,8 +339,22 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
   const [settingsOpen, setSettingsOpen] = useState(false);
   const settingsButton = useRef<HTMLButtonElement>(null);
   const settingsReturn = useRef<boolean | null>(null);
-  const page = memory !== null || notesOpen || settingsOpen || creating;
+  /** S33 PR 8c: the bot whose settings page is open, and the deletes asked in this run */
+  const [botPage, setBotPage] = useState<string | null>(null);
+  const botPageRef = useRef(botPage);
+  botPageRef.current = botPage;
+  const [deletions, setDeletions] = useState<Record<string, Deletion>>({});
+  const leaveGuard = useRef<(() => Promise<boolean>) | null>(null);
+  /** Out of the bot's settings page, once what is typed there is saved; a refused field keeps the page */
+  const leaving = (go: () => void) => {
+    if (!leaveGuard.current) return go();
+    void leaveGuard.current().then((ok) => ok && go());
+  };
+  const leavingRef = useRef(leaving);
+  leavingRef.current = leaving;
+  const page = memory !== null || notesOpen || settingsOpen || creating || botPage !== null;
   const openCreate = () => {
+    setBotPage(null);
     setMemory(null);
     setNotesOpen(false);
     setSettingsOpen(false);
@@ -352,6 +369,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
     setCreating(false);
   };
   const openSettings = () => {
+    setBotPage(null);
     setMemory(null);
     setNotesOpen(false);
     setCreating(false);
@@ -366,6 +384,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
     setSettingsOpen(false);
   };
   const openNotes = () => {
+    setBotPage(null);
     setMemory(null);
     setSettingsOpen(false);
     setCreating(false);
@@ -380,6 +399,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
     setNotesOpen(false);
   };
   const openMemory = (folder: string | null, chat?: string) => {
+    setBotPage(null);
     setNotesOpen(false);
     setSettingsOpen(false);
     setCreating(false);
@@ -396,6 +416,29 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
     returnToMemoryIcon(showRing);
     setMemory(null);
   };
+  const openBotSettings = (id: string) => {
+    setMemory(null);
+    setNotesOpen(false);
+    setSettingsOpen(false);
+    setCreating(false);
+    setPanel(false);
+    setBotPage(id);
+    closeSearch();
+    if (narrow) setListShown(false);
+  };
+  const focusBotRow = (id: string, showRing: boolean) => {
+    const row = [...(listRef.current?.querySelectorAll<HTMLElement>("[data-bot]") ?? [])].find((e) => e.dataset.bot === id);
+    if (row) focusWithDeferredRing(row, { showRing, preventScroll: false });
+  };
+  const closeBotPage = (showRing: boolean) => leaving(() => {
+    const id = botPageRef.current!;
+    closeSearch();
+    flushSync(() => {
+      setListShown(true);
+      setBotPage(null);
+    });
+    focusBotRow(id, showRing);
+  });
   /** The list button in the open chat's header */
   const toggleRef = useRef<HTMLButtonElement>(null);
   /** The list was hidden while focus was in it: focus goes to the list button once it is drawn */
@@ -573,14 +616,16 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
     ?? listing?.bots.find((b) => b.latest?.chat === chat)?.latest;
   /** Opens `chat` (a row) or a new chat (`null`) of `botId`, else of the open chat's bot */
   const show = (chat: string | null, title?: string, keepDrawer = false, botId?: string) => {
-    if (!keepDrawer) { setMemory(null); setNotesOpen(false); setSettingsOpen(false); setCreating(false); setPanel(false); }
+    if (!keepDrawer) { setMemory(null); setNotesOpen(false); setSettingsOpen(false); setCreating(false); setBotPage(null); setPanel(false); }
     let list = panesRef.current;
     const current = list.find((p) => p.key === open);
     const row = chat === null ? undefined : knownRow(chat);
     // I46: a refused assign.json hides whose chats are whose, but the open chat knows its bot: ask for that bot (Rust
     // refuses it), never make the new chat Default's
     const own = chat === null && allChats ? current?.bot : undefined;
-    const bot = chat !== null ? botFor(row ?? {}) : own ?? botId ?? (current ? botFor(current) : DEFAULT_BOT);
+    const asked = chat !== null ? botFor(row ?? {}) : own ?? botId ?? (current ? botFor(current) : DEFAULT_BOT);
+    // a bot being deleted takes no new chat: New chat is Default's then
+    const bot = chat === null && listingRef.current?.bots.find((b) => b.id === asked)?.deleting ? DEFAULT_BOT : asked;
     // one new chat Codex has not saved at a time for each bot (S9, Engineering Lead): New chat or ⌘N goes back to it
     const unsaved = list.find((p) => !p.saved && p.opening === undefined && botFor(p) === bot);
     const resetClaude = chat === null && bot === DEFAULT_BOT && unsaved && !unsaved.sent && (unsaved.claude || unsaved.claudeSetup);
@@ -739,20 +784,77 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
     const read = new Set(panesRef.current.flatMap((p) => (p.saved && p.chat && p.chat !== ended && phasesRef.current[p.key] === "working" ? [p.chat] : [])));
     if (onScreenRef.current) read.add(onScreenRef.current);
     const marks = ownBots(listingRef.current).length > 0 ? [...read] : [];
-    Promise.allSettled(marks.map((chat) => api.invoke("bot_seen", { chat })))
+    return Promise.allSettled(marks.map((chat) => api.invoke("bot_seen", { chat })))
       .then(() => api.invoke<BotListing>("bot_list"))
       .then((l) => {
-        if (mine !== botGen.current || !appMounted.current || !Array.isArray(l?.bots)) return;
+        if (mine !== botGen.current || !appMounted.current || !Array.isArray(l?.bots)) return false;
         if (listingRef.current && listingRef.current.unsafe !== l.unsafe) latestReload.current();
         listingRef.current = l;
         setListing(l);
         setListFailed(false);
-      }, () => { if (mine === botGen.current && appMounted.current) setListFailed(true); });
+        return true;
+      }, () => { if (mine === botGen.current && appMounted.current) setListFailed(true); return false; });
   }, [api]);
-  const pin = (bot: string, pinned: boolean) => {
-    api.invoke<string[]>("bot_pin", { bot, pinned }).then(
-      (pins) => Array.isArray(pins) && setListing((l) => l && { ...l, pins }),
-      () => loadBots(),
+  const pin = (bot: string, pinned: boolean) => api.invoke<string[]>("bot_pin", { bot, pinned }).then(
+    (pins) => {
+      if (Array.isArray(pins)) setListing((l) => l && { ...l, pins });
+      return true;
+    },
+    () => {
+      void loadBots();
+      return false;
+    },
+  );
+  /** `bot_save` answered: the row follows at once, then Rust's list */
+  const onBotSaved = (made: Bot) => {
+    setListing((l) => l && { ...l, bots: l.bots.map((b) => (b.id === made.id ? { ...made, latest: b.latest, chats: b.chats, unread: b.unread } : b)) });
+    void loadBots();
+  };
+  /** The panes of a bot being deleted go: Rust has closed their sessions, and it takes no more messages */
+  const dropBotPanes = (bot: string) => {
+    const mine = panesRef.current.filter((p) => p.bot === bot);
+    if (mine.length === 0) return;
+    for (const pane of mine) {
+      gone.current.add(pane.key);
+      released.current.add(pane.key);
+      chatOfKey.current.delete(pane.key);
+      sentText.current.delete(pane.key);
+      if (pane.chat) drafts.current.delete(pane.chat);
+    }
+    panesRef.current = panesRef.current.filter((p) => p.bot !== bot);
+    setPanes(panesRef.current);
+    if (mine.some((p) => p.key === openRef.current)) latest.current(null, undefined, true, DEFAULT_BOT);
+  };
+  const deleteBot = (bot: string) => {
+    setDeletions((all) => ({ ...all, [bot]: { busy: true, codex: all[bot]?.codex } }));
+    api.invoke<{ deleted: boolean; chatsLeft: number; why: string[] }>("bot_delete", { bot }).then(
+      (r) => {
+        dropBotPanes(bot);
+        if (!r.deleted) {
+          // once said, the Codex line stays until the delete is finished (I71, I77)
+          setDeletions((all) => ({ ...all, [bot]: { left: r.chatsLeft, why: r.why, codex: all[bot]?.codex || r.why.includes("not_listed") } }));
+          latestReload.current(); // some of its chats are gone
+          void loadBots();
+          return;
+        }
+        const onPage = botPageRef.current === bot;
+        flushSync(() => {
+          setDeletions(({ [bot]: _, ...rest }) => rest);
+          setListing((l) => l && { ...l, bots: l.bots.filter((b) => b.id !== bot), pins: l.pins.filter((p) => p !== bot) });
+          listingRef.current = listingRef.current && { ...listingRef.current, bots: listingRef.current.bots.filter((b) => b.id !== bot) };
+          if (onPage) {
+            setBotPage(null);
+            setListShown(true);
+          }
+        });
+        latestReload.current();
+        void loadBots();
+        if (!onPage) return;
+        latest.current(null, undefined, true, DEFAULT_BOT);
+        focusBotRow(DEFAULT_BOT, false);
+      },
+      // nothing changed, or it stopped half way: the list says which (the bot's "deleting" mark), if it can be read
+      () => void loadBots().then((checked) => setDeletions((all) => ({ ...all, [bot]: { failed: true, checked, codex: all[bot]?.codex } }))),
     );
   };
   /** One folder change. The list moves when Rust has written it; a refusal leaves it as it was, and `BotList` says so */
@@ -869,7 +971,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
       if (mod && !e.shiftKey && !e.altKey && (e.key === "n" || e.key === "N")) {
         e.preventDefault();
         setArchiveView(false);
-        latest.current(null);
+        leavingRef.current(() => latest.current(null));
       } else if (mod && !e.shiftKey && !e.altKey && (e.key === "f" || e.key === "F")) {
         // the search field: the list is shown first (the drawer opens at ≤ 560 px); in the field, the field selects
         e.preventDefault();
@@ -1140,24 +1242,26 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
 
   // the bots. Before the first one, Default's count is the screen's own marks (Rust is not told what was read, I35)
   const closedFolders = [{ id: "", closed: false }, ...(listing?.folders ?? [])].filter((f) => folded[f.id] ?? f.closed).map((f) => f.id);
-  const bots = botRows(listing, (bot) => chatsOf(bot)[0], now).map((b) => {
+  const bots = botRows(listing, (bot) => chatsOf(bot)[0], now, (id) => "busy" in (deletions[id] ?? {})).map((b) => {
     const mine = panes.filter((p) => botFor(p) === b.id);
     const needs = mine.some((p) => asking[p.key]);
     const working = mine.some((p) => phases[p.key] === "working" && !asking[p.key]);
     return { ...b, needs, working, ...(!hasBots && { unread: marked.length }) };
   });
   // M1, I32: a bot not in the list is never called Default: no name until `bot_list` answers, then "Unknown bot"
-  const rowOf = (id: string) => bots.find((b) => b.id === id)
+  const rowOf = (id: string): BotRowData => bots.find((b) => b.id === id)
     ?? (allChats ? bots[0]! : { id, name: listing || listFailed ? B.unknownBot : "", role: "", colour: 8 as BotColour });
   const head = rowOf(curBot);
+  const shownSettings = botPage === null ? undefined : shownBots(listing).find((b) => b.id === botPage);
   const botHits = hasBots ? bots.filter((b) => searchKey(`${b.name} ${b.role}`).includes(searchKey(query))) : [];
   /** A bot's row: its newest chat (one it has sent to and Codex has not saved is newer), else a new one */
-  const openBot = (id: string) => {
+  const openBot = (id: string) => leaving(() => {
+    if (rowOf(id).gone) return openBotSettings(id); // only the delete box is left of it
     const waiting = unsaved.some((p) => p.sent && botFor(p) === id);
     const newest = waiting ? undefined : chatsOf(id)[0];
     setArchiveView(false);
     show(newest?.chat ?? null, newest?.title, false, id);
-  };
+  });
   /** From the Chats panel: the panel goes, focus goes to the chat */
   const openFromPanel = (close: () => void, chat: string | null, title?: string) => {
     close();
@@ -1266,7 +1370,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
             if (searchKey(text) !== "") return setQuery(text);
             clearSearch(text);
             if (text === "") searchRef.current?.focus(); // × is gone once the field is empty
-          }} onNew={openCreate} creating={creating} canCreate={listing?.unsafe === undefined && !listing?.broken.includes("mcp.json")} field={searchRef} onFieldKey={onFieldKey}>
+          }} onNew={() => leaving(openCreate)} creating={creating} canCreate={listing?.unsafe === undefined && !listing?.broken.includes("mcp.json")} field={searchRef} onFieldKey={onFieldKey}>
             {/* hides the list as ⌘\ does, and closes the drawer as the scrim does */}
             <button type="button" className="icon list-hide" aria-label={T.list.hide} title={T.list.hideTitle} onMouseDown={keepFocus} onClick={hideList}>
               {PANEL_ICON}
@@ -1286,12 +1390,12 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
               <button type="button" className="act" onClick={retryFolders}>{T.error.retry}</button>
             </div>
           )}
-          <BotList bots={bots} current={page ? null : curBot} tab={tab} unsafe={refusedFile(listing)} hidden={listing?.hidden} broken={listing?.broken} failed={listFailed} loading={!listing}
-            onTab={setTab} onOpen={openBot} onPin={pin} onRetry={() => loadBots()} folders={listing?.folders} closed={closedFolders} onFold={fold} onFolder={editFolders}
+          <BotList bots={bots} current={botPage ?? (page ? null : curBot)} tab={tab} unsafe={refusedFile(listing)} hidden={listing?.hidden} broken={listing?.broken} failed={listFailed} loading={!listing}
+            onTab={setTab} onOpen={openBot} onPin={(id, pinned) => void pin(id, pinned)} onSettings={listing ? (id) => leaving(() => openBotSettings(id)) : undefined} onRetry={() => void loadBots()} folders={listing?.folders} closed={closedFolders} onFold={fold} onFolder={editFolders}
             found={found.on ? { bots: botHits, chats: <>
               {found.note === "loading" && listState === "ok" && <p className="list-note">{LOADING_NOTE}</p>}
               {found.note === "no_match" && botHits.length === 0 && <p className="list-note">{foldersShort ? T.search.noMatchShort(query) : hasBots ? B.noMatch(query) : noMatchNote(query)}</p>}
-              {dated(found.rows, (r) => chatRow(r, false, () => show(r.chat, r.title), (hasBots || botFor(r) !== DEFAULT_BOT) && rowOf(botFor(r)).name !== "" && <ChatOwner bot={rowOf(botFor(r)).name} />))}
+              {dated(found.rows, (r) => chatRow(r, false, () => leaving(() => show(r.chat, r.title)), (hasBots || botFor(r) !== DEFAULT_BOT) && rowOf(botFor(r)).name !== "" && <ChatOwner bot={rowOf(botFor(r)).name} />))}
               {found.note === "failed" && typeof listState !== "object" && (
                 <div className="list-note" role="alert">
                   <p>{FAILED_NOTE}</p>
@@ -1302,16 +1406,16 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
           <p className="sr" role="status">{foldersShort && found.note === "no_match" ? T.search.noMatchShort(query) : found.status}</p>
           <div className="chats-bottom">
             <button type="button" ref={memoryButton} className="icon memory-entry" aria-label="Memory" title="Memory"
-              aria-current={memory ? "page" : undefined} onClick={() => openMemory(openPane?.folder ?? null, openPane?.chat ?? undefined)}>
+              aria-current={memory ? "page" : undefined} onClick={() => leaving(() => openMemory(openPane?.folder ?? null, openPane?.chat ?? undefined))}>
               <Glyph name="file" />
             </button>
             <button type="button" ref={notesButton} className="icon memory-entry notes-entry" aria-label={T.notes.page} title={T.notes.page}
-              aria-current={notesOpen ? "page" : undefined} onClick={openNotes}>
+              aria-current={notesOpen ? "page" : undefined} onClick={() => leaving(openNotes)}>
               <Glyph name="note" />
             </button>
             {allowClaude && (
               <button type="button" ref={settingsButton} className="icon memory-entry notes-entry settings-entry" aria-label={S.page} title={S.page}
-                aria-current={settingsOpen ? "page" : undefined} onClick={openSettings}>
+                aria-current={settingsOpen ? "page" : undefined} onClick={() => leaving(openSettings)}>
                 <Glyph name="settings" />
               </button>
             )}
@@ -1333,6 +1437,19 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
       {settingsOpen && (
         <Suspense fallback={null}>
           <SettingsPage api={api} toolbar={toolbar} behind={narrow && listShown} onClose={closeSettings} />
+        </Suspense>
+      )}
+      {shownSettings && (
+        <Suspense fallback={null}>
+          <BotSettings key={shownSettings.id} api={api} bot={shownSettings} bots={listing!.bots} deletion={deletions[shownSettings.id]} narrow={narrow}
+            toolbar={narrow ? null : toolbar} behind={narrow && listShown} allowClaude={allowClaude} guard={leaveGuard}
+            place={{
+              pinned: listing!.pins.includes(shownSettings.id), pinsFull: bots.filter((b) => b.pinned).length >= 3, maxPins: 3,
+              pin: bots.length > 1 && !listing!.broken.includes("layout.json") ? (pinned) => pin(shownSettings.id, pinned) : undefined,
+              folders: listing!.folders ?? [], in: listing!.folders?.find((f) => f.bots.includes(shownSettings.id))?.id ?? null,
+              move: !listing!.broken.includes("layout.json") ? (folder) => editFolders({ do: "move", bot: shownSettings.id, folder }) : undefined,
+            }}
+            onSaved={onBotSaved} onMemory={() => openMemory(null)} onDelete={() => deleteBot(shownSettings.id)} onClose={closeBotPage} />
         </Suspense>
       )}
     </div>

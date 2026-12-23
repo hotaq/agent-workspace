@@ -11,7 +11,9 @@ use std::collections::BTreeSet;
 const QUIET: Duration = Duration::from_millis(if cfg!(test) { 1_000 } else { 5_000 });
 
 /// A chat with no row and not open: `true` for an id Thoth made for Claude (version 4; Codex 0.169.0 makes version 7).
-/// Such a chat was never sent to, so Codex has nothing of it and need not be asked.
+/// Codex is not asked about such a chat. It was never sent to, with one exception (I71): a chat that changed engine,
+/// whose first delete removed the row and then answered `not_listed`; the screen says at that answer that a part may be
+/// left in Codex.
 fn made_for_claude(id: &str) -> bool {
     id.as_bytes().get(14) == Some(&b'4')
 }
@@ -138,7 +140,7 @@ impl Chats {
         };
         // Which way it is deleted: `Some(archived)` by `manage`, `None` there is only our own memory of it to drop
         let archived = if claude {
-            row.as_ref().map(|r| r.archived) // no row: it never had a message, so no session file
+            row.as_ref().map(|r| r.archived) // no row: nothing left to delete here (I70, I71: see DL4)
         } else {
             // also with no row: the index is a cache, and a thread it lost is still in Codex
             let hub = self.hub(since)?;

@@ -3467,6 +3467,29 @@ fn s35_a_bot_that_cannot_have_its_folder_gets_a_chat_that_says_why() {
     t.app.state::<Arc<Chats>>().close();
 }
 
+/// I104: the bot's own folder refused for a name says which reason, not that it couldn't be made
+#[cfg(unix)]
+#[test]
+fn i104_a_bots_own_folder_refused_for_a_name_says_which_reason() {
+    for (home, private, why) in [("me", true, "private_name"), ("me{1}", false, "pattern_name")] {
+        let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("mcp"));
+        let t = TestApp::build(|data| {
+            std::fs::create_dir_all(data.join(home)).unwrap();
+            if private {
+                std::fs::create_dir_all(data.join("home")).unwrap();
+                std::fs::create_dir_all(data.join("k[1]")).unwrap();
+                std::os::unix::fs::symlink(data.join("k[1]"), data.join("home/.ssh")).unwrap();
+            }
+            let ws = Workspace::for_tests(&folder.program(), data);
+            let bots = crate::bots::Bots::at(data).with_home(Some(data.join(home)));
+            crate::app_with(mock_builder(), Chats::with_workspace(&hub.program(), data.join("chats"), Some(ws)).with_bots(bots))
+        });
+        let made = t.call("chat_new", json!({ "bot": s35_bot(&t, None) })).unwrap();
+        assert_eq!((made.get("folder"), made["folderSkipped"]["kind"].as_str(), made["folderSkipped"]["why"].as_str()), (None, Some("folder_refused"), Some(why)), "{made}");
+        t.app.state::<Arc<Chats>>().close();
+    }
+}
+
 /// By where the folder is: also a chat there with no bot (the owner's pick, or one that could not be tied to its bot)
 #[test]
 fn s35_any_chat_in_a_bots_folder_gets_no_mcp_server() {

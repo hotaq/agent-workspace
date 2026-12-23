@@ -1023,6 +1023,7 @@ fn s35_a_homes_file_the_app_did_not_write_is_refused_and_left_as_it_is() {
         (one(A, "/elsewhere/x".into()), 0o600),
         (one("default", format!("{bots}/x")), 0o600),
         (json!({ "version": 1, "homes": { A: format!("{bots}/x"), B: format!("{bots}/x") } }).to_string(), 0o600),
+        (json!({ "version": 1, "homes": { A: format!("{bots}/x"), B: format!("{bots}/X") } }).to_string(), 0o600),
         (json!({ "version": 1, "homes": {}, "more": 1 }).to_string(), 0o600),
         (json!({ "version": 2, "homes": {} }).to_string(), 0o600),
         (json!({ "version": 1, "homes": {} }).to_string(), 0o644),

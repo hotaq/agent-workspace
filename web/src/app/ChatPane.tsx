@@ -4,7 +4,7 @@
 import { Fragment, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { T } from "../copy/strings.ts";
 import { DRAG, NO_DRAG } from "./titlebar.ts";
-import { type Answer, type Api, type ErrorPayload, type PiecePayload, type BoxState, type QueuePart, type Seg, type HistoryTurn, type Opened, type SwitchOptions, type Switched, type Handoff, type SteerModes, STEER_DEFAULT, steerModes, NOT_SAVED, RESTARTED, MAX_TEXT_BYTES, QUEUE_SEQ, edited, emptyBox, putBack, queueLines, addPiece, answerParts, answerText, applyParts, endPart, joinBack, PIECE, COMPACTED, byteLength, errorCopy, restartingText, startingText, waitingText, STOPPING_HINT, STOPPING_LONG_MS, stoppingLongText } from "../features/chat/chat.ts";
+import { type Answer, type Api, type ErrorPayload, type PiecePayload, type BoxState, type QueuePart, type Seg, type HistoryTurn, type Opened, type DefaultFolder, type FolderSkipped, type SwitchOptions, type Switched, type Handoff, type SteerModes, STEER_DEFAULT, steerModes, NOT_SAVED, RESTARTED, MAX_TEXT_BYTES, QUEUE_SEQ, edited, emptyBox, putBack, queueLines, addPiece, answerParts, answerText, applyParts, endPart, joinBack, PIECE, COMPACTED, byteLength, errorCopy, restartingText, startingText, waitingText, STOPPING_HINT, STOPPING_LONG_MS, stoppingLongText } from "../features/chat/chat.ts";
 import { ClaudeEmpty, ClosedCard, SignInCard, type SignInPhase } from "../features/claude/ClaudeLook.tsx";
 import { Mark } from "../ui/Brand.tsx";
 import { EngineIcon, ErrGlyph } from "../ui/icons.tsx";
@@ -12,7 +12,7 @@ import { ReplyActions } from "../ui/Copy.tsx";
 import { Markdown, plainText } from "../ui/markdown.tsx";
 import { BotNote } from "../features/bots/BotsLook.tsx";
 import { B } from "../copy/bots.ts";
-import { type ActivityPayload, type Answer as CardAnswerHow, type Card, type ClosedPayload, type Granted, type LogHow, type LogLine, type MemRow, type Row, type TurnEnd, ACTIVITY, APPROVAL, APPROVAL_CLOSED, FOLDER_RESTARTED, addActivity, addCard, baseName, cardView, decisionOf, endSteps, grantedHow, logLine, refusedText, refusedWhy, stepView, type Step } from "../features/folder/folder.ts";
+import { type ActivityPayload, type Answer as CardAnswerHow, type Card, type ClosedPayload, type Granted, type LogHow, type LogLine, type MemRow, type Row, type TurnEnd, ACTIVITY, APPROVAL, APPROVAL_CLOSED, FOLDER_RESTARTED, addActivity, addCard, baseName, cardView, decisionOf, endSteps, grantedHow, logLine, ownWhy, refusedText, refusedWhy, stepView, tilde, type Step } from "../features/folder/folder.ts";
 import { Fold } from "../features/folder/Fold.tsx";
 import { Steps } from "../features/folder/Steps.tsx";
 import { AskCard } from "../features/folder/AskCard.tsx";
@@ -201,8 +201,9 @@ const CLAUDE_OVER = ["context_lost", "closed", "missing", "not_ours", "bad_model
 const REOPEN_STEP_MS = 250;
 const REOPEN_MS = 10_000;
 type ClaudeSetupCommand = "claude_download" | "claude_sign_in";
+const asHome = (a: unknown) => (a && typeof a === "object" ? (a as DefaultFolder) : null);
 
-export function ChatPane({ api, claude: claudePane = false, active = true, opening, draft = "", toolbar, hooks, onMemory, keepListFocus = false, released = false, allowClaude = false, claudeStatus: propClaudeStatus, onClaudeStatus, onRefreshClaude, head, bot }: { /** S33: a bot chat's title row, in the app name's place */ head?: React.ReactNode; /** S33: the chat's bot, when it is not Default */ bot?: { name: string; folder?: string }; allowClaude?: boolean; claudeStatus?: ClaudeStatus | null; onClaudeStatus?: (s: ClaudeStatus) => void; onRefreshClaude?: (force?: boolean) => void; claude?: boolean; api: Api; active?: boolean; opening?: string; draft?: string; toolbar?: React.ReactNode; hooks?: PaneHooks; onMemory?: (folder: string | null) => void; keepListFocus?: boolean; released?: boolean }) {
+export function ChatPane({ api, claude: claudePane = false, active = true, opening, draft = "", toolbar, hooks, onMemory, keepListFocus = false, released = false, allowClaude = false, claudeStatus: propClaudeStatus, onClaudeStatus, onRefreshClaude, head, bot, defaultHome }: { /** S35: this is a Default chat; `path`: Default's own folder, when the bot list has it */ defaultHome?: { path?: string }; /** S33: a bot chat's title row, in the app name's place */ head?: React.ReactNode; /** S33: the chat's bot, when it is not Default */ bot?: { name: string; folder?: string; ownFolder?: string }; allowClaude?: boolean; claudeStatus?: ClaudeStatus | null; onClaudeStatus?: (s: ClaudeStatus) => void; onRefreshClaude?: (force?: boolean) => void; claude?: boolean; api: Api; active?: boolean; opening?: string; draft?: string; toolbar?: React.ReactNode; hooks?: PaneHooks; onMemory?: (folder: string | null) => void; keepListFocus?: boolean; released?: boolean }) {
   const [claudeModel, setClaudeModel] = useState<string | null>(null);
   /** A Claude chat. The list says so (`claudePane`) before `chat_open` names a saved one's model */
   const claude = claudePane || claudeModel !== null;
@@ -284,13 +285,54 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
   const [knownFolder, setKnownFolder] = useState<string | null>(null);
   const [folderErr, setFolderErr] = useState<string | null>(null);
   /** S33: the bot's folder was refused when the chat was made, and why: the chat has none */
-  const [skipped, setSkipped] = useState<{ kind?: string; why?: string } | null>(null);
+  const [skipped, setSkippedState] = useState<FolderSkipped | null>(null);
+  const skippedRef = useRef(skipped);
+  const setSkipped = (why: FolderSkipped | null) => {
+    skippedRef.current = why;
+    setSkippedState(why);
+  };
+  /** S35: the bot's own folder, as a new chat of this pane named it */
+  const [madeOwn, setMadeOwn] = useState<string | null>(null);
+  /** S35: what Rust says of Default's own folder; undefined: not asked yet; null: it has none here */
+  const [dflt, setDfltState] = useState<DefaultFolder | null | undefined>(undefined);
+  const dfltRef = useRef(dflt);
+  const setDflt = (a: DefaultFolder | null) => {
+    dfltRef.current = a;
+    setDfltState(a);
+  };
+  /** S35: the owner chose "No folder" in this new Default chat */
+  const [noHome, setNoHomeState] = useState(false);
+  const noHomeRef = useRef(false);
+  const setNoHome = (no: boolean) => {
+    noHomeRef.current = no;
+    setNoHomeState(no);
+  };
   const [refolding, setRefolding] = useState(false);
   /** Changes when the folder process restarts, a turn ends, or an MCP card closes. */
   const [mcpTick, setMcpTick] = useState(0);
   const refoldingRef = useRef(false);
   // while Codex starts again for this chat (Send again after a timeout) the chip stays as it was until the new status comes
   const mcp = useMcpServers(api, folder !== null && (phase === "ready" || phase === "working") && !refolding ? folder : null, mcpTick, folder !== null && phase === "starting" && !refolding);
+  // S35: the bot's own folder, and Default before its first message
+  const newChat = opening === undefined && turns.length === 0;
+  const ownPath = (defaultHome ? defaultHome.path ?? dflt?.path : bot?.ownFolder) ?? madeOwn;
+  const isOwn = (f: string | null) => f !== null && (f === ownPath || f === madeOwn);
+  const askHome = !!defaultHome && newChat && folderKnown && folder === null && !noHome && !skipped && phase === "ready" && !refolding;
+  useEffect(() => {
+    if (!askHome) return;
+    let gone = false;
+    api.invoke("default_folder", { engine: claude ? "claude" : "codex" }).then(
+      (a) => !gone && setDflt(asHome(a)),
+      () => !gone && setDflt(null),
+    );
+    return () => { gone = true; };
+  }, [api, askHome, claude]); // eslint-disable-line react-hooks/exhaustive-deps -- setDflt only writes
+  /** The chat has no folder yet and its first message will take Default's own */
+  const waitsHome = !!defaultHome && newChat && folderKnown && folder === null && !noHome && !skipped && !!dflt && !dflt.skipped;
+  const notUsed = folder !== null ? null : skipped ?? (defaultHome && newChat && !noHome ? dflt?.skipped : null) ?? null;
+  /** How the empty chat names where it works */
+  const workIn = folder !== null ? (isOwn(folder) ? tilde(folder) : baseName(folder)) : !waitsHome ? null : dflt?.path ? tilde(dflt.path) : T.folder.own.place;
+  const later = waitsHome && !dflt?.path ? T.folder.own.later : undefined;
   /** S10: the folder dialog is open (Rust's; one at a time) */
   const choosing = useRef(false);
   const openingRef = useRef(opening);
@@ -517,6 +559,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
         }
         showFolder(typeof opened?.folder === "string" ? opened.folder : null); // S10: a folder chat's folder
         if (opened?.folderSkipped) setSkipped(opened.folderSkipped);
+        if (opened?.ownFolder && typeof opened.folder === "string") setMadeOwn(opened.folder);
         const isClaude = opened?.engine === "claude";
         if (isClaude) setClaudeModel((opened.model && claudeModelName(opened.model)) || opened.model || T.engine.claude);
         setPhase("ready");
@@ -671,6 +714,11 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
 
   const send = (message: string, retry = false, restarted = false, queued = false) => {
     if (claudeClosed || refoldingRef.current || phaseRef.current !== "ready" || message.trim() === "" || byteLength(message) > MAX_TEXT_BYTES) return false;
+    // S35: Default's first message goes into its own folder, which is made now
+    if (defaultHome && openingRef.current === undefined && turnsRef.current.length === 0 && folderRef.current === null && !noHomeRef.current && !skippedRef.current && dfltRef.current !== null && !dfltRef.current?.skipped) {
+      void goHome(message);
+      return true;
+    }
     const id = ++nextId.current;
     restarted ||= restartNext.current;
     restartNext.current = false;
@@ -964,9 +1012,49 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
     return true;
   };
 
+  /** S35: a chat in Default's own folder takes the place of this one, then the waiting message goes. When the folder
+   *  cannot be made or used nothing is sent: the message is back in the box, with the reason. */
+  const goHome = async (message: string) => {
+    refoldingRef.current = true;
+    setRefolding(true);
+    setFolderErr(null);
+    setPending({ text: message, at: Date.now() });
+    setNow(Date.now());
+    const giveBack = () => {
+      setPending(null);
+      backToBox(message, nextId.current + 1, 0);
+    };
+    try {
+      const home = dfltRef.current ?? asHome(await api.invoke("default_folder", { engine: claude ? "claude" : "codex" }).catch(() => null));
+      if (unmounted.current || closing.current) return;
+      setDflt(home);
+      if (!home) return; // no folder of its own here: the message goes as it is
+      if (home.skipped) {
+        giveBack();
+        return setSkipped(home.skipped);
+      }
+      const model = claude ? CLAUDE_MODELS.find(([, n]) => n === claudeModel)?.[0] : undefined;
+      const r = await api.invoke<{ folder: string | null }>("chat_refolder", { own: true, ...(model ? { model } : {}) });
+      if (unmounted.current) return;
+      ++accountCheck.current;
+      setMadeOwn(r?.folder ?? null);
+      showFolder(r?.folder ?? null);
+      if (!model) checkAccount();
+    } catch (e) {
+      if (unmounted.current || closing.current) return;
+      giveBack();
+      const error = e as ErrorPayload;
+      if (error?.kind === "bot_folder" || error?.kind === "folder_refused") setSkipped(error);
+      else setFolderErr(errorCopy(error?.kind ?? "internal").title);
+    } finally {
+      refoldingRef.current = false;
+      setRefolding(false);
+    }
+  };
+
   /** S10: the chip's pick in a new chat with no message yet: a new chat in that folder (Rust checks it, rule 3);
    *  the old one is let go only once the new one is made, so a refused folder changes nothing */
-  const pickFolder = (pick: FolderPick) => {
+  const pickFolder = (pick: Exclude<FolderPick, "own">) => {
     if (!canRefold()) return;
     const go = (path: string | null) => {
       if (!canRefold()) return; // again after the dialog: a message, another pick or an open may have come meanwhile (Security, #76)
@@ -1012,6 +1100,16 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
         if (!closing.current && !unmounted.current) setFolderErr(e?.path ? refusedText(e.path, e, "codex", folderRef.current) : errorCopy(e?.kind ?? "internal").title);
       },
     );
+  };
+  /** S35: Default's chip also offers its own folder ("own"): the chat then has none until its first message */
+  const onPick = (pick: FolderPick) => {
+    if (defaultHome && pick !== "choose") {
+      if (!canRefold()) return;
+      setSkipped(null);
+      setNoHome(pick === null);
+    }
+    if (pick !== "own") pickFolder(pick);
+    else if (folderRef.current !== null) pickFolder(null);
   };
   /** The chip may move the chat now: a new chat with no message, not opening, no move or dialog under way, and ready
    *  (or Codex failed to start). Read from refs: it is checked again when the dialog comes back. */
@@ -1314,12 +1412,16 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
     setBackError(null);
     setFolderErr(null);
     try {
-      await api.invoke("chat_new_claude", { model: id, ...(swap ? { swap: true } : {}), ...(folder !== null ? { folder } : {}) });
+      // S35: a bot's own folder, had or refused, is asked for again (the other engine may hold it); Default's waits again
+      const home = !!bot && (isOwn(folder) || (folder === null && skipped !== null));
+      const waits = !!defaultHome && isOwn(folder);
+      const made = await api.invoke<{ folder?: string; folderSkipped?: FolderSkipped } | undefined>("chat_new_claude", { model: id, ...(swap || (home && folder !== null) ? { swap: true } : {}), ...(home ? { ownFolder: true } : folder !== null && !waits ? { folder } : {}) });
       if (unmounted.current) return;
       ++accountCheck.current;
       rustTurns.current = lastEnded.current = 0;
       setClaudeModel(name);
-      showFolder(folder);
+      showFolder(home ? made?.folder ?? null : waits ? null : folder);
+      if (home || defaultHome) setSkipped(made?.folderSkipped ?? null);
       setPhase("ready");
       requestAnimationFrame(() => box.current?.focus());
     } catch (e) {
@@ -1344,6 +1446,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
     setRefolding(true);
     setBackError(null);
     try {
+      const home = !!bot && (isOwn(folder) || (folder === null && skipped !== null));
       await api.invoke("chat_new_codex");
       if (unmounted.current) return;
       ++accountCheck.current;
@@ -1352,6 +1455,17 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
       setClaudeStartError(null);
       showSignIn(null);
       showFolder(null);
+      if (home) {
+        // S35: a second step: the text chat above let the Claude one go, so the bot's folder is free for this one
+        try {
+          const made = await api.invoke<{ folder?: string; folderSkipped?: FolderSkipped } | undefined>("chat_refolder", { own: true });
+          if (unmounted.current) return;
+          showFolder(made?.folder ?? null);
+          setSkipped(made?.folderSkipped ?? null);
+        } catch (e) {
+          setFolderErr(errorCopy((e as ErrorPayload)?.kind ?? "internal").title);
+        }
+      } else if (defaultHome) setSkipped(null);
       setPhase("ready");
       checkAccount(); // the Codex chat checks its sign-in as a new one does
       requestAnimationFrame(() => box.current?.focus());
@@ -1630,11 +1744,12 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
             {claudeStartError === "failed" && <p role="alert">{T.claude.startFailed}</p>}
             {backError !== null && <p role="alert">{backError}</p>}
             {compactState === "running" && <p className="compacted" role="status"><span className="spin-s" aria-hidden="true" />{T.compacting}</p>}
-            {!signIn && claude && (opening === undefined || phase === "ready") && <ClaudeEmpty folder={folder === null ? null : baseName(folder)} />}
+            {!signIn && claude && (opening === undefined || phase === "ready") && <ClaudeEmpty folder={workIn} later={later} />}
             {!signIn && !claude && (phase === "ready" || working) && (
               <>
                 <h2>{T.emptyTitle}</h2>
-                <p>{folder !== null ? T.folder.emptyFolder(baseName(folder)) : T.emptyTextOnly}</p>
+                <p>{workIn !== null ? T.folder.emptyFolder(workIn) : T.emptyTextOnly}</p>
+                {defaultHome && workIn !== null && <p>{later ? `${T.folder.own.mcp} ${later}` : T.folder.own.mcp}</p>}
                 <p>{T.emptySaved}</p>
               </>
             )}
@@ -1662,7 +1777,9 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
         )}
       </main>
       <footer>
-        {skipped && bot?.folder && folder === null && <BotNote text={B.folderSkipped(baseName(bot.folder), refusedWhy(skipped, claude ? "claude" : "codex"))} />}
+        {notUsed && (bot?.folder
+          ? <BotNote text={B.folderSkipped(baseName(bot.folder), refusedWhy(notUsed, claude ? "claude" : "codex"))} />
+          : (bot || defaultHome) && <BotNote text={T.folder.own.skipped(bot?.name ?? "Default", ownWhy(notUsed, claude ? "claude" : "codex"))} />)}
         {bot && modelPick.inUse && (modelPick.bot?.why === "unavailable" || modelPick.bot?.why === "no_list") && <BotNote text={B.modelDiffers(modelName(modelPick.inUse.model), bot.name, modelName(modelPick.bot.wanted))} />}
         {working && !follow && (
           <div className="jump-wrap">
@@ -1681,7 +1798,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
           </div>
         )}
         {(folderKnown || (phase === "start_error" && opening === undefined)) && (
-          <FolderChip provider={claude ? T.engine.claude : T.engine.codex} folder={folder} known={bot?.folder ?? knownFolder} {...(bot?.folder && { note: B.botFolder(bot.name) })} fixed={opening !== undefined || turns.length > 0 || pending !== null} busy={refolding} error={folderErr} onPick={pickFolder} onMemory={claude ? undefined : onMemory} after={<McpChip list={mcp} />} />
+          <FolderChip provider={claude ? T.engine.claude : T.engine.codex} folder={folder} known={bot?.folder ?? knownFolder ?? ownPath} {...(bot?.folder && { note: B.botFolder(bot.name) })} own={ownPath} home={defaultHome && newChat && dflt && !dflt.skipped && !skipped ? { path: dflt.path ?? null, checked: waitsHome } : null} fixed={opening !== undefined || turns.length > 0 || pending !== null} busy={refolding} error={folderErr} onPick={onPick} onMemory={claude ? undefined : onMemory} after={<McpChip list={mcp} />} />
         )}
         <div className={canType ? "box" : "box off"}>
           <label className="sr" htmlFor={`box${uid}`}>{claude || signIn ? T.claude.boxLabel : T.boxLabel}</label>

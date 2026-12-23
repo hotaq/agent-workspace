@@ -290,9 +290,30 @@ export const T = {
     lastUsed: "last used",
     choose: "Choose folder…",
     noneNote: "Text only: no files, no commands",
-    emptyFolder: (name: string) => `Codex reads and edits files and runs commands in ${name} without asking. Commands have no network. It asks before it goes outside the folder.`,
+    /** `place`: a project folder's short name, or the path of a bot's own folder (S35) */
+    emptyFolder: (place: string) => `Codex edits files and runs commands in ${place}, and can read other files on this Mac, without asking. It asks before it changes a file outside the folder. Commands have no network.`,
     /** S17, S21 copy A: what Claude does in a folder chat (commands on in every build since the S21 flip) */
     emptyFolderClaude: (name: string) => `Claude reads and edits files and runs commands in ${name} without asking. Commands can change or delete files there and have no network. Claude asks first before it changes files that other tools run, like AGENTS.md, and can’t use files outside the folder.`,
+    /** S35: the bot's own folder, and Default before its first message */
+    own: {
+      note: "this bot’s own",
+      memory: "Memory for this folder…",
+      chip: "Own folder",
+      title: "Work folder: Default’s own, in ~/Thoth/Bots",
+      sub: "In ~/Thoth/Bots. Made when you send the first message.",
+      place: "Default’s own folder in ~/Thoth/Bots",
+      mcp: "It can also use the MCP servers you added, and asks you before it uses a tool.",
+      later: "The folder is made when you send the first message.",
+      /** The line when the bot's own folder could not be made or used; `why`: one of the sentences below */
+      skipped: (bot: string, why: string) => `Couldn’t use ${bot}’s folder, so this chat has no folder. ${why}`,
+      why: {
+        parent: "~/Thoth/Bots must be a normal folder you own, not a link or a file.",
+        replaced: (path: string) => `${path} is now a link or a file.`,
+        make: "Thoth couldn’t make it in ~/Thoth/Bots.",
+        inUse: (other: string) => `${other} chats already use it. To work with files here, choose another folder.`,
+        record: "Thoth couldn’t read its list of bot folders.",
+      },
+    },
     /** S17: one provider holds a folder (`other`: the one that has chats in it) */
     inUse: (other: string) => `${other} chats already use this folder. Choose another folder, or delete those chats first.`,
     refused: (name: string, path: string, why: string) => `${name} (${path}). ${why}`,

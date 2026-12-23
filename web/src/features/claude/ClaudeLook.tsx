@@ -44,10 +44,12 @@ export const SignInCard = ({ phase, onSignIn, onCancel }: { phase: SignInPhase; 
 };
 
 /** An empty Claude chat's words, inside `.col.blank`: text only, saved on this Mac; in a folder chat the folder line (S21 copy A) */
-export const ClaudeEmpty = ({ folder = null }: { folder?: string | null }) => (
+/** `folder`: how the empty chat names it (`{place}`); `later`: S35, Default's folder is not made yet */
+export const ClaudeEmpty = ({ folder = null, later }: { folder?: string | null; later?: string }) => (
   <>
     <h2>{T.claude.emptyTitle}</h2>
     {folder === null ? <p>{T.claude.emptyTextOnly}</p> : <p>{T.folder.emptyFolderClaude(folder)}</p>}
+    {later && <p>{later}</p>}
     <p>{T.emptySaved}</p>
   </>
 );

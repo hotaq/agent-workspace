@@ -196,8 +196,8 @@ describe("cards (folder.ts)", () => {
   });
 
   test("a refused folder says why, by the rule Rust names; anything else says Codex couldn't start there", () => {
-    expect(refusedText("/Users/x/link", { kind: "folder_refused", why: "symlink" })).toBe(`link (/Users/x/link). ${T.folder.why.symlink}`);
-    expect(refusedText("/Users/x/.ssh", { kind: "folder_refused", why: "hidden_home" })).toBe(`.ssh (/Users/x/.ssh). ${T.folder.why.hidden_home}`);
+    expect(refusedText("/Users/x/link", { kind: "folder_refused", why: "symlink" })).toBe(`link (~/link). ${T.folder.why.symlink}`);
+    expect(refusedText("/Users/x/.ssh", { kind: "folder_refused", why: "hidden_home" })).toBe(`.ssh (~/.ssh). ${T.folder.why.hidden_home}`);
     expect(refusedText("/x", { kind: "folder_refused", why: "toString" })).toBe(`x (/x). ${T.folder.why.other}`);
     expect(refusedText("/x", { kind: "folder_refused", why: "private_name" })).toBe("x (/x). Codex can’t start here: a private folder in your home folder has a name Thoth can’t protect."); // I102
     expect(refusedText("/x[1]", { kind: "folder_refused", why: "pattern_name" })).toBe("x[1] (/x[1]). Codex can’t work in a folder whose path has [ ] * ? { } or \\. Rename it, or choose another folder.");
@@ -646,7 +646,7 @@ describe("the folder chip", () => {
     await click(chip());
     const items = $$("[role=menu] [role^=menuitem]");
     expect(items.map((i) => [i.getAttribute("role"), i.getAttribute("aria-checked"), i.textContent])).toEqual([
-      ["menuitemradio", "true", `demo-app${DIR} · ${T.folder.lastUsed}`],
+      ["menuitemradio", "true", `demo-app${DIR.replace("/Users/x", "~")} · ${T.folder.lastUsed}`],
       ["menuitem", null, T.folder.choose],
       ["menuitemradio", "false", `${T.folder.none}${T.folder.noneNote}`],
     ]);
@@ -671,13 +671,13 @@ describe("the folder chip", () => {
     expect(chip()!.textContent).toBe(T.folder.none);
     expect($("main .blank p")!.textContent).toBe(T.emptyTextOnly);
     await click(chip());
-    expect($$("[role=menu] [role^=menuitem]")[0].textContent).toContain(DIR); // the last folder is still offered
+    expect($$("[role=menu] [role^=menuitem]")[0].textContent).toContain(DIR.replace("/Users/x", "~")); // the last folder is still offered
     await click($$("[role=menu] [role^=menuitem]")[1]); // Choose folder…
     expect(tauri.has("chat_choose_folder")).toBe(true);
     await tauri.resolve("chat_choose_folder", "/Users/x/link");
     expect(tauri.last("chat_refolder")).toEqual({ folder: "/Users/x/link" });
     await tauri.reject("chat_refolder", "folder_refused", { why: "symlink" });
-    expect($(".folder-err")!.textContent).toBe(`link (/Users/x/link). ${T.folder.why.symlink}`);
+    expect($(".folder-err")!.textContent).toBe(`link (~/link). ${T.folder.why.symlink}`);
     expect($(".folder-err")!.getAttribute("role")).toBe("alert");
     expect(chip()!.textContent).toBe(T.folder.none); // unchanged
     expect(box().disabled).toBe(false);
@@ -688,7 +688,7 @@ describe("the folder chip", () => {
     await click(chip());
     await click($$("[role=menu] [role^=menuitem]")[1]);
     await tauri.reject("chat_choose_folder", "folder_refused", { why: "hidden_home", path: "/Users/x/.config" }); // Rust checked the pick
-    expect($(".folder-err")!.textContent).toBe(`.config (/Users/x/.config). ${T.folder.why.hidden_home}`);
+    expect($(".folder-err")!.textContent).toBe(`.config (~/.config). ${T.folder.why.hidden_home}`);
     expect(tauri.count("chat_refolder")).toBe(2);
   });
 
@@ -753,7 +753,7 @@ describe("the folder chip", () => {
     await send("hi");
     expect(chip()).toBeNull();
     expect($(".folder.fixed")!.textContent).toBe("demo-app");
-    expect($(".folder.fixed")!.getAttribute("title")).toBe(DIR);
+    expect($(".folder.fixed")!.getAttribute("title")).toBe(DIR.replace("/Users/x", "~"));
     await act(async () => root.unmount());
     host.remove();
     await mount("Saved chat");

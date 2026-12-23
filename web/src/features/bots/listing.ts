@@ -10,7 +10,7 @@ export const DEFAULT_BOT = "default";
 /** The most Rust keeps (bots/mod.rs MAX_BOTS), Default not counted */
 export const MAX_BOTS = 20;
 
-export type Bot = { id: string; name: string; role: string; color: number; instructions?: string; engine?: string; model?: string; effort?: string; folder?: string; mcp?: string[]; deleting?: boolean };
+export type Bot = { id: string; name: string; role: string; color: number; instructions?: string; engine?: string; model?: string; effort?: string; folder?: string; /** S35: its own folder, once made */ ownFolder?: string; mcp?: string[]; deleting?: boolean };
 /** A delete asked in this run: under way; or what `bot_delete` could not delete (DL4); or it failed */
 export type Deletion = { codex?: boolean } & ({ busy: true } | { left: number; why: string[] } | { failed: true; checked: boolean });
 export type BotInfo = Bot & { latest?: ChatRow & { folder?: string }; chats: number; unread: number };

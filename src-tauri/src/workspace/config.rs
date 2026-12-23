@@ -62,11 +62,39 @@ pub(super) fn toml_str(s: &str) -> String {
     out
 }
 
-/// The `-c` value of the profile: `:workspace` (the chat's folder writable), temp folders read-only, `deny` denied,
-/// `.env` files denied anywhere in the folder, no network. No `glob_scan_max_depth`: the default reaches deeper
-/// (Security, #68).
-/// The workspace part of the profile: the chat's folder writable, `.env` files in it denied
-pub(super) const WORKSPACE_ROOTS: &str = r#"{"."="write", "**/*.env"="deny", "**/*.env.*"="deny"}"#;
+/// Neither read nor written by a command, at any depth, in any case: they configure other agents
+const HIDDEN: [&str; 4] = [".claude", ".mcp.json", ".codex", ".agents"];
+
+/// The write-protected names ([`PROTECTED_NAMES`], [`PROTECTED_TREES`]) as they are written on disk: at the top of the
+/// folder readable, not writable. Below it they are denied: Codex 0.169.0 takes a glob only with `deny`.
+const READ_ONLY: [&str; 8] = ["AGENTS.md", "CLAUDE.md", "CLAUDE.local.md", "AGENTS.override.md", ".envrc", ".vscode", ".github", ".husky"];
+
+/// `name` as a glob that matches it in any case (`ſ` counts as `s`, as in [`fold`](super::fold))
+fn any_case(name: &str) -> String {
+    name.chars()
+        .map(|c| match c {
+            's' | 'S' => "{s,S,ſ}".to_owned(),
+            c if c.is_ascii_alphabetic() => format!("[{}{}]", c.to_ascii_lowercase(), c.to_ascii_uppercase()),
+            c => c.to_string(),
+        })
+        .collect()
+}
+
+/// The profile's `:workspace_roots` table: the chat's folder writable, `.env` files denied, [`HIDDEN`] denied and
+/// [`READ_ONLY`] protected. The exact `HIDDEN` entries make Codex follow a link of that name at the top.
+fn workspace_rules() -> Vec<(String, &'static str)> {
+    let mut rules: Vec<(String, &str)> = [(".", "write"), ("**/*.env", "deny"), ("**/*.env.*", "deny")].map(|(p, a)| (p.to_owned(), a)).to_vec();
+    let both = |at: &str, name: &str| [format!("{at}{}", any_case(name)), format!("{at}{}/**", any_case(name))].map(|p| (p, "deny"));
+    for name in HIDDEN {
+        rules.push((name.to_owned(), "deny"));
+        rules.extend(both("**/", name));
+    }
+    for name in READ_ONLY {
+        rules.push((name.to_owned(), "read"));
+        rules.extend(both("*/**/", name));
+    }
+    rules
+}
 
 /// The profile's `filesystem` table as `config/read` must report it (the same entries as [`profile_toml`])
 pub(super) fn profile_filesystem(deny: &[PathBuf]) -> serde_json::Map<String, Value> {
@@ -76,14 +104,18 @@ pub(super) fn profile_filesystem(deny: &[PathBuf]) -> serde_json::Map<String, Va
     for d in deny {
         fs.insert(d.to_string_lossy().into_owned(), json!("deny"));
     }
-    fs.insert(":workspace_roots".into(), json!({ ".": "write", "**/*.env": "deny", "**/*.env.*": "deny" }));
+    let roots: serde_json::Map<String, Value> = workspace_rules().into_iter().map(|(path, access)| (path, json!(access))).collect();
+    fs.insert(":workspace_roots".into(), roots.into());
     fs
 }
 
+/// The `-c` value of the profile: `:workspace` (the chat's folder writable), temp folders read-only, `deny` denied,
+/// [`workspace_rules`] in the folder, no network. No `glob_scan_max_depth`: the default reaches deeper (Security, #68).
 pub(super) fn profile_toml(deny: &[PathBuf]) -> String {
     let mut fs = vec![r#"":tmpdir"="read""#.to_owned(), r#"":slash_tmp"="read""#.to_owned()];
     fs.extend(deny.iter().map(|p| format!("{}=\"deny\"", toml_str(&p.to_string_lossy()))));
-    fs.push(format!("\":workspace_roots\"={WORKSPACE_ROOTS}"));
+    let roots: Vec<String> = workspace_rules().into_iter().map(|(path, access)| format!("{}=\"{access}\"", toml_str(&path))).collect();
+    fs.push(format!("\":workspace_roots\"={{{}}}", roots.join(", ")));
     format!("permissions={{{PROFILE}={{extends=\":workspace\", filesystem={{{}}}, network={{enabled=false}}}}}}", fs.join(", "))
 }
 

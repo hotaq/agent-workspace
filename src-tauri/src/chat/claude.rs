@@ -521,7 +521,7 @@ impl Chats {
             }
         })?;
         let chat = session.thread_id().to_owned();
-        let cards = self.claude_approvals_for(&chat, emit);
+        let cards = self.approvals_for(&chat, emit);
         let mut entries = self.chats.lock().unwrap();
         if self.epoch() != since {
             session.close();
@@ -850,7 +850,7 @@ impl Chats {
                     .open_lazy_session(&native, &saved.model, folder.as_deref(), turn.clone(), told, tainted || told_tainted)
                     .map_err(in_chat)?;
                 let entry = match &folder {
-                    Some(_) => Entry::new_claude_folder(chat, session, turn, self.claude_approvals_for(chat, emit)),
+                    Some(_) => Entry::new_claude_folder(chat, session, turn, self.approvals_for(chat, emit)),
                     None => Entry::new_claude(chat, session, turn),
                 };
                 map.insert(chat.to_owned(), entry);

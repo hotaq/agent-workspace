@@ -31,7 +31,7 @@ export type Shows = { old?: Part; new: Part; all: boolean };
 /** Rust `Card` (`chat://approval`) */
 export type Card = { chat?: string; turn: number; nonce: string; expiresInMs: number } & (
   | ({ kind: "files"; reason: string | null; paths: Grant[]; shown?: Shows; always?: "agents" | "runs" } & Seen)
-  | ({ kind: "patch"; reason: string | null; paths: string[]; diff: string } & Seen)
+  | ({ kind: "patch"; reason: string | null; paths: string[]; diff: string; always?: "agents" | "runs" } & Seen)
   | ({ kind: "mcp"; server: string; tool: string; arguments: string } & Seen)
 );
 /** Rust `Seen`: what the card could not show of its other texts: characters shown as ⟨U+XXXX⟩, and what a cut left out (absent: 0) */
@@ -376,6 +376,10 @@ const notes = (s: Seen, verb: "use" | "write" | "send"): { notes?: string[] } =>
 };
 const partNotes = (p: Part): string[] => [p.hidden ? T.ask.hidden(p.hidden) : null, cutLine(p)].filter((l): l is string => l !== null);
 
+/** No "Allow for this chat", and why: the file's name, or "one of these files" */
+const asked = (why: "agents" | "runs" | undefined, paths: string[]): Pick<CardView, "always"> =>
+  why ? { always: { why, name: paths.length === 1 ? baseName(paths[0]) : T.ask.someFile } } : {};
+
 export function cardView(c: Card, folder: string, folderPath: string | null = null): CardView {
   const A = T.ask;
   if (c.kind === "mcp") {
@@ -388,6 +392,7 @@ export function cardView(c: Card, folder: string, folderPath: string | null = nu
       rows: c.paths.map((p) => [A.write, p]),
       diff: c.diff,
       ...notes(c, "write"),
+      ...asked(c.always, c.paths),
       why: c.reason,
       scope: one ? A.scope.file : A.scope.files,
       kind: "edit",
@@ -424,6 +429,7 @@ export function cardView(c: Card, folder: string, folderPath: string | null = nu
     title,
     rows: c.paths.map((g) => [g.access === "write" ? A.write : A.read, g.path]),
     ...notes(c, "use"),
+    ...asked(c.always, c.paths.map((g) => g.path)),
     why: c.reason,
     scope: one ? A.scope.file : A.scope.files,
     kind: "file",

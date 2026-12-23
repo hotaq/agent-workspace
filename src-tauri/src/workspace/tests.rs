@@ -77,7 +77,7 @@ fn the_folder_process_turns_codexs_own_barrier_on() {
     assert!(args.contains("approval_policy={granular={sandbox_approval=false, rules=false, skill_approval=false, request_permissions=true, mcp_elicitations=true}}"));
     assert!(args.contains("default_permissions=\"aw_folder\""));
     assert!(args.contains(r#""/Users/a/.ssh"="deny""#) && args.contains(r#""/Users/a/we\"ird"="deny""#));
-    assert!(args.contains(r#"":workspace_roots"={"."="write", "**/*.env"="deny", "**/*.env.*"="deny"}"#));
+    assert!(args.contains(r#"":workspace_roots"={"."="write", "**/*.env"="deny", "**/*.env.*"="deny", "#));
     assert!(args.contains("network={enabled=false}"));
     assert!(args.contains("mcp_servers.demo.default_tools_approval_mode=\"prompt\""));
     assert!(args.contains("mcp_servers.demo.tools.echo.approval_mode=\"prompt\""), "a tool's own mode wins over the default");

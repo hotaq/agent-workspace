@@ -47,7 +47,7 @@ pub enum Ask {
         paths: Vec<Grant>,
         #[serde(skip_serializing_if = "Option::is_none")]
         shown: Option<Shows>,
-        /// A Claude chat asks about this file every time ("Allow for this chat" is not offered): `agents` for a file other
+        /// This file is asked every time ("Allow for this chat" is not offered): `agents` for a file other
         /// agents read as instructions, `runs` for one that runs on its own
         #[serde(skip_serializing_if = "Option::is_none")]
         always: Option<&'static str>,
@@ -59,6 +59,9 @@ pub enum Ask {
         reason: Option<String>,
         paths: Vec<PathBuf>,
         diff: String,
+        /// As on a `Files` card
+        #[serde(skip_serializing_if = "Option::is_none")]
+        always: Option<&'static str>,
         #[serde(flatten)]
         seen: NotShown,
     },
@@ -360,9 +363,6 @@ type OnClosed = Box<dyn Fn(&str, u64, Closed) + Send + Sync>;
 pub struct Approvals {
     chat: String,
     timeout: Duration,
-    /// S17 (Claude folder chats): a file other agents or tools read or run on their own ([`asks_every_time`]) is asked
-    /// every time and never remembered by "Allow for this chat"
-    ask_instructions: bool,
     state: Mutex<State>,
     /// Told when a card closes without the owner's answer: `(nonce, turn, why)`
     on_closed: OnClosed,
@@ -388,25 +388,23 @@ pub(crate) fn asks_every_time(path: &std::path::Path) -> bool {
     super::guard::write_protected(path)
 }
 
+/// Why a card that writes `paths` is asked every time (`None`: "Allow for this chat" is offered)
+fn always<'a>(mut paths: impl Iterator<Item = &'a std::path::Path>) -> Option<&'static str> {
+    paths.find(|path| asks_every_time(path)).map(|path| {
+        let last = path.file_name().map(|n| super::guard::fold(&n.to_string_lossy())).unwrap_or_default();
+        if ["agents.md", "claude.md", "claude.local.md", "agents.override.md"].contains(&last.as_str()) { "agents" } else { "runs" }
+    })
+}
+
 fn text(v: &Option<String>, seen: &mut NotShown) -> Option<String> {
     v.as_deref().map(|s| seen.text_to(s, SMALL_TEXT)).filter(|s| !s.is_empty())
 }
 
 impl Approvals {
     pub fn new(chat: &str, timeout: Duration, on_closed: impl Fn(&str, u64, Closed) + Send + Sync + 'static) -> Arc<Self> {
-        Self::build(chat, timeout, false, on_closed)
-    }
-
-    /// [`Approvals::new`] for a Claude folder chat: those files are always asked (see `ask_instructions`)
-    pub fn new_asking_for_instructions(chat: &str, timeout: Duration, on_closed: impl Fn(&str, u64, Closed) + Send + Sync + 'static) -> Arc<Self> {
-        Self::build(chat, timeout, true, on_closed)
-    }
-
-    fn build(chat: &str, timeout: Duration, ask_instructions: bool, on_closed: impl Fn(&str, u64, Closed) + Send + Sync + 'static) -> Arc<Self> {
         Arc::new(Self {
             chat: chat.to_owned(),
             timeout,
-            ask_instructions,
             state: Mutex::default(),
             on_closed: Box::new(on_closed),
             #[cfg(test)]
@@ -431,12 +429,12 @@ impl Approvals {
         let (asked, ask) = match request {
             Request::Permissions { reason, entries, shown } => {
                 let (grants, refused) = cx.guard.sort(entries);
-                if grants.is_empty() || grants.iter().all(|g| st.files.contains(g) && !self.never_remembered(g)) {
+                if grants.is_empty() || grants.iter().all(|g| st.files.contains(g)) {
                     responder.answer(Answer::Grant(grants.clone())); // nothing left, or every path allowed for this chat
                     return if grants.is_empty() && !refused.is_empty() { Outcome::Blocked(refused) } else { Outcome::Answered };
                 }
                 let mut seen = NotShown::default();
-                (Asked::Files(grants.clone()), Ask::Files { reason: text(reason, &mut seen), always: self.always(&grants), paths: grants, shown: shown.as_ref().map(Shows::of), seen })
+                (Asked::Files(grants.clone()), Ask::Files { reason: text(reason, &mut seen), always: always(grants.iter().filter(|g| g.access == Access::Write).map(|g| g.path.as_path())), paths: grants, shown: shown.as_ref().map(Shows::of), seen })
             }
             Request::Patch { reason, item_id } => {
                 let changes = item_id.as_deref().and_then(|i| cx.items.get(i));
@@ -453,7 +451,7 @@ impl Approvals {
                     responder.answer(Answer::Yes);
                     return Outcome::Answered;
                 }
-                (Asked::Patch(paths.clone()), Ask::Patch { reason, paths, diff, seen })
+                (Asked::Patch(paths.clone()), Ask::Patch { reason, always: always(paths.iter().map(PathBuf::as_path)), paths, diff, seen })
             }
             Request::Tool { server, tool, arguments } => {
                 let (Some(server), Some(tool)) = (server, tool) else {
@@ -524,7 +522,7 @@ impl Approvals {
             Asked::Files(grants) => {
                 let still: Vec<Grant> = grants.iter().filter(|g| guard.path(&g.path.to_string_lossy(), g.access).as_ref() == Some(*g)).cloned().collect();
                 if decision == Decision::Chat {
-                    st.files.extend(still.iter().filter(|g| !self.never_remembered(g)).cloned());
+                    st.files.extend(still.iter().filter(|g| g.access != Access::Write || !asks_every_time(&g.path)).cloned());
                 }
                 let granted = if still.is_empty() { Granted::None } else if still.len() < grants.len() { Granted::Part } else { Granted::All };
                 (Answer::Grant(still), granted)
@@ -534,7 +532,7 @@ impl Approvals {
                     (Answer::No, Granted::None)
                 } else {
                     if decision == Decision::Chat {
-                        st.files.extend(paths.iter().map(|path| Grant { path: path.clone(), access: Access::Write }));
+                        st.files.extend(paths.iter().filter(|path| !asks_every_time(path)).map(|path| Grant { path: path.clone(), access: Access::Write }));
                     }
                     (Answer::Yes, Granted::All)
                 }
@@ -549,19 +547,6 @@ impl Approvals {
         drop(st);
         pending.responder.answer(result);
         Some(Some(granted))
-    }
-
-    /// Why a card of these grants is asked every time (`None`: "Allow for this chat" is offered)
-    fn always(&self, grants: &[Grant]) -> Option<&'static str> {
-        grants.iter().find(|g| self.never_remembered(g)).map(|g| {
-            let last = g.path.file_name().map(|n| super::guard::fold(&n.to_string_lossy())).unwrap_or_default();
-            if ["agents.md", "claude.md", "claude.local.md", "agents.override.md"].contains(&last.as_str()) { "agents" } else { "runs" }
-        })
-    }
-
-    /// True for a write of a file that is asked every time, in a chat that never remembers those
-    fn never_remembered(&self, grant: &Grant) -> bool {
-        self.ask_instructions && grant.access == Access::Write && asks_every_time(&grant.path)
     }
 
     /// Declines one waiting card (its timer)
@@ -745,7 +730,7 @@ mod tests {
     #[test]
     fn a_claude_folder_chat_asks_every_time_for_a_file_others_read_or_run() {
         let root = Root::new();
-        let a = Approvals::new_asking_for_instructions("chat-1", CARD_TIMEOUT, |_, _, _| {});
+        let a = Approvals::new("chat-1", CARD_TIMEOUT, |_, _, _| {});
         for dir in [".husky", ".github/workflows", ".vscode", ".VSCODE", ".vſcode"] {
             // the variants are their own folders on a case-sensitive disk (CI)
             std::fs::create_dir_all(root.file(dir)).unwrap();
@@ -793,7 +778,7 @@ mod tests {
     fn a_claude_card_shows_what_is_written_cuts_it_with_a_count_and_says_when_it_asks_every_time() {
         use crate::engine::approval::Shown;
         let root = Root::new();
-        let a = Approvals::new_asking_for_instructions("chat-1", CARD_TIMEOUT, |_, _, _| {});
+        let a = Approvals::new("chat-1", CARD_TIMEOUT, |_, _, _| {});
         // a short Write: all of it, nothing cut
         let Ask::Files { shown: Some(w), always: None, .. } = claude_card(&a, &root, "out.txt", Shown { old: None, new: "a\nb\n\u{1b}[31mc".into(), all: false }) else { panic!() };
         assert_eq!((w.old, w.new.text.as_str(), w.new.lines, w.new.cut_lines, w.new.cut_bytes, w.new.hidden, w.all), (None, "a\nb\n⟨U+001B⟩[31mc", 3, 0, 0, 1, false));
@@ -825,9 +810,9 @@ mod tests {
             let Ask::Files { always, .. } = claude_card(&a, &root, name, Shown { old: None, new: "x".into(), all: false }) else { panic!() };
             assert_eq!(always, Some(why), "{name}");
         }
-        // Codex's card (no such text) and Codex's chats have neither
+        // I88: a card with no text to show (Codex's) still says why it is asked every time
         let (outcome, _) = ask(&Approvals::new("chat-1", CARD_TIMEOUT, |_, _, _| {}), &root, files(9, &[(&root.file("AGENTS.md"), "write")]), &HashMap::new());
-        assert!(matches!(card(outcome).ask, Ask::Files { shown: None, always: None, .. }));
+        assert!(matches!(card(outcome).ask, Ask::Files { shown: None, always: Some("agents"), .. }));
     }
 
     #[test]
@@ -964,7 +949,7 @@ mod tests {
         let Ask::Patch { diff, seen, .. } = card(ask(&a, &root, patch.clone(), &items(&[1024; 100])).0).ask else { panic!() };
         assert_eq!((seen.hidden, seen.cut_lines, seen.cut_bytes), (1024, 99 * 1024, 99 * MAX_ACTIVITY_TEXT));
         assert_eq!(diff.lines().count(), 1024, "only the first file's lines are shown, no empty lines for the others");
-        let wire = serde_json::to_string(&Ask::Patch { reason: None, paths: vec![], diff, seen }).unwrap().len();
+        let wire = serde_json::to_string(&Ask::Patch { reason: None, paths: vec![], diff, always: None, seen }).unwrap().len();
         assert!(wire < 20 * MAX_ACTIVITY_TEXT, "{wire} bytes over the IPC, not 100 budgets (about 80 MB)");
         // two files that together pass the budget: the second is cut where the budget ends, on a line
         let Ask::Patch { seen, .. } = card(ask(&a, &root, patch, &items(&[640, 640])).0).ask else { panic!() };
@@ -1022,7 +1007,7 @@ mod tests {
         assert_eq!((outcome, only(&kept)), (Outcome::Blocked(vec![Refused { path: env, access: Access::Write, why: "protected" }]), json!({ "decision": "decline" })), "a refused path: its Blocked line");
         let (outcome, kept) = ask(&a, &root, patch(2), &item(&root.file("a.rs"), "+fn main() {}\u{1b}[0m"));
         let c = card(outcome);
-        assert_eq!(c.ask, Ask::Patch { reason: None, paths: vec![root.file("a.rs")], diff: "+fn main() {}⟨U+001B⟩[0m".into(), seen: NotShown { hidden: 1, ..NotShown::default() } }, "a Codex diff shows the escape as a token too, nothing is dropped");
+        assert_eq!(c.ask, Ask::Patch { reason: None, paths: vec![root.file("a.rs")], diff: "+fn main() {}⟨U+001B⟩[0m".into(), always: None, seen: NotShown { hidden: 1, ..NotShown::default() } }, "a Codex diff shows the escape as a token too, nothing is dropped");
         assert!(a.answer(&c.nonce, 1, Decision::Chat, root.guard()));
         assert_eq!(only(&kept), json!({ "decision": "accept" }));
         let (again, kept) = ask(&a, &root, patch(3), &item(&root.file("a.rs"), "+more"));
@@ -1048,7 +1033,7 @@ mod tests {
         let (outcome, kept) = ask(&a, &root, patch(3), &moving(json!(root.file("b.rs"))));
         let c = card(outcome);
         assert!(kept.lock().unwrap().is_empty(), "a card, not the source's Allow for this chat");
-        assert_eq!(c.ask, Ask::Patch { reason: None, paths: vec![root.file("a.rs"), root.file("b.rs")], diff: "-x\n+y\n".into(), seen: NotShown::default() });
+        assert_eq!(c.ask, Ask::Patch { reason: None, paths: vec![root.file("a.rs"), root.file("b.rs")], diff: "-x\n+y\n".into(), always: None, seen: NotShown::default() });
         std::os::unix::fs::symlink("/etc/hosts", root.file("b.rs")).unwrap(); // the target swapped while the card waited
         assert!(a.answer(&c.nonce, 1, Decision::Chat, root.guard()));
         assert_eq!(only(&kept), json!({ "decision": "decline" }));

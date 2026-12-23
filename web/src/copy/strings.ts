@@ -402,6 +402,8 @@ export const T = {
     showLess: "Show fewer lines",
     everyPlace: "Replaces every place the old text appears.",
     empty: "Empty",
+    /** The name in `noteAlways` when a card covers more than one file */
+    someFile: "one of these files",
     noteAlways: {
       agents: (name: string) => `Asks every time: other agents read ${name} as instructions.`,
       runs: (name: string) => `Asks every time: other tools read or run ${name} on their own.`,

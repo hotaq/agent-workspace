@@ -50,7 +50,8 @@ Follow them unless the user says otherwise in this chat.";
 
 /// Which notes: all chats, one work folder (its real path, already checked by rule 3), or one bot (S33: its id, which is in `bots.json`
 /// when a note is written; the store keeps it in `bots/`, never in `folders/`, so a bot's file is never a folder's)
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Scope {
     All,
     Folder(PathBuf),

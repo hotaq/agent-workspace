@@ -2,6 +2,7 @@ pub mod bots;
 pub mod chat;
 pub mod codex;
 pub mod engine;
+pub mod links;
 pub mod memory;
 pub mod notes;
 pub mod runtime;

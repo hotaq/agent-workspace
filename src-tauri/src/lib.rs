@@ -55,6 +55,14 @@ fn with_commands<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
                 chats.page_loaded();
             }
         })
+        // S34: a window that is gone can show no Links run
+        .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed)
+                && let Some(chats) = window.try_state::<std::sync::Arc<chat::Chats>>()
+            {
+                chats.links_cancel();
+            }
+        })
         // S10 "Choose folder…": the folder dialog is opened by `chat_choose_folder` in Rust only. capabilities/main.json
         // grants the webview no dialog permission, so the plugin's own commands stay refused.
         .plugin(tauri_plugin_dialog::init())
@@ -215,9 +223,6 @@ pub fn run() {
             }
         }
         tauri::RunEvent::Exit => {
-            if let Some(links) = app.try_state::<std::sync::Arc<links::session::Links>>() {
-                links.cancel(); // S34: and no Links run
-            }
             if let Some(chats) = app.try_state::<std::sync::Arc<chat::Chats>>() {
                 chats.close(); // never leave Codex running after the app
             }

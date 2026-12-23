@@ -2,7 +2,6 @@
 
 use super::{Card, Item, Run, Stores, gather, parse, prompt};
 use crate::chat::{Chats, ErrorPayload};
-use crate::engine::once::RunHandle;
 use crate::notes::Notes;
 use serde::Serialize;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -11,16 +10,9 @@ use tauri::State;
 /// Fewer items than this, and a run is not started (the screen's button is off too)
 const FEWEST: usize = 4;
 
-/// One per app
+/// The last good run; one per app. One run at a time is [`Chats::links_start`]'s.
 #[derive(Default)]
-pub struct Links(Mutex<Now>);
-
-#[derive(Default)]
-struct Now {
-    /// Set while a run reads: how to stop it
-    stop: Option<Box<dyn Fn() + Send>>,
-    last: Option<Last>,
-}
+pub struct Links(Mutex<Option<Last>>);
 
 #[derive(Clone)]
 struct Last {
@@ -50,15 +42,6 @@ pub struct Shown {
     pub cards: Vec<Card>,
     pub over: usize,
     pub other_engine: usize,
-}
-
-/// Marks no run as going on when dropped, however the run ended
-struct Free<'a>(&'a Links);
-
-impl Drop for Free<'_> {
-    fn drop(&mut self) {
-        self.0.now().stop = None;
-    }
 }
 
 fn refused(kind: &'static str, message: &str) -> ErrorPayload {
@@ -92,43 +75,27 @@ fn shown(from: &Stores, engine: &str, now: &Run, last: Last) -> Shown {
 }
 
 impl Links {
-    fn now(&self) -> MutexGuard<'_, Now> {
+    fn last(&self) -> MutexGuard<'_, Option<Last>> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn view(&self, from: &Stores, engine: &str) -> View {
         let now = gather(from, engine, false);
-        let last = self.now().last.clone();
+        let last = self.last().clone();
         let result = last.map(|last| shown(from, engine, &now, last));
         View { engine: now.engine, items: now.items, over: now.left.over, other_engine: now.left.other_engine, result }
     }
 
-    /// One run, only one at a time. `ask` sends the prompt and blocks; `stop` ends it from another thread. A run that
-    /// fails keeps the result before it.
-    pub fn run(&self, from: &Stores, engine: &str, stop: impl Fn() + Send + 'static, ask: impl FnOnce(&str) -> Result<String, ErrorPayload>) -> Result<View, ErrorPayload> {
-        {
-            let mut now = self.now();
-            if now.stop.is_some() {
-                return Err(refused("links_busy", "Another run has not ended yet"));
-            }
-            now.stop = Some(Box::new(stop));
-        }
-        let _free = Free(self);
+    /// One run: `ask` sends the prompt and blocks. A run that fails keeps the result before it.
+    pub fn run(&self, from: &Stores, engine: &str, ask: impl FnOnce(&str) -> Result<String, ErrorPayload>) -> Result<View, ErrorPayload> {
         let run = gather(from, engine, false);
         if run.items.len() < FEWEST {
             return Err(refused("links_failed", "There is not enough to compare"));
         }
         let reply = ask(&prompt(&run.items))?;
         let cards = parse(&reply, &run, from.app_data, from.bots).map_err(|_| refused("links_failed", "The reply could not be used"))?;
-        self.now().last = Some(Last { at: crate::memory::now_ms(), run, cards });
+        *self.last() = Some(Last { at: crate::memory::now_ms(), run, cards });
         Ok(self.view(from, engine))
-    }
-
-    /// Ends the run going on, if any
-    pub fn cancel(&self) {
-        if let Some(stop) = &self.now().stop {
-            stop();
-        }
     }
 }
 
@@ -150,16 +117,15 @@ pub async fn links_view(chats: State<'_, Arc<Chats>>, notes: State<'_, Arc<Notes
 
 #[tauri::command]
 pub async fn links_run(chats: State<'_, Arc<Chats>>, notes: State<'_, Arc<Notes>>, links: State<'_, Arc<Links>>) -> Result<View, ErrorPayload> {
-    let links = links.inner().clone();
-    with_stores(chats.inner().clone(), notes.inner().clone(), move |chats, from| {
-        let handle = Arc::new(RunHandle::default());
-        let stop = handle.clone();
-        links.run(from, chats.links_engine().as_str(), move || stop.cancel(), |prompt| Ok(chats.links_ask(prompt, &handle)?.text))
+    let (chats, links) = (chats.inner().clone(), links.inner().clone());
+    let run = chats.links_start(chats.epoch())?; // at once, so that a Cancel or a close finds it
+    with_stores(chats, notes.inner().clone(), move |chats, from| {
+        links.run(from, chats.links_engine().as_str(), |prompt| Ok(chats.links_ask(prompt, &run.handle)?.text))
     })
     .await
 }
 
 #[tauri::command]
-pub fn links_cancel(links: State<'_, Arc<Links>>) {
-    links.cancel();
+pub fn links_cancel(chats: State<'_, Arc<Chats>>) {
+    chats.links_cancel();
 }

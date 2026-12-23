@@ -49,8 +49,12 @@ impl Lab {
         id
     }
 
+    fn stores(&self) -> Stores<'_> {
+        Stores { owner: &self.owner, model: Some(&self.model), vault: Some(&self.vault), bots: &self.bots, app_data: &self.dir }
+    }
+
     fn run(&self) -> Run {
-        collect(&Stores { owner: &self.owner, model: Some(&self.model), vault: Some(&self.vault), bots: &self.bots, app_data: &self.dir }, "codex")
+        collect(&self.stores(), "codex")
     }
 
     fn parse(&self, run: &Run, links: Value) -> Vec<Card> {
@@ -330,27 +334,22 @@ fn the_last_good_run_stays_until_its_items_change() {
     lab.owner.add(&Scope::All, "TWO wants long replies").unwrap();
     lab.owner.add(&Scope::All, "THREE").unwrap();
     let links = Links::default();
-    let stores = |lab: &Lab| Stores { owner: &lab.owner, model: Some(&lab.model), vault: Some(&lab.vault), bots: &lab.bots, app_data: &lab.dir };
 
     // three items: nothing to compare, no call
-    assert_eq!(links.run(&stores(&lab), "codex", || {}, |_| panic!("asked")).unwrap_err().kind, "links_failed");
+    assert_eq!(links.run(&lab.stores(), "codex", |_| panic!("asked")).unwrap_err().kind, "links_failed");
     let note = lab.note("Plan", "FOUR in a note", &[DEFAULT_AGENT]);
     let run = lab.run();
     let reply = json!({ "links": [link("conflict", &[&of(&run, "ONE"), &of(&run, "TWO")], None), link("related", &[&of(&run, "THREE"), &of(&run, "FOUR")], None)] }).to_string();
-    let seen = links.run(&stores(&lab), "codex", || {}, |_| {
-        // one run at a time
-        assert_eq!(links.run(&stores(&lab), "codex", || {}, |_| panic!("asked")).unwrap_err().kind, "links_busy");
-        Ok(reply.clone())
-    });
+    let seen = links.run(&lab.stores(), "codex", |_| Ok(reply.clone()));
     assert_eq!(seen.unwrap().result.unwrap().cards.len(), 2);
 
     // a run that fails keeps the result before it
-    assert_eq!(links.run(&stores(&lab), "codex", || {}, |_| Ok("no".into())).unwrap_err().kind, "links_failed");
-    assert_eq!(links.view(&stores(&lab), "codex").result.unwrap().cards.len(), 2);
+    assert_eq!(links.run(&lab.stores(), "codex", |_| Ok("no".into())).unwrap_err().kind, "links_failed");
+    assert_eq!(links.view(&lab.stores(), "codex").result.unwrap().cards.len(), 2);
 
     // the note is deleted: it and its card are gone, the other card stays
     lab.vault.delete(&note).unwrap();
-    let shown = links.view(&stores(&lab), "codex").result.unwrap();
+    let shown = links.view(&lab.stores(), "codex").result.unwrap();
     assert_eq!((shown.items.len(), shown.cards.len()), (3, 1));
 }
 
@@ -361,18 +360,29 @@ fn a_card_pushed_past_the_limit_stays() {
     for n in 0..4 {
         lab.note(&format!("Plan {n}"), &format!("KEPT{n} in a note"), &[DEFAULT_AGENT]);
     }
-    let stores = |lab: &Lab| Stores { owner: &lab.owner, model: Some(&lab.model), vault: Some(&lab.vault), bots: &lab.bots, app_data: &lab.dir };
     let links = Links::default();
     let run = lab.run();
     let reply = json!({ "links": [link("related", &[&of(&run, "KEPT0"), &of(&run, "KEPT1")], None)] }).to_string();
-    links.run(&stores(&lab), "codex", || {}, |_| Ok(reply)).unwrap();
+    links.run(&lab.stores(), "codex", |_| Ok(reply)).unwrap();
 
     // newer memories fill the whole limit: the notes are no longer read, but they are still there
     for n in 0..MAX_ITEMS {
-        lab.model.add_model(&Scope::All, &format!("g{n}"), "codex", "c1", false).unwrap();
+        lab.owner.add(&Scope::All, &format!("g{n}")).unwrap();
     }
     assert!(lab.run().items.iter().all(|i| matches!(i.source, Source::Memory { .. })));
-    let view = links.view(&stores(&lab), "codex");
+    let view = links.view(&lab.stores(), "codex");
     assert!(view.over > 0);
     assert_eq!(view.result.unwrap().cards.len(), 1);
+}
+
+#[test]
+fn two_hundred_items_of_newlines_and_quotes_still_fit_the_message() {
+    let mut pile = Pile::default();
+    for n in 0..MAX_ITEMS + 50 {
+        let by = Prov { engine: "codex".into(), chat_id: CHAT_ID.into(), created_at: 1, outside: true };
+        let note = memory::Note { id: format!("{n:016x}"), text: "\"\n".repeat(60), updated_at: 1, by: Some(by), pinned: false };
+        pile.add(Source::Memory { scope: Scope::Bot(format!("bot{n}")), note }, BTreeSet::new());
+    }
+    assert!(pile.items.len() > 190 && pile.over >= 50);
+    assert!(prompt(&pile.items).len() <= crate::codex::MAX_TEXT_BYTES);
 }

@@ -1,5 +1,5 @@
 //! S34: the engine side of a Links run, for the Links commands: which engine a run uses, and the run itself
-//! ([`crate::engine::once`]). One run at a time and the screen's commands are the caller's.
+//! ([`crate::engine::once`]), one at a time. The screen's commands are [`crate::links::session`].
 
 use super::*;
 use crate::engine::once::{LINKS_INSTRUCTIONS, Reply, RunHandle, links_schema};
@@ -20,7 +20,40 @@ fn failed(e: CodexError, cancelled: bool) -> ErrorPayload {
     }
 }
 
+/// The one run going on; the slot is free again when this is dropped
+pub(crate) struct LinksRun {
+    chats: Arc<Chats>,
+    pub(crate) handle: Arc<RunHandle>,
+}
+
+impl Drop for LinksRun {
+    fn drop(&mut self) {
+        *self.chats.links_run.lock().unwrap() = None;
+    }
+}
+
 impl Chats {
+    /// Takes the slot for one run. `since`: [`Chats::epoch`] when the run was asked for; after a close none starts.
+    pub(crate) fn links_start(self: &Arc<Self>, since: u64) -> Result<LinksRun, ErrorPayload> {
+        let mut slot = self.links_run.lock().unwrap();
+        if self.epoch() != since {
+            return Err(claude::error("links_cancelled", "The run was cancelled"));
+        }
+        if slot.is_some() {
+            return Err(claude::error("links_busy", "Another run has not ended yet"));
+        }
+        let handle = Arc::new(RunHandle::default());
+        *slot = Some(handle.clone());
+        Ok(LinksRun { chats: self.clone(), handle })
+    }
+
+    /// Ends the run going on, if any
+    pub(crate) fn links_cancel(&self) {
+        if let Some(handle) = &*self.links_run.lock().unwrap() {
+            handle.cancel();
+        }
+    }
+
     /// The engine of a run: a new Default chat's. Default has no engine of its own, so it is Codex.
     pub(crate) fn links_engine(&self) -> EngineId {
         EngineId::Codex
@@ -76,6 +109,31 @@ mod tests {
         assert_eq!(reply.input_tokens, 1234);
         assert_eq!(ask("once_tool", false).unwrap_err().kind, "links_failed");
         assert_eq!(ask("once_ok", true).unwrap_err().kind, "links_cancelled");
+    }
+
+    #[test]
+    fn s34_one_run_at_a_time_and_closing_the_app_ends_it() {
+        let fake = Fake::new("once_hang");
+        let data = std::env::temp_dir().join(format!("aw-links-close-{}", std::process::id()));
+        std::fs::create_dir_all(&data).unwrap();
+        let chats = Arc::new(Chats::new(&fake.program(), data.join("chats")));
+        let since = chats.epoch();
+        let run = chats.links_start(since).unwrap();
+        assert_eq!(chats.links_start(since).err().unwrap().kind, "links_busy");
+        let running = {
+            let chats = chats.clone();
+            std::thread::spawn(move || chats.links_ask("[]", &run.handle))
+        };
+        fake.wait_started();
+        let closed = std::time::Instant::now();
+        chats.close();
+        assert_eq!(running.join().unwrap().unwrap_err().kind, "links_cancelled");
+        assert!(closed.elapsed() < Duration::from_secs(5), "closing does not wait for the time limit");
+        fake.assert_none_running();
+        // asked for before the close: it never starts; a new one may
+        assert_eq!(chats.links_start(since).err().unwrap().kind, "links_cancelled");
+        chats.links_start(chats.epoch()).unwrap();
+        let _ = std::fs::remove_dir_all(data);
     }
 
     #[test]

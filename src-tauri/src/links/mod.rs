@@ -220,6 +220,11 @@ fn gather(from: &Stores, engine: &str, all: bool) -> Run {
             pile.add(Source::Note { id: s.id, folder: s.folder, title: s.title, text, chars, rev: s.rev }, readers);
         }
     }
+    // the whole message has a limit of its own, over text and wrapping: the last items give way
+    while !all && prompt(&pile.items).len() > crate::codex::MAX_TEXT_BYTES {
+        pile.items.pop();
+        pile.over += 1;
+    }
     Run { engine: engine.to_owned(), items: pile.items, left: LeftOut { over: pile.over, other_engine } }
 }
 

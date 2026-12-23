@@ -41,7 +41,7 @@ export interface LinksLookProps {
   running?: boolean;
   /** `when` is ready to show: "today 9:42". `of`: it read only `read` of them */
   last?: { when: string; items?: number; read?: number; of?: number };
-  error?: { when: string; reason: string };
+  error?: { when: string; reason: string; title?: string };
   items?: Record<string, LinkItem>;
   /** already filtered, surest first */
   links?: ItemLink[];
@@ -306,7 +306,7 @@ export function LinksLook(p: LinksLookProps) {
       )}
       {error && !running && !few && (
         <div className="lk-err" role="alert">
-          <p><b>{L.failed(engine)}</b> {error.reason}<span>{last && has ? L.kept : L.unchanged}</span></p>
+          <p><b>{error.title ?? L.failed(engine)}</b> {error.reason}<span>{last && has ? L.kept : L.unchanged}</span></p>
           {p.onRetry && <button type="button" className="act quiet" onClick={back(p.onRetry)}>{L.tryAgain}</button>}
         </div>
       )}

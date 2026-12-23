@@ -33,7 +33,13 @@ export const L = {
   tryAgain: "Try again",
   unread: "Couldn’t read your memories and notes.",
   /** why a run or a read failed, by the error's kind */
-  reasons: { links_timeout: "The request timed out after 2 minutes.", links_failed: "The reply could not be used.", links_busy: "Another run has not ended yet." } as Record<string, string | undefined>,
+  reasons: { links_timeout: "The request timed out after 2 minutes.", links_failed: "The reply could not be used.", links_busy: "Another run has not ended yet.",
+    not_installed: "Codex isn’t installed. Install the Codex CLI, then click Try again.",
+    not_signed_in: "Codex isn’t signed in. Run codex login in Terminal, then click Try again.",
+    wrong_version: "This Codex version isn’t supported. Update the app or switch to a supported version, then click Try again.",
+  } as Record<string, string | undefined>,
+  /** the title of those three: the owner has to do something first */
+  needsCodex: "Links needs Codex.",
   reason: "Something went wrong.",
   noCategory: "No category",
   unknownBot: "Unknown bot",

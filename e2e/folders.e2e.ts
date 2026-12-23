@@ -120,7 +120,10 @@ test("a real mouse drag onto a folder moves the bot; a refused write leaves it a
   await expect(nav(page).locator(".bot-fail")).toHaveText("Couldn’t move Code Reviewer. It stays where it was.");
   await settle(page, "bot_list", true, listing({ folders: [], broken: ["layout.json"] }));
   await expect(nav(page).locator(".bot-unsafe")).toContainText("Pins and folders are off until layout.json is fixed.");
-  await expect(nav(page).locator(".bot-new, [data-folder], .bot-more")).toHaveCount(0);
+  await expect(nav(page).locator(".bot-new, [data-folder]")).toHaveCount(0);
+  // S33 PR 8c: the row menu stays, and holds no pin and no move
+  await nav(page).locator('[data-bot="rev"]').click({ button: "right" });
+  await expect(page.locator('.bot-menu [role^="menuitem"]')).toHaveText(["Bot settings"]);
 });
 
 test("420 px: Esc during a drag ends the drag only; the drawer stays and nothing moves", async ({ page }) => {

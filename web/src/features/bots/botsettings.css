@@ -1,0 +1,32 @@
+/* S33 PR 8c: the Bot settings page. Its fields are New bot's (.new-bot); this adds the sections, their lines and the
+   delete box. Tokens only; no button has a frame (owner). */
+.bot-settings h2 { display: flex; align-items: center; gap: var(--s3); overflow-wrap: anywhere; outline: none; }
+.bot-settings h2 > span:last-child { min-width: 0; }
+.bot-settings h3 { margin: var(--s5) 0 var(--s3); font: var(--w-bold) var(--text) / var(--lh-1) var(--font-ui); }
+.bot-settings .why { margin: calc(-1 * var(--s1)) 0 var(--s3); color: var(--ink-2); font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); }
+.bot-settings .val { padding-top: 6px; font: var(--w-regular) var(--text-ui) / 20px var(--font-ui); }
+.settings .bot-settings .hint { display: flex; justify-content: space-between; gap: var(--s2); }
+.bot-settings .hint .used { margin-left: auto; }
+.bot-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3); min-height: 48px; padding: var(--s2) 0; border-bottom: 1px solid var(--rule); font: var(--w-regular) var(--text-ui) / 1.5 var(--font-ui); }
+.bot-line .t { flex: 1; min-width: 160px; display: flex; flex-direction: column; overflow-wrap: anywhere; }
+.bot-line small { color: var(--ink-2); font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); }
+.bot-line .field-err { flex-basis: 100%; margin: 0; }
+.bot-line .sw[aria-disabled="true"] { opacity: .5; }
+/* a path on one line, cut in its middle: the folder's own name stays */
+.bot-line .bot-path { display: flex; min-width: 0; white-space: nowrap; }
+.bot-path span { overflow: hidden; text-overflow: ellipsis; }
+.bot-path span:first-child { min-width: 24px; }
+/* not shrunk at all: a part of a pixel would already cut its end */
+.bot-path span:last-child { flex-shrink: 0; max-width: calc(100% - 24px); }
+.bot-delete { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s3); margin-top: var(--s5); }
+.bot-delete span { flex: 1; min-width: 200px; color: var(--ink-2); font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); }
+/* the box stands in the delete line's place, not over the page */
+.bot-settings .bot-ask { position: static; margin-top: var(--s5); box-shadow: none; }
+.bot-settings .bot-ask label { display: block; margin: var(--s3) 0 var(--s1); }
+.bot-settings .bot-ask b .bot-tag { font-weight: var(--w-regular); }
+.settings .bot-settings .bot-ask :is(.field, .bot-tag) { background: var(--soft); } /* --sel is not seen on --surface */
+@media (pointer: coarse) {
+  .settings .bot-settings .lvl button, .bot-settings .bot-ask .field { min-height: 44px; }
+}
+/* a level under what the category above gives cannot be picked (I74) */
+.bot-settings .lvl button:disabled { opacity: .4; background: transparent; cursor: default; }

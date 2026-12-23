@@ -893,6 +893,28 @@ impl Memory {
         Ok(())
     }
 
+    /// The folders that have a memory in this store (a folder's file is named by a hash, so the folder is read from the
+    /// file). A file [`Memory::read`] refuses is left out; a store that can't be trusted is an error. Makes nothing.
+    pub fn folders(&self) -> Result<Vec<PathBuf>, MemoryError> {
+        let dir = self.dir.join("folders");
+        match std::fs::symlink_metadata(&dir) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+            Err(_) => return Err(Self::unsafe_at(&dir)),
+            Ok(_) => {}
+        }
+        let _l = self.hold(&Scope::Folder(PathBuf::new()))?; // checks `folders/` itself too
+        let entries = std::fs::read_dir(&dir).map_err(|_| Self::unsafe_at(&dir))?;
+        let folder_of = |file: PathBuf| {
+            // only to learn which folder it is; `read` below does every check of the file
+            std::fs::symlink_metadata(&file).ok().filter(|m| m.is_file() && m.len() <= FILE_BYTES)?;
+            let doc: Value = serde_json::from_str(&std::fs::read_to_string(&file).ok()?).ok()?;
+            let folder = PathBuf::from(doc["scope"]["folder"].as_str()?);
+            let scope = Scope::Folder(folder.clone());
+            (self.file(&scope) == file && !self.read(&scope).ok()?.is_empty()).then_some(folder)
+        };
+        Ok(entries.flatten().filter_map(|e| folder_of(e.path())).collect())
+    }
+
     /// The notes part for a new chat: all chats, plus `folder`'s in a folder chat. A store that can't be read adds
     /// nothing (the chat still starts; the Memory page shows the problem).
     pub fn section_for(&self, folder: Option<&Path>) -> String {
@@ -1120,6 +1142,24 @@ pub async fn memory_edit(state: tauri::State<'_, Arc<Chats>>, folder: Option<Str
 #[tauri::command]
 pub async fn memory_delete(state: tauri::State<'_, Arc<Chats>>, folder: Option<String>, bot: Option<String>, id: String) -> Result<(), ErrorPayload> {
     on_store(state.inner().clone(), folder, bot, move |m, scope| m.delete(scope, &id)).await
+}
+
+/// The folders the Memory page lists beside All chats and the bots: those with a memory (the owner's or the model's) that a
+/// chat may still work in. Work folders only, never a file of the store (a refused store is an error with no path). The notes
+/// themselves are read per scope with `memory_list`, so one broken scope never hides another. Not a model tool.
+#[tauri::command]
+pub async fn memory_folders(state: tauri::State<'_, Arc<Chats>>) -> Result<Vec<PathBuf>, ErrorPayload> {
+    let chats = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut all = std::collections::BTreeSet::new();
+        for store in [chats.memory(), chats.model_memory()].into_iter().flatten() {
+            all.extend(store.folders().map_err(|e| ErrorPayload { path: None, ..payload(&e) })?);
+        }
+        all.retain(|f| matches!(f.to_str().map(|s| chats.memory_scope(Some(s), None)), Some(Ok(Scope::Folder(real))) if real == *f));
+        Ok(all.into_iter().collect())
+    })
+    .await
+    .map_err(|_| unavailable())?
 }
 
 /// S28: the memories the model saved in one scope, with where they came from (empty when the app has no model store)

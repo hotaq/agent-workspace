@@ -1830,6 +1830,46 @@ fn s33_i82_the_preview_has_the_models_memories_that_new_chats_are_told() {
     assert_eq!(t.call("memory_preview", json!({ "bot": bot })).unwrap_err()["kind"], "bot_unsafe");
 }
 
+/// The Memory page's list of folders: every folder that has a memory, the owner's or the model's, and is still allowed
+#[test]
+fn memory_folders_are_the_folders_that_have_a_memory() {
+    use crate::memory::Scope;
+    let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));
+    let t = TestApp::build(|data| {
+        for dir in ["project", "mine", "theirs", "empty", "gone", "broken"] {
+            std::fs::create_dir_all(data.join(dir)).unwrap();
+        }
+        let ws = Workspace::for_tests(&folder.program(), data);
+        let chats = Chats::with_workspace(&hub.program(), data.join("chats"), Some(ws)).with_memory(Memory::at(data)).with_model_memory(Memory::model_at(data));
+        crate::app_with(mock_builder(), chats)
+    });
+    let folders = || t.call("memory_folders", json!({})).map(|v| v.as_array().unwrap().iter().map(|f| PathBuf::from(f.as_str().unwrap())).collect::<Vec<_>>());
+    assert_eq!(folders().unwrap(), Vec::<PathBuf>::new(), "no store yet");
+    let at = |name: &str| std::fs::canonicalize(t.data.join(name)).unwrap();
+    let (mine, theirs, empty, gone, broken) = (at("mine"), at("theirs"), at("empty"), at("gone"), at("broken"));
+    let (owner, model) = (Memory::at(&t.data), Memory::model_at(&t.data));
+    owner.add(&Scope::All, "for every chat").unwrap();
+    for f in [&mine, &gone, &broken] {
+        owner.add(&Scope::Folder(f.clone()), "a note").unwrap();
+    }
+    for f in [&mine, &theirs] {
+        model.add_model(&Scope::Folder(f.clone()), "a memory", "codex", "c1", false).unwrap();
+    }
+    let note = owner.add(&Scope::Folder(empty.clone()), "soon deleted").unwrap();
+    owner.delete(&Scope::Folder(empty.clone()), &note.id).unwrap();
+    std::fs::remove_dir(&gone).unwrap();
+    let files = t.data.join("memory").join("folders");
+    let file = std::fs::read_dir(&files).unwrap().map(|e| e.unwrap().path()).find(|p| std::fs::read_to_string(p).unwrap().contains("/broken\"")).unwrap();
+    std::fs::write(&file, "not json").unwrap();
+    // one folder once, sorted; not the emptied one, the removed one or the one whose file is broken
+    assert_eq!(folders().unwrap(), vec![mine.clone(), theirs.clone()]);
+
+    // a store that can't be trusted is told, with no path of the app's own files
+    std::fs::set_permissions(&files, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let err = folders().unwrap_err();
+    assert_eq!((err["kind"].as_str(), err.get("path").filter(|p| !p.is_null())), (Some("memory_unsafe"), None));
+}
+
 /// S26 PR 3: one preview for every engine: the notes both are told, and each engine's own file with its state. A file the
 /// app reads and does not send (Claude's) never has its text in the preview
 #[test]

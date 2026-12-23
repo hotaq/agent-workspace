@@ -312,6 +312,7 @@ export const T = {
       temporary: "System temporary folders can’t be used.",
       system: "System folders can’t be used.",
       private_name: "Codex can’t start here: a private folder in your home folder has a name Thoth can’t protect.",
+      pattern_name: "Codex can’t work in a folder whose path has [ ] * ? { } or \\. Rename it, or choose another folder.",
       other: "Codex couldn’t start in this folder.",
       otherClaude: "Claude couldn’t start in this folder.",
       case_sensitive: "This disk treats capital and small letters as different names, so Claude can’t work here. Choose a folder on the Mac’s main disk.",

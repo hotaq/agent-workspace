@@ -109,7 +109,8 @@ pub async fn chat_new<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>
     let mut made = match made {
         Err(why) if from_bot && matches!(why.kind, "folder_refused" | "folder_in_use") => {
             // the screen has words for a project folder's own refusal; for the bot's own folder the reason is one of five
-            let why = if project { why } else { crate::bots::no_home(if why.kind == "folder_in_use" { "in_use" } else { "make" }, None) };
+            // I104: a refusal for a name keeps its own reason, which the screen has words for
+            let why = if project || matches!(why.why, Some("private_name" | "pattern_name")) { why } else { crate::bots::no_home(if why.kind == "folder_in_use" { "in_use" } else { "make" }, None) };
             NewChat { folder_skipped: Some(why), ..chat_made(app, state, None, None, engine, model.clone(), retry_sign_in, replace, None).await? }
         }
         made => made?,

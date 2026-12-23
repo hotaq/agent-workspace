@@ -86,7 +86,7 @@ fn homes_from(doc: &Map<String, Value>, parent: &Path) -> Option<BTreeMap<String
         .map(|(bot, path)| {
             let path = path.as_str()?;
             let (dir, name) = path.rsplit_once('/')?;
-            (hex_id(bot) && fold(dir) == under && !matches!(name, "" | "." | "..") && taken.insert(path)).then(|| (bot.clone(), path.to_owned()))
+            (hex_id(bot) && fold(dir) == under && !matches!(name, "" | "." | "..") && taken.insert(fold(path))).then(|| (bot.clone(), path.to_owned()))
         })
         .collect()
 }

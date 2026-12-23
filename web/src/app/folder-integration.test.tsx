@@ -200,6 +200,7 @@ describe("cards (folder.ts)", () => {
     expect(refusedText("/Users/x/.ssh", { kind: "folder_refused", why: "hidden_home" })).toBe(`.ssh (/Users/x/.ssh). ${T.folder.why.hidden_home}`);
     expect(refusedText("/x", { kind: "folder_refused", why: "toString" })).toBe(`x (/x). ${T.folder.why.other}`);
     expect(refusedText("/x", { kind: "folder_refused", why: "private_name" })).toBe("x (/x). Codex can’t start here: a private folder in your home folder has a name Thoth can’t protect."); // I102
+    expect(refusedText("/x[1]", { kind: "folder_refused", why: "pattern_name" })).toBe("x[1] (/x[1]). Codex can’t work in a folder whose path has [ ] * ? { } or \\. Rename it, or choose another folder.");
     expect(refusedText("/x", { kind: "folder_refused", why: "system" }, "codex", "/Users/x/old")).toBe(`x (/x). ${T.folder.why.system} ${T.folder.still("old")}`); // the chip stays on the old folder
     expect(refusedText("/x", { kind: "timeout" })).toBe(`x (/x). ${T.folder.why.other}`);
   });

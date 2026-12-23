@@ -300,7 +300,7 @@ impl Chats {
             if tried.contains(&folder) || self.bots.as_ref().map_or_else(|| crate::bots::in_bot_folders(&folder), |b| b.never_last(&folder)) {
                 continue;
             }
-            if ws.guard().folder(&folder).ok().as_ref() == Some(&folder) {
+            if ws.guard().folder(&folder).ok().as_ref() == Some(&folder) && ws.codex_refusal(&folder).is_none() {
                 return Some(folder);
             }
             tried.push(folder);

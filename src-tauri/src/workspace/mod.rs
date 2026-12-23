@@ -109,6 +109,16 @@ impl Workspace {
         &self.guard
     }
 
+    /// Why Codex alone cannot work in `folder`, which passed the guard. Such a folder gets no folder process.
+    pub(crate) fn codex_refusal(&self, folder: &Path) -> Option<FolderRefusal> {
+        // I102: a deny path Codex would not keep as written
+        if !self.guard.literal {
+            return Some(FolderRefusal::PrivateName);
+        }
+        // Codex reads the folder's own path as a pattern too, and then shuts the whole folder
+        folder.to_string_lossy().contains(['[', ']', '*', '?', '{', '}', '\\']).then_some(FolderRefusal::PatternName)
+    }
+
     pub fn record(&self) -> &FolderRecord {
         &self.record
     }
@@ -186,9 +196,8 @@ impl Workspace {
     /// I84: only Default's chats get those servers. For a bot or `NoBot` it starts again with each one off and none of
     /// their variables. S35: the same for any chat in a bot's folder.
     fn open(&self, folder: &Path, deadline: Instant, handle: &StartHandle, who: Who) -> Result<(Arc<Proc>, WorkDir), CodexError> {
-        // I102: a deny path Codex would not keep as written: no folder process at all
-        if !self.guard.literal {
-            return Err(CodexError::FolderRefused(FolderRefusal::PrivateName));
+        if let Some(why) = self.codex_refusal(folder) {
+            return Err(CodexError::FolderRefused(why));
         }
         let closed = |e| if handle.cancelled() { CodexError::Closed } else { e };
         let dir = WorkDir::new()?;

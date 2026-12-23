@@ -50,6 +50,8 @@ pub enum FolderRefusal {
     System,
     /// I102: not about the chosen folder: a folder the guard keeps from Codex has a name Codex would read as a pattern
     PrivateName,
+    /// The chosen folder's path has a character Codex reads as a pattern (Codex only)
+    PatternName,
 }
 
 impl std::fmt::Display for FolderRefusal {
@@ -68,6 +70,7 @@ impl std::fmt::Display for FolderRefusal {
             Self::Temporary => "System temporary folders can't be used.",
             Self::System => "System folders can't be used.",
             Self::PrivateName => "Codex can't start here: a private folder in your home folder has a name Thoth can't protect.",
+            Self::PatternName => "Codex can't work in a folder whose path has [ ] * ? { } or \\. Rename it, or choose another folder.",
         })
     }
 }
@@ -87,6 +90,7 @@ impl FolderRefusal {
             Self::Temporary => "temporary",
             Self::System => "system",
             Self::PrivateName => "private_name",
+            Self::PatternName => "pattern_name",
         }
     }
 }

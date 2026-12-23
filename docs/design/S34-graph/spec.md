@@ -15,7 +15,9 @@ real-app shots). The engine name below is "Codex"; the page uses whichever engin
 - Every change gets an Undo line. Changes can be undone, newest first, until the owner leaves the page.
 - Buttons are few and quiet (soft grey fill, no outline). A button that acts on one item sits under
   that item. The only primary buttons are Find links, Save, and "Add memory" when it is allowed (5.2).
-- × dismisses a card. There is no "Keep both" button: it would do the same as ×.
+- × dismisses a card. There is no "Keep both" button: it would do the same as ×, so the name of × says it.
+- Both items on a card, and both ends of a line on the map, are ones a single chat could read. Two
+  different bots' memories are never linked.
 - Link types differ by line pattern and by word. Red is used only for Conflict.
 
 ## 2. Entry and page
@@ -72,7 +74,8 @@ A memory and a note are never merged with each other in v1.
   An Idea card is a draft: no fill, 1 px `--rule` ring.
 - Card header: the type (line sample plus word, 600 weight; Conflict in `--err`) and
   "Suggested by Codex" (Idea: "Draft from 2 notes in Study"). × at top right, 32 px,
-  `aria-label="Dismiss: conflict"`.
+  with the same text as accessible name and tooltip: "Dismiss conflict, keep both" (Duplicate:
+  "Dismiss duplicate, keep both"; Stale: "Dismiss stale suggestion, keep both"; Idea: "Dismiss idea").
 - Each item: Memory (round dot) or Note (square dot) · scope (All chats, the bot avatar and name,
   or Notes · folder) · Pinned · a "from file or web" tag when the source was a file or the web.
   Then the text: a memory in full, a note as its title and first 4 lines. A note longer than what the
@@ -236,15 +239,3 @@ badge would cover the mark, and the bot name is always written next to it.
 - The type is never shown by colour alone (word plus line pattern).
 - Opening a confirm or a form moves focus into it; closing it moves focus back to its button.
 - Undo, running, changed and error lines use `status` or `alert` so a screen reader hears them.
-
-## 10. To settle with the story
-
-These differ from `docs/stories/S34-links.md` at 4b063b26. Until they are settled, the story wins on
-what is written and who can read it.
-
-1. "Keep both" is left out, because × does the same.
-2. Two duplicate notes, one click: this spec treats it like Keep A and Keep B. The kept note's text does
-   not change, so nobody can read anything new and its access stays. The story narrows access here too.
-   Security has to agree before this is built.
-3. After a press on a changed note the card stays with the reason. The story says it is not shown.
-4. The story does not say which note "Edit…" keeps, or what to preselect for two All chats memories.

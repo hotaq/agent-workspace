@@ -22,6 +22,7 @@ Rules the mock follows:
 - **Each suggestion is a card** with both items (type, bot avatar or scope, pinned, "from file or web"), one sentence of why, and few quiet buttons. A button for one item sits under that item. × dismisses the card.
 - **A note is never deleted from the card alone.** The owner sees its full text and confirms.
 - **Find links** says what it costs ("Runs Codex once on 21 memories and notes. Counts toward your Codex usage limit."), when it last ran, and how many memories were left out because their bot uses the other engine. Filters: Bot, Scope (memory, notes, both), and type tabs with counts.
+- **Only items a single chat could read are linked**, on cards and on the map. The mock throws an error if a sample pair breaks this.
 - **Line types differ by pattern and by word**, not only by colour.
 - **Entry point:** a Links icon in the sidebar's bottom bar, next to Memory and Notes.
 

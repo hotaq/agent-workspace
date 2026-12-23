@@ -395,11 +395,10 @@ for (const width of [420, 700, 1200, 1600]) {
   });
 }
 
-test("1600 px: the New bot page (like Memory and Settings) stays a 680 px column in the middle", async ({ page }) => {
+test("1600 px: the New bot page (like Memory and Settings) is a 680 px column at the left, like the chat", async ({ page }) => {
   await open(page, 1600);
   await page.getByRole("button", { name: "New bot" }).click();
-  const [col] = await insets(page, ".col");
-  expect(Math.abs(col.left - col.right)).toBeLessThanOrEqual(1);
+  expect((await insets(page, ".col"))[0].left).toBe(16);
   expect((await page.locator(".pane.mem .col").first().boundingBox())!.width).toBeCloseTo(680, 0);
 });
 

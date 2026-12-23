@@ -535,63 +535,64 @@ pre.diff .d-at { color: var(--ink-2); }
 :is(.act:not(.quiet, .danger, .list-note .act, .row-err .act), .send, .stop, .steer-btn):is(:focus-visible, [data-ring="on"]:focus) { outline-color: currentColor; outline-offset: -3px; }
 :is(.act.danger, .mi.bad):is(:focus-visible, [data-ring="on"]:focus) { outline-color: currentColor; }
 /* direction A: a quiet-filled button already sits on --sel, so its focus fill is one step up; the 1 px line stays */
-:is(.act.quiet, .act.danger, .list-note .act, .row-err .act, .mini, .mem .note .undo, .jump, .lvl button[aria-pressed="true"]):is(:focus-visible, [data-ring="on"]:focus):not(:disabled) { background-color: var(--soft); }
+:is(.act.quiet, .act.danger, .list-note .act, .row-err .act, .mini, .jump, .lvl button[aria-pressed="true"]):is(:focus-visible, [data-ring="on"]:focus):not(:disabled) { background-color: var(--soft); }
 /* touch (owner rule: 44 px): a bigger hit area on a coarse pointer, the look unchanged */
 @media (pointer: coarse) {
-  :is(.act, .mem .note .undo, .jump, .lvl button) { position: relative; }
-  :is(.act, .mini, .mem .note .undo, .jump, .lvl button)::after { content: ""; position: absolute; left: 0; right: 0; top: 50%; height: max(100%, 44px); transform: translateY(-50%); }
+  :is(.act, .jump, .lvl button) { position: relative; }
+  :is(.act, .mini, .jump, .lvl button)::after { content: ""; position: absolute; left: 0; right: 0; top: 50%; height: max(100%, 44px); transform: translateY(-50%); }
 }
 
 /* S11 Memory, direction 1. */
 /* the Memory page takes the chat pane's place, like a chat, in the app's 680 px column */
-.mem .col { max-width: var(--column); margin: 0 auto; } /* Memory, Settings and New bot: a column in the middle. The chat takes the pane's width, --side in from both edges (owner, 2026-12-22) */
+.mem .col { max-width: var(--column); } /* Memory, Settings, New bot and bot settings start at the left like the chat, --side in; spare width stays on the right (owner, 2026-12-23) */
+.mem .mem-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2) var(--s3); min-height: var(--control); }
 .mem .mem-head h2 { margin: 0; font: var(--title-weight) var(--title-size) / var(--title-leading) var(--font-display); font-stretch: var(--title-stretch); }
 .mem .mem-lead { margin: var(--s2) 0 var(--s4); font: var(--w-regular) var(--text-ui) / 1.5 var(--font-ui); color: var(--ink-2); }
-
-/* the two scopes: the list's quiet two-word switch (S12 views), 28 px */
-.mem .scopes { display: flex; flex-wrap: wrap; gap: var(--s2); margin: 0 0 var(--s4); }
-.mem .scope { height: var(--control-small); display: inline-flex; align-items: center; gap: var(--s1); padding: 0 var(--s2); border-radius: var(--r-s); background: transparent; color: var(--ink-2); font: var(--w-regular) var(--text-ui) / var(--lh-1) var(--font-ui); }
-.mem .scope:hover { background: var(--hover); color: var(--ink); }
-.mem .scope[aria-selected="true"] { background: var(--sel); color: var(--ink); }
-.mem .scope span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mem .scope { max-width: 100%; }
-/* S33: the Memory page's three tabs stay on one line; long bot and folder names are cut */
-.mem [role="tablist"] { flex-wrap: nowrap; }
-/* equal shares, capped at the name: a short name keeps all of it, the long ones share what is left */
-.mem [role="tab"] { flex: 1 1 0; min-width: 0; max-width: max-content; }
-.mem [role="tab"]:first-child { flex: none; }
-.mem .scope .ico { flex: none; width: var(--icon); height: var(--icon); }
-
-/* notes: one per line, a 1 px line between them; ✎ and × (28 px) show on hover or keyboard focus */
-.mem .notes { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--rule); }
-.mem .note { display: flex; align-items: flex-start; gap: var(--s2); padding: var(--s1) var(--s1) var(--s1) var(--s2); border-bottom: 1px solid var(--rule); font: var(--w-regular) var(--text-ui) / 1.5 var(--font-ui); color: var(--ink); }
-.mem .note .txt { flex: 1; min-width: 0; padding: 2px 0; overflow-wrap: anywhere; }
-.mem .note .ib { opacity: 0; }
-.mem .note:hover .ib, .note:focus-within .ib { opacity: 1; }
-@media (max-width: 560px), (hover: none) { .mem .note .ib { opacity: 1; } } /* no hover to wait for: a narrow window or a touch screen shows ✎ and × */
-.mem .note.gone { color: var(--ink-2); }
-.mem .note.gone .ib { display: none; }
-.mem .note .undo { flex: none; height: var(--control-small); padding: 0 var(--s2); border-radius: var(--r-s); background: var(--sel); color: var(--ink); box-shadow: none; font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); }
-.mem .note .undo:hover { background: var(--soft); }
-
-/* one note in edit: the app's text field (a lighter 1 px line, no ring), its count, Cancel and Save (28 px, 8 px apart) */
-.mem .note.editing { display: block; padding: var(--s2) 0; }
 .mem .field { display: block; width: 100%; padding: var(--s2) var(--s3); border: 0; border-radius: var(--r-action); background: transparent; color: var(--ink); box-shadow: inset 0 0 0 1px var(--field-focus); font: var(--w-regular) var(--text-ui) / 1.5 var(--font-ui); resize: none; outline: none; overflow-y: auto; }
 .mem .field[aria-invalid="true"] { box-shadow: inset 0 0 0 1px var(--err); }
 .mem .field-err { margin: var(--s1) 0 0; font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--err); }
-.mem .edit-bar { display: flex; align-items: center; gap: var(--s2); margin-top: var(--s2); }
-.mem .edit-bar .count { margin-right: auto; font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--ink-2); }
 .mem .act { min-height: var(--control-small); padding: 0 var(--s3); }
 .mem .act.quiet:hover:not(:disabled, [aria-disabled="true"]) { background: var(--soft); }
 .mem .act.quiet:disabled { color: var(--ink-2); box-shadow: none; background: var(--hover); }
 .mem .add { margin-top: var(--s3); }
+.mem .mem-head .add { margin: 0; }
 
-/* the line under the notes: bytes used of this scope's cap, and when an edit applies */
-.mem .meter { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s3); margin: var(--s3) 0 0; font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--ink-2); }
-.mem .meter .bar { flex: none; width: 96px; height: 4px; border-radius: var(--r-s); background: var(--soft); overflow: hidden; }
-.mem .meter .bar i { display: block; height: 100%; background: var(--ink-2); }
-.mem .meter.full { color: var(--ink); }
-.mem .meter.full .bar i { background: var(--ink); }
+/* one list, grouped by who uses a memory. A row is one button: its text starts at the title's edge, only the fill is wider */
+.mem-group { margin-top: var(--s5); }
+.mem-group h3 { display: flex; align-items: center; gap: var(--s2); margin: 0 0 var(--s2); font: var(--w-bold) var(--text-ui) / var(--lh-1) var(--font-ui); color: var(--ink); overflow-wrap: anywhere; }
+.mem-group h3 > :is(svg, .bot-avatar) { flex: none; }
+.mem-group h3 .ico { width: var(--icon); height: var(--icon); color: var(--ink-2); }
+.mem-list { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--rule); }
+.mem-list li { border-bottom: 1px solid var(--rule); }
+.mem-row { display: flex; align-items: center; gap: var(--s2); width: calc(100% + 2 * var(--s2)); min-height: 40px; margin: 0 calc(-1 * var(--s2)); padding: var(--s2); border-radius: var(--r-s); background: transparent; color: var(--ink); text-align: left; font: var(--w-regular) var(--text-ui) / 1.5 var(--font-ui); }
+.mem-row:hover { background: var(--hover); }
+.mem-row .txt { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.mem-row .src { display: block; font-size: var(--text-small); line-height: var(--lh-small); color: var(--ink-2); }
+.mem-row .pinmark { flex: none; display: inline-flex; color: var(--ink-2); }
+.mem-row .pinmark svg { width: 14px; height: 14px; }
+.mem-gone { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); min-height: 40px; font: var(--w-regular) var(--text-ui) / 1.5 var(--font-ui); color: var(--ink-2); }
+.mem-group > .mem-lead { margin: var(--s2) 0 0; }
+.mem-group ~ .mem-new-only { margin-top: var(--s3); }
+
+/* the panel in a row's place (change, check, delete) or under the lead (add) */
+.mem-panel { margin: var(--s2) 0; padding: var(--s3); border-radius: var(--r-m); background: var(--surface); font: var(--w-regular) var(--text-ui) / 1.5 var(--font-ui); color: var(--ink); }
+.mem-panel > label { display: block; margin-bottom: var(--s1); }
+.mem-panel :is(.words, .src) { margin: 0; overflow-wrap: anywhere; }
+.mem-panel .src { margin-top: var(--s2); font-size: var(--text-small); line-height: var(--lh-small); color: var(--ink-2); }
+.mem-panel .count { margin: var(--s1) 0 0; text-align: right; font-size: var(--text-small); line-height: var(--lh-small); color: var(--ink-2); }
+.mem-switch { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); min-height: var(--control); margin-top: var(--s2); }
+.mem-switch small { display: block; font-size: var(--text-small); line-height: var(--lh-small); color: var(--ink-2); }
+.mem-panel .bar { display: flex; align-items: center; justify-content: flex-end; gap: var(--s2); margin-top: var(--s3); }
+.mem-panel .bar > :is(.flat, .bot-select) { margin-right: auto; }
+/* who uses it: words and a chevron, lined up with the label; the edge shows only for keyboard focus */
+.mem .mem-panel .bot-select { min-width: 0; flex: 0 1 auto; margin-left: calc(-1 * var(--s3)); }
+.mem .mem-panel .bot-select > .chev { top: 50%; translate: 0 -50%; }
+.mem .mem-panel select.field { min-height: var(--control); padding-right: var(--s5); }
+.mem .mem-panel select.field:not(:focus-visible) { box-shadow: none; }
+.mem :is(.mem-head, .mem-panel, .mem-empty) .act, .mem .mem-retry { min-height: var(--control); }
+.mem-panel .act.quiet:not(.flat, [aria-disabled="true"]) { background: var(--soft); }
+.mem .act.quiet.flat:not([aria-disabled="true"]) { background: transparent; color: var(--ink-2); }
+.mem .act.quiet.flat:hover:not([aria-disabled="true"]) { background: var(--soft); color: var(--ink); }
 
 /* what Codex sees: closed by default; the exact text, read-only, in mono; the owner's own Codex files are named */
 .mem details.sees { margin-top: var(--s5); }
@@ -602,16 +603,17 @@ pre.diff .d-at { color: var(--ink-2); }
 .mem .sees h3 { margin: var(--s3) 0 var(--s1); font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--ink-2); }
 .mem .sees pre { margin: 0; padding: var(--s3); border: 1px solid var(--rule); border-radius: var(--r-control); font: var(--w-regular) var(--text-code) / 1.6 var(--font-mono); color: var(--ink-2); white-space: pre-wrap; overflow-wrap: anywhere; }
 
-/* empty */
-.mem .mem-empty { padding: var(--s5) 0 0; border-top: 1px solid var(--rule); font: var(--w-regular) var(--text-ui) / 1.5 var(--font-ui); color: var(--ink-2); }
-.mem .mem-empty p { margin: 0 0 var(--s3); }
-.mem .mem-empty q { color: var(--ink); }
+/* empty: an example said in a chat bubble */
+.mem .mem-empty { padding: var(--s2) 0 0; font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--ink-2); }
+.mem .mem-empty p { margin: 0 0 var(--s2); }
+.mem .mem-empty .say { width: fit-content; max-width: 100%; margin-bottom: var(--s4); padding: var(--s2) var(--s3); border-radius: var(--r-write); background: var(--you-bg); color: var(--you-ink); font-size: var(--text-ui); line-height: 1.5; overflow-wrap: anywhere; }
 
 /* a failed save: a red note under the notes, with Try again (S12's .row-err) */
 .mem .mem-err { margin: var(--s3) 0 0; font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--err); }
 .mem .mem-err p { margin: 0 0 var(--s1); }
 
 
+@media (max-width: 560px), (pointer: coarse) { .mem-row, .mem-switch, .mem .mem-panel select.field, .mem details.sees > summary { min-height: 44px; } }
 .memory-entry, .mem .memory-close { width: var(--control-small); height: var(--control-small); }
 .memory-entry[aria-current="page"] { background: var(--sel); color: var(--ink); }
 .chats-bottom:has(.memory-entry) { gap: var(--s2); }
@@ -782,7 +784,7 @@ textarea.ed:focus { box-shadow: inset 0 0 0 1px var(--field-focus); }
    frame (.pane.mem.settings). A row is a name and its status, then on/off, edit, remove: 32 px each, 12 px apart.
    Status: Running and the name in ink, Failed in --err, On and Off in ink-2. Tokens only. */
 .settings .srv-list { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--rule); }
-.settings .srv { display: flex; align-items: center; gap: var(--s3); min-height: 48px; padding: var(--s2) var(--s1) var(--s2) var(--s2); border-bottom: 1px solid var(--rule); }
+.settings .srv { display: flex; align-items: center; gap: var(--s3); min-height: 48px; padding: var(--s2) var(--s1) var(--s2) 0; border-bottom: 1px solid var(--rule); }
 .settings .srv .who { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .settings .srv .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: var(--w-regular) var(--text-code) / var(--lh-1) var(--font-mono); color: var(--ink); }
 .settings .srv .st { font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--ink-2); }
@@ -797,11 +799,11 @@ textarea.ed:focus { box-shadow: inset 0 0 0 1px var(--field-focus); }
 
 /* on / off: a button with role="switch", a 28 x 16 track in a 32 px target; on fills with ink. The track and the knob are both placed from the
    button's own box (no padding: a button's default padding shifted the track, and the knob stopped mid-track, owner review of PR 274); off = knob at the left end, on = at the right end, 3 px in */
-.settings .sw { --sw-x: calc((var(--control) - 28px) / 2); position: relative; flex: none; display: block; width: var(--control); height: var(--control); padding: 0; border-radius: var(--r-action); background: transparent; }
-.settings .sw::before { content: ""; position: absolute; left: var(--sw-x); top: calc((var(--control) - 16px) / 2); width: 28px; height: 16px; border-radius: 8px; background: var(--soft); box-shadow: inset 0 0 0 1px var(--edge); } /* off: a 1 px --edge keeps the track at 3:1+ on --bg (a switch, not a button) */
-.settings .sw::after { content: ""; position: absolute; top: calc((var(--control) - 10px) / 2); left: calc(var(--sw-x) + 3px); width: 10px; height: 10px; border-radius: 50%; background: var(--ink-2); transition: left var(--t-fast) var(--ease-out); }
-.settings .sw[aria-checked="true"]::before { background: var(--ink); box-shadow: none; }
-.settings .sw[aria-checked="true"]::after { left: calc(var(--sw-x) + 15px); background: var(--bg); }
+.mem .sw { --sw-x: calc((var(--control) - 28px) / 2); position: relative; flex: none; display: block; width: var(--control); height: var(--control); padding: 0; border-radius: var(--r-action); background: transparent; }
+.mem .sw::before { content: ""; position: absolute; left: var(--sw-x); top: calc((var(--control) - 16px) / 2); width: 28px; height: 16px; border-radius: 8px; background: var(--soft); box-shadow: inset 0 0 0 1px var(--edge); } /* off: a 1 px --edge keeps the track at 3:1+ on --bg (a switch, not a button) */
+.mem .sw::after { content: ""; position: absolute; top: calc((var(--control) - 10px) / 2); left: calc(var(--sw-x) + 3px); width: 10px; height: 10px; border-radius: 50%; background: var(--ink-2); transition: left var(--t-fast) var(--ease-out); }
+.mem .sw[aria-checked="true"]::before { background: var(--ink); box-shadow: none; }
+.mem .sw[aria-checked="true"]::after { left: calc(var(--sw-x) + 15px); background: var(--bg); }
 
 /* the form, inline: in the row's place (edit) or under the list (add) */
 .settings .srv-form { margin: var(--s3) 0 0; padding: var(--s4); border: 1px solid var(--edge); border-radius: var(--r-m); }
@@ -827,10 +829,9 @@ textarea.ed:focus { box-shadow: inset 0 0 0 1px var(--field-focus); }
 .settings .form-bar .next { flex: 1 1 220px; margin: 0; font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--ink-2); }
 .settings .form-bar .btns { display: flex; gap: var(--s2); margin-left: auto; }
 
-/* S28 PR 4 (direction A, round 2: docs/design/S28-memory/mock/s28.css): the memory lines, the tag, the Memory page's source line and tagged section */
+/* S28 PR 4 (direction A, round 2: docs/design/S28-memory/mock/s28.css): the memory lines and the tag in the chat */
 .mini { position: relative; flex: none; height: var(--control-small); display: inline-flex; align-items: center; gap: var(--s1); padding: 0 var(--s2); border-radius: var(--r-s); background: var(--sel); color: var(--ink); box-shadow: none; font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); white-space: nowrap; }
 .mini::after { content: ""; position: absolute; inset: -2px 0; } /* drawn at 28 px, a 32 px mouse target (the owner keeps the 28 px look) */
-.mem .note .ib::after { content: ""; position: absolute; inset: -2px; }
 .mini:hover { background: var(--soft); }
 .mini.flat { background: transparent; box-shadow: none; color: var(--ink-2); } /* the quiet one of a pair: no fill next to its filled neighbour */
 .mini.flat:hover { background: var(--hover); color: var(--ink); }
@@ -844,28 +845,6 @@ textarea.ed:focus { box-shadow: inset 0 0 0 1px var(--field-focus); }
 .step.mem-step.err .verb { color: var(--err); }
 .step-body ul.mems { margin: 0; padding: 0; list-style: none; font: var(--w-regular) var(--text-ui) / 1.5 var(--font-ui); color: var(--ink); }
 .step-body ul.mems li { padding: 2px 0; }
-.mem .note .body { flex: 1; min-width: 0; padding: 2px 0; }
-.mem .note .body .txt { display: block; padding: 0; }
-.mem .note .src { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--s1); margin-top: 2px; font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--ink-2); }
-/* S32 pin (direction C): one ⋯ menu per row, a small filled pin in the source line, a confirm for tagged memories */
-.mem .note { position: relative; }
-.mem .note .ib[aria-expanded="true"] { opacity: 1; }
-.mem .note .menu { top: calc(var(--s1) + var(--control-small) + var(--s1)); left: auto; right: var(--s1); }
-.mem .menu .menu-label { max-width: 220px; }
-.mem .mi .ico { display: inline-flex; color: var(--ink-2); }
-.mem .mi .ico svg { width: 100%; height: 100%; }
-.mem .note .src .pinmark { display: inline-flex; align-items: center; gap: 2px; color: var(--ink); }
-.mem .note .src .pinmark svg { width: 12px; height: 12px; }
-.mem .note.confirm { align-items: flex-start; flex-wrap: wrap; }
-.mem .note.confirm .src.pin-ask { display: block; margin-top: var(--s1); color: var(--ink); }
-.mem .note.confirm .act { margin-top: 2px; }
-.mem .meter .pins { color: var(--ink-2); }
-.mem .meter.pinfull .pins { color: var(--ink); }
-@media (max-width: 560px) { .mem .note.confirm .body { flex-basis: 100%; } .mem .note.confirm .act:first-of-type { margin-left: auto; } }
-.mem .note .src button { padding: 0; border: 0; background: none; color: var(--ink-2); font: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
-.mem .note .src button:hover { color: var(--ink); }
-.mem .note.new { background: var(--hover); }
-.mem .note .ib.show { opacity: 1; }
 .mtag { flex: none; display: inline-flex; align-items: center; height: 20px; padding: 0 var(--s1); border-radius: var(--r-s); background: var(--sel); font: var(--w-regular) var(--text-small) / 1 var(--font-ui); color: var(--ink-2); white-space: nowrap; }
 /* a save line shows up to 80 characters and wraps to a second line when the width is short (S29: it was cut by "…" at 420 px, tagged or not) */
 .step.mem-step .sum { align-items: flex-start; }
@@ -875,11 +854,6 @@ textarea.ed:focus { box-shadow: inset 0 0 0 1px var(--field-focus); }
 .step.mem-step .verb, .step.mem-step .tgt.say { padding-top: 4px; }
 .step.mem-step .sum svg { margin-top: 6px; }
 /* the Memory page: the lower section for tagged items */
-.mem-tagged { margin-top: var(--s5); }
-.mem-tagged h3 { margin: 0; font: var(--w-bold) var(--text-ui) / var(--lh-1) var(--font-ui); color: var(--ink); }
-.mem-tagged-why { margin: var(--s1) 0 var(--s2); font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--ink-2); }
-.mem .note .src .mtag { margin-right: var(--s1); }
-.mem .note .keep { margin-top: var(--s2); }
 .step.mem-step .tgt.say .mtag { margin-left: var(--s2); vertical-align: 1px; }
 /* S28 round 3 (direction A, docs/design/S28-memory/mock/allchats.css): the "save for all chats" question is one flat step line, not a card; the whole note shows and wraps */
 .step.ask-line .sum { flex-wrap: wrap; gap: 0 var(--s2); }

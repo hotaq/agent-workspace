@@ -257,7 +257,8 @@ fn links_and_odd_files_are_skipped_and_nothing_blocks() {
     fs::remove_file(&path).unwrap();
     fs::rename(d.notes().join("real"), d.notes().join("moved")).unwrap();
     symlink(d.notes().join("moved"), d.notes().join("real")).unwrap();
-    assert_eq!(v.owner_get(&ok.id), Err(VaultError::Unreadable));
+    // its file is gone, but what a link leads to is not looked into, so it is not said to be deleted
+    assert_eq!(v.owner_get(&ok.id), Err(VaultError::Unsafe));
 }
 
 #[test]
@@ -1075,6 +1076,55 @@ fn what_the_owner_fixed_on_disk_works_at_the_next_try() {
     }
 
     assert!(still_failing.is_empty(), "still failing after the fix on disk: {still_failing:?}");
+}
+
+#[test]
+fn a_note_in_a_folder_turned_into_a_link_is_not_called_deleted_and_no_bot_is_given_it() {
+    let d = Data::new();
+    let v = d.vault();
+    let folder = d.notes().join("work");
+    put(&folder, ID_A, &doc("Plan", "", "x"));
+    v.reindex().unwrap();
+    let rev = v.owner_get(ID_A).unwrap().summary.rev;
+    let allowed = access(vec![rule("a1", Kind::Note, ID_A)]);
+    let sent = std::collections::BTreeSet::from([ID_A.to_string()]);
+    // the folder is moved out of the vault and linked back: the note is still there, through the link
+    let outside = Data::new();
+    let away = outside.0.join("work");
+    fs::rename(&folder, &away).unwrap();
+    symlink(&away, &folder).unwrap();
+    let text = fs::read(away.join(format!("{ID_A}.md"))).unwrap();
+    assert_eq!(v.owner_get(ID_A).map(|_| ()), Err(VaultError::Unsafe));
+    assert_eq!(v.update(ID_A, &rev, "Plan", &[], "y").map(|_| ()), Err(VaultError::Unsafe));
+    assert_eq!(v.delete(ID_A).map(|_| ()), Err(VaultError::Unsafe));
+    assert_eq!(v.first_hidden(&access(vec![]), &BOT, &sent), Some(ID_A.into()));
+    assert!(v.unlisted(ID_A));
+    // a bot gets nothing from behind the link, rule or no rule
+    assert_eq!(v.get(&allowed, &BOT, ID_A).map(|_| ()), Err(VaultError::NotFound));
+    assert!(v.list(&allowed, &BOT).is_empty());
+    assert_eq!(fs::read(away.join(format!("{ID_A}.md"))).unwrap(), text, "nothing was written or removed through the link");
+    // the link leads nowhere for now (a drive that is not plugged in)
+    let unplugged = outside.0.join("unplugged");
+    fs::rename(&away, &unplugged).unwrap();
+    assert_eq!(v.owner_get(ID_A).map(|_| ()), Err(VaultError::Unsafe));
+    // the folder is put back: the next try works
+    fs::remove_file(&folder).unwrap();
+    fs::rename(&unplugged, &folder).unwrap();
+    assert!(v.owner_get(ID_A).is_ok());
+}
+
+#[test]
+fn a_link_to_a_file_does_not_make_a_deleted_note_block() {
+    let d = Data::new();
+    let v = d.vault();
+    let file = put(&d.notes(), ID_A, &doc("Plan", "", "x"));
+    let outside = Data::new();
+    fs::write(outside.0.join("readme.txt"), "text").unwrap();
+    symlink(outside.0.join("readme.txt"), d.notes().join("readme.txt")).unwrap();
+    v.reindex().unwrap();
+    fs::remove_file(file).unwrap();
+    assert_eq!(v.owner_get(ID_A).map(|_| ()), Err(VaultError::NotFound));
+    assert_eq!(v.first_hidden(&access(vec![]), &BOT, &std::collections::BTreeSet::from([ID_A.to_string()])), None);
 }
 
 #[test]

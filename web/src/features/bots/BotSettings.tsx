@@ -4,7 +4,7 @@
 import "./bots.css";
 import "./botsettings.css";
 import { focusWithDeferredRing } from "../../ui/focus.ts";
-import { type ReactNode, type RefObject, useEffect, useId, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { DRAG } from "../../app/titlebar.ts";
 import { B } from "../../copy/bots.ts";
 import { BS } from "../../copy/botsettings.ts";
@@ -153,6 +153,12 @@ export function BotSettings({ api, bot, bots, place, deletion, narrow, toolbar, 
     return () => clearTimeout(timer);
   }, [draft.instructions]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const refused = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    if (behind) return;
+    refused.current?.focus();
+    refused.current = null;
+  }, [behind]);
   const flush = async () => {
     if (!form || busy) return true;
     const answers = await Promise.all(TEXT.map((f) => commit(f)));
@@ -160,7 +166,9 @@ export function BotSettings({ api, bot, bots, place, deletion, narrow, toolbar, 
     const bad = TEXT.find((_, i) => !answers[i]);
     if (bad) {
       setTyping(false);
-      root.current?.querySelector<HTMLElement>(`[data-field="${bad}"] :is(input, textarea)`)?.focus();
+      const field = root.current?.querySelector<HTMLElement>(`[data-field="${bad}"] :is(input, textarea)`);
+      field?.focus();
+      if (behind) refused.current = field ?? null; // an inert page takes no focus: again once the chat list closes
     }
     return !bad;
   };

@@ -212,3 +212,16 @@ test("errors are tied to their fields; the count is in characters; 20 bots repla
   expect($("form")).toBeNull();
   expect(host.textContent).toContain("You have 20 bots");
 });
+
+test("Try again that reads the bots again leaves the focus on the first row, ringed for the keyboard, never on the page", () => {
+  const Page = () => {
+    const [unsafe, setUnsafe] = useState<"bots.json" | undefined>("bots.json");
+    return <BotList {...list} bots={[bot("Default"), bot("b")]} unsafe={unsafe} onRetry={() => setUnsafe(undefined)} />;
+  };
+  render(<Page />);
+  $("[role=alert] button").focus();
+  click($("[role=alert] button"));
+  expect(host.querySelector("[role=alert]")).toBeNull();
+  expect(document.activeElement).toBe($('[data-bot="Default"]'));
+  expect((document.activeElement as HTMLElement).dataset.ring).toBe("on");
+});

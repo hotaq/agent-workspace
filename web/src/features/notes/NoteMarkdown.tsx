@@ -7,7 +7,7 @@ import { BlockedImage, UnsafeLink, WikiLink } from "./NotesLook.tsx";
 export type NoteLinks = {
   /** the id of the one note with this title, or why there is none */
   resolve: (title: string) => string | "missing" | "ambiguous";
-  onNote: (id: string) => void;
+  onNote: (id: string, keyboard: boolean) => void;
   onCreate: (title: string) => void;
 };
 
@@ -59,7 +59,7 @@ function wiki(text: string, notes: NoteLinks, key: number): ReactNode {
     const k = `${key}-${at}`;
     if (found === "missing") out.push(<WikiLink key={k} title={shown} missing onCreate={() => notes.onCreate(target)} />);
     else if (found === "ambiguous") out.push(<WikiLink key={k} title={shown} missing />);
-    else out.push(<WikiLink key={k} title={shown} onOpen={() => notes.onNote(found)} />);
+    else out.push(<WikiLink key={k} title={shown} onOpen={(keyboard) => notes.onNote(found, keyboard)} />);
   }
   if (out.length === 0) return text;
   if (last < text.length) out.push(text.slice(last));

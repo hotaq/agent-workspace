@@ -503,6 +503,7 @@ export const T = {
     saveFailed: "Couldn’t save this. Your words are still here.",
     pinFailed: "Saved, but couldn’t change what’s read first.",
     switchFailed: "Couldn’t change this. Try again.",
+    switchUnreadable: "The memory file can’t be read right now. Nothing was changed.",
     deleteFailed: "Couldn’t delete this. Try again.",
     undoFailed: "Couldn’t bring it back. Try again.",
     trustFailed: "Couldn’t save this. Try again.",

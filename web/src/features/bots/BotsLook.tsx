@@ -193,6 +193,16 @@ export function BotList({ bots, current, tab, maxPins = 3, unsafe, hidden = 0, b
     if (el && document.activeElement === document.body) return focusWithDeferredRing(el, { preventScroll: false });
   }, [bots, folders]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  /** Try again was pressed (true: by keyboard): its button goes once the bots are read, and the focus goes to a row, never the page */
+  const retried = useRef<boolean | null>(null);
+  useLayoutEffect(() => {
+    const ring = retried.current;
+    const el = ring === null || unsafe || failed || broken.length ? null : root.current?.querySelector<HTMLElement>("[data-bot]");
+    if (ring === null || !el) return;
+    retried.current = null;
+    if (document.activeElement === document.body) focusWithDeferredRing(el, { preventScroll: false, showRing: ring });
+  });
+
   /** The name field that is open: a folder's, or a new one's (with the bot that goes into it) */
   const [naming, setNaming] = useState<(Retry & ({ folder: string } | { bot?: string })) | null>(null);
   const [fail, setFail] = useState("");
@@ -271,7 +281,7 @@ export function BotList({ bots, current, tab, maxPins = 3, unsafe, hidden = 0, b
         {unsafe && <p>{B.unsafe} {B.unsafeFile(unsafe)}{hidden > 0 && ` ${B.hidden(hidden)}`}</p>}
         {failed && <p>{B.listFailed}</p>}
         {broken.map((f) => <p key={f}>{B.broken[f]}</p>)}
-        <button type="button" className="act quiet" onClick={onRetry}>{B.retry}</button>
+        <button type="button" className="act quiet" onClick={(e) => { retried.current = e.detail === 0; onRetry(); }}>{B.retry}</button>
       </div>}
       {found ? <>
         {found.bots.length > 0 && <section aria-label={B.list}><h3 className="group label">{B.list}</h3><ul>{found.bots.map((b) => item(b))}</ul></section>}

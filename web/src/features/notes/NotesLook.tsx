@@ -47,7 +47,7 @@ export const NoteList = ({ folders, total, current, query, hits, plain, onQuery,
   folders: [string, Summary[]][]; total?: number; current?: string; query: string; hits?: Hit[] | null;
   /** the group that is not a category (notes at the top of the folder): no "who sees" button */
   plain?: string;
-  onQuery: (q: string) => void; onOpen: (id: string) => void; onNew?: () => void; onFolder?: (folder: string) => void;
+  onQuery: (q: string) => void; onOpen: (id: string, keyboard: boolean) => void; onNew?: () => void; onFolder?: (folder: string) => void;
 }) => (
   <>
     <div className="tools">
@@ -60,7 +60,7 @@ export const NoteList = ({ folders, total, current, query, hits, plain, onQuery,
     {hits
       ? hits.length
         ? <ul aria-label={N.search}>{hits.map((h) => (
-            <li key={h.note.id}><button type="button" className="nrow hit" data-note={h.note.id} aria-current={h.note.id === current || undefined} onClick={() => onOpen(h.note.id)}>
+            <li key={h.note.id}><button type="button" className="nrow hit" data-note={h.note.id} aria-current={h.note.id === current || undefined} onClick={(e) => onOpen(h.note.id, e.detail === 0)}>
               <span className="t">{h.note.title}</span><small>{marked(h.snippet, query)}</small>
             </button></li>
           ))}</ul>
@@ -72,7 +72,7 @@ export const NoteList = ({ folders, total, current, query, hits, plain, onQuery,
               {onFolder && name !== plain && <button type="button" className="icon" aria-label={N.whoSees(name)} title={N.whoSees(name)} onClick={() => onFolder(name)}><Glyph name="more" /></button>}
             </h3>
             <ul>{notes.map((n) => (
-              <li key={n.id}><button type="button" className="nrow" data-note={n.id} aria-current={n.id === current || undefined} onClick={() => onOpen(n.id)}>
+              <li key={n.id}><button type="button" className="nrow" data-note={n.id} aria-current={n.id === current || undefined} onClick={(e) => onOpen(n.id, e.detail === 0)}>
                 <span className="t">{n.title}</span><span className="end">{kb(n.size)}</span>
               </button></li>
             ))}</ul>
@@ -149,10 +149,10 @@ export const UnsharedBanner = ({ who, onChoose }: { who?: string; onChoose?: () 
 export const NoteBody = ({ children }: { children: ReactNode }) => <div className="note-body md">{children}</div>;
 
 /** [[A link]] in a note: opens the note, or says it isn't written yet (Create when given) */
-export const WikiLink = ({ title, missing, onOpen, onCreate }: { title: string; missing?: boolean; onOpen?: () => void; onCreate?: () => void }) =>
+export const WikiLink = ({ title, missing, onOpen, onCreate }: { title: string; missing?: boolean; onOpen?: (keyboard: boolean) => void; onCreate?: () => void }) =>
   missing
     ? <><span className="wl missing" title={N.missing}>{title}</span>{onCreate && <button type="button" className="act quiet inline" onClick={onCreate}>{N.create}</button>}</>
-    : <button type="button" className="wl" onClick={onOpen}>{title}</button>;
+    : <button type="button" className="wl" onClick={(e) => onOpen?.(e.detail === 0)}>{title}</button>;
 
 /** B9: a link that runs code: its text, crossed out, and why it can't open */
 export const UnsafeLink = ({ text }: { text: string }) => <><span className="unsafe">{text}</span><span className="why-tag">{N.unsafeLink}</span></>;
@@ -170,9 +170,9 @@ export const LinkConfirm = ({ url, onOpen, onCancel }: { url: string; onOpen: ()
 export const BlockedImage = ({ src }: { src: string }) => <span className="blocked" role="note"><Glyph name="image" />{N.blockedImage(src)}</span>;
 
 /** Notes that link here, then notes that only say this title */
-export const Backlinks = ({ title, linked, mentions, onOpen }: { title: string; linked: Hit[]; mentions: Hit[]; onOpen: (id: string) => void }) => {
+export const Backlinks = ({ title, linked, mentions, onOpen }: { title: string; linked: Hit[]; mentions: Hit[]; onOpen: (id: string, keyboard: boolean) => void }) => {
   const list = (hits: Hit[]) => <ul>{hits.map((h) => (
-    <li key={h.note.id}><button type="button" className="bl" onClick={() => onOpen(h.note.id)}><b>{h.note.title}</b><span>{marked(h.snippet, title)}</span></button></li>
+    <li key={h.note.id}><button type="button" className="bl" onClick={(e) => onOpen(h.note.id, e.detail === 0)}><b>{h.note.title}</b><span>{marked(h.snippet, title)}</span></button></li>
   ))}</ul>;
   return <>
     {linked.length > 0 && <section className="sec"><h3>{N.linkedFrom(linked.length)}</h3>{list(linked)}</section>}
@@ -304,10 +304,11 @@ export const AccessView = ({ folder, count, size, bots, levels, above, sent, onL
 );
 
 /** No notes at all: the page says what notes are for */
-export const NotesEmpty = ({ onNew }: { onNew?: () => void }) => (
+export const NotesEmpty = ({ onNew, note }: { onNew?: () => void; note?: string }) => (
   <div className="notes-empty">
     <h2>{N.emptyTitle}</h2>
     <p>{N.emptyBody}</p>
+    {note && <p role="status">{note}</p>}
     {onNew && <button type="button" className="act" onClick={onNew}><Glyph name="plus" />{N.newNote}</button>}
   </div>
 );

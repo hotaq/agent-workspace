@@ -347,10 +347,11 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
   botPageRef.current = botPage;
   const [deletions, setDeletions] = useState<Record<string, Deletion>>({});
   const leaveGuard = useRef<(() => Promise<boolean>) | null>(null);
-  /** Out of the bot's settings page, once what is typed there is saved; a refused field keeps the page */
+  /** Out of the bot's settings or Memory, once what is typed there is saved; a refusal keeps the page, and in a narrow
+   *  window closes the chat list, which would hide the reason */
   const leaving = (go: () => void) => {
     if (!leaveGuard.current) return go();
-    void leaveGuard.current().then((ok) => ok && go());
+    void leaveGuard.current().then((ok) => ok ? go() : closeDrawerNow());
   };
   const leavingRef = useRef(leaving);
   leavingRef.current = leaving;

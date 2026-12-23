@@ -15,12 +15,16 @@ export type FolderEdit =
   | { do: "move"; bot: string; folder: string | null }
   | { do: "fold"; folder: string; closed: boolean };
 
+/** A name whose save failed, to type again: `quiet` comes back without taking focus (the owner had clicked away) */
+export type Retry = { draft?: string; quiet?: boolean };
+
 /** The name, typed in place: Enter or leaving saves, Esc cancels. `onNamed(null)`: nothing to save. */
-export function NameField({ name = "", onNamed }: { name?: string; onNamed: (name: string | null, byKey: boolean) => void }) {
-  const [value, setValue] = useState(name);
+export function NameField({ name = "", draft, quiet = false, onNamed }: Retry & { name?: string; onNamed: (name: string | null, byKey: boolean) => void }) {
+  const [value, setValue] = useState(draft ?? name);
   const input = useRef<HTMLInputElement>(null);
   const done = useRef(false);
   useLayoutEffect(() => {
+    if (quiet) return; // taking focus back would save again on the next click away, and fail again
     input.current?.focus();
     input.current?.select();
     input.current?.scrollIntoView?.({ block: "nearest" });
@@ -48,7 +52,7 @@ export function NameField({ name = "", onNamed }: { name?: string; onNamed: (nam
 
 /** A folder and its bots; `folder` null is Unassigned, which has no menu. `inside`: the names of all its bots. */
 export function FolderGroup({ folder, count, open, editable, inside, drop, renaming, onFold, onRename, onNamed, onDelete, children }: {
-  folder: Folder | null; count: number; open: boolean; editable: boolean; inside: string[]; drop: boolean; renaming: boolean;
+  folder: Folder | null; count: number; open: boolean; editable: boolean; inside: string[]; drop: boolean; renaming: Retry | null;
   onFold: () => void; onRename: () => void; onNamed: (name: string | null, byKey: boolean) => void; onDelete: () => void; children: ReactNode;
 }) {
   const name = folder?.name ?? B.unassigned;
@@ -58,6 +62,15 @@ export function FolderGroup({ folder, count, open, editable, inside, drop, renam
   const press = usePress(() => m.show(head.current), can);
   const [asking, setAsking] = useState(false);
   const cancel = useRef<HTMLButtonElement>(null);
+  const ask = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!asking) return;
+    const outside = (e: PointerEvent) => {
+      if (e.target instanceof Node && !ask.current?.contains(e.target)) setAsking(false);
+    };
+    document.addEventListener("pointerdown", outside);
+    return () => document.removeEventListener("pointerdown", outside);
+  }, [asking]);
   useLayoutEffect(() => {
     if (!asking) return;
     cancel.current?.focus();
@@ -69,7 +82,7 @@ export function FolderGroup({ folder, count, open, editable, inside, drop, renam
   };
   return (
     <section className="bot-group" aria-label={name} data-folder={folder?.id ?? ""} data-drop={drop || undefined}>
-      {renaming ? <NameField name={name} onNamed={onNamed} /> : (
+      {renaming ? <NameField name={name} {...renaming} onNamed={onNamed} /> : (
         <div className="bot-fold" data-open={m.open || asking || undefined} onContextMenu={press.context}>
           <button ref={head} type="button" className="bot-fold-btn" aria-expanded={open} {...press.on} onClick={() => {
             if (!press.ate()) onFold();
@@ -94,7 +107,7 @@ export function FolderGroup({ folder, count, open, editable, inside, drop, renam
             </div>
           )}
           {asking && (
-            <div className="bot-ask" data-chat-action role="alertdialog" aria-label={B.deleteAsk(name)} onKeyDown={(e) => {
+            <div ref={ask} className="bot-ask" data-chat-action role="alertdialog" aria-label={B.deleteAsk(name)} onKeyDown={(e) => {
               if (e.key !== "Escape") return;
               e.preventDefault();
               e.stopPropagation();

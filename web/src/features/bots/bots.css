@@ -148,10 +148,13 @@
 .bot-menu .mi .chev { margin-left: auto; }
 .bot-menu .mi[aria-expanded="true"] .chev { transform: rotate(90deg); }
 .bot-menu .mi.danger { color: var(--err); }
+.bot-sub { display: grid; } /* each row the menu's full width */
 .bot-sub .mi { gap: var(--s2); }
 .bot-sub .tick { width: 14px; flex: none; display: inline-flex; }
 .bot-sub .tick .ico { width: 14px; height: 14px; }
 .bot-sub .txt { min-width: 0; overflow-wrap: anywhere; }
+
+.bot-orphans { margin: var(--s3) var(--s2); color: var(--ink-2); font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); }
 
 .bot-none { padding: 56px var(--s5) 0; color: var(--ink-2); font: var(--w-regular) var(--text-ui) / 1.5 var(--font-ui); text-align: center; }
 .bot-first { margin: var(--s3) 0; padding: var(--s4); border-radius: var(--r-box); background: var(--surface); color: var(--ink-2); font: var(--w-regular) var(--text-ui) / 1.5 var(--font-ui); }

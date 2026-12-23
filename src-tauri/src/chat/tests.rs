@@ -1748,6 +1748,88 @@ fn saved_notes_reach_new_chats_after_the_apps_rules_and_the_preview_is_what_code
     assert!(hub.start_instructions().last().unwrap().as_str().unwrap().ends_with("- Answer in English."));
 }
 
+/// I33: a chat's preview is what that chat is told: its bot's notes beside its folder's, and nothing when its bot is not known
+#[test]
+fn s33_i33_a_bot_chats_preview_keeps_the_folder_and_an_unknown_bot_has_no_notes() {
+    use crate::bots::{Bot, Bots};
+    let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));
+    let t = TestApp::build(|data| {
+        std::fs::create_dir_all(data.join("project")).unwrap();
+        let ws = Workspace::for_tests(&folder.program(), data);
+        let memory = Memory::at(data).with_bots(Arc::new(Bots::at(data)));
+        crate::app_with(mock_builder(), Chats::with_workspace(&hub.program(), data.join("chats"), Some(ws)).with_memory(memory).with_bots(Bots::at(data)))
+    });
+    let bots = Bots::at(&t.data);
+    let bot = bots.add(&Bot { name: "Scribe".into(), ..Bot::default_bot() }).unwrap().id;
+    bots.bind("mine", &bot).unwrap();
+    let project = t.data.join("project");
+    t.call("memory_add", json!({ "bot": bot, "text": "Sign as Scribe." })).unwrap();
+    t.call("memory_add", json!({ "folder": project, "text": "Run npm test first." })).unwrap();
+    let notes = || t.call("memory_preview", json!({ "chat": "mine", "folder": project })).unwrap()["notes"].as_str().unwrap().to_owned();
+    Memory::model_at(&t.data).add_model(&crate::memory::Scope::All, "Model memory is off.", "claude", "c1", false).unwrap();
+    let told = notes();
+    assert!(!told.contains("Model memory is off."), "{told}");
+    assert!(told.contains("## This bot\n- Sign as Scribe.") && told.contains("## This folder: project\n- Run npm test first."), "{told}");
+    // the Memory page opened from Bot settings has no chat: the bot and its work folder together
+    let fresh = t.call("memory_preview", json!({ "bot": bot, "folder": project })).unwrap();
+    assert_eq!(fresh["notes"], json!(told));
+
+    std::fs::write(t.data.join("bots").join("bots.json"), "not json").unwrap();
+    assert_eq!(notes(), "", "a chat with no bot right is told no notes, so none are shown");
+}
+
+/// I82: the preview is the text a new chat is told, so the memories the model saved are in it too
+#[test]
+fn s33_i82_the_preview_has_the_models_memories_that_new_chats_are_told() {
+    use crate::bots::{Bot, Bots, Who};
+    use crate::memory::Scope;
+    let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));
+    let t = TestApp::build(|data| {
+        std::fs::create_dir_all(data.join("project")).unwrap();
+        let ws = Workspace::for_tests(&folder.program(), data);
+        let bots = Arc::new(Bots::at(data));
+        let chats = Chats::with_workspace(&hub.program(), data.join("chats"), Some(ws))
+            .with_memory(Memory::at(data).with_bots(bots.clone()))
+            .with_model_memory(Memory::model_at(data).with_bots(bots))
+            .with_bots(Bots::at(data));
+        crate::app_with(mock_builder(), chats)
+    });
+    let bots = Bots::at(&t.data);
+    let bot = bots.add(&Bot { name: "Scribe".into(), ..Bot::default_bot() }).unwrap().id;
+    bots.bind("mine", &bot).unwrap();
+    let project = t.project();
+    let model = Memory::model_at(&t.data).with_bots(Arc::new(Bots::at(&t.data)));
+    model.add_model(&Scope::All, "The site is built with Vite.", "claude", "c1", true).unwrap();
+    model.add_model(&Scope::Bot(bot.clone()), "Drafts go in the drafts folder.", "codex", "c2", false).unwrap();
+    model.add_model(&Scope::Folder(project.clone()), "Uses pnpm.", "codex", "c3", false).unwrap();
+    let notes = |args: Value| t.call("memory_preview", args).unwrap()["notes"].as_str().unwrap().to_owned();
+
+    // Default: a text chat, then a folder chat, against what Codex really got
+    t.new_chat();
+    let told = hub.start_instructions().last().unwrap().as_str().unwrap().to_owned();
+    let shown = notes(json!({}));
+    assert!(shown.contains("The site is built with Vite.") && told.ends_with(&shown), "{shown:?}\n{told}");
+    assert!(!shown.contains("drafts folder") && !shown.contains("pnpm"), "{shown}");
+    t.call("chat_new", json!({ "folder": project })).unwrap();
+    let told = folder.request("thread/start")["developerInstructions"].as_str().unwrap().to_owned();
+    let shown = notes(json!({ "folder": project }));
+    assert!(shown.contains("Uses pnpm.") && told.ends_with(&shown), "{shown:?}\n{told}");
+
+    // a bot, by its chat and (from Bot settings) by its id, against what Claude is told
+    let shown = notes(json!({ "chat": "mine", "folder": project }));
+    assert!(shown.contains("drafts folder") && shown.contains("Uses pnpm.") && shown.contains("Vite"), "{shown}");
+    assert_eq!(notes(json!({ "bot": bot, "folder": project })), shown);
+    let chats = t.app.state::<Arc<Chats>>();
+    let told = chats.claude_told(Some(&project), &Who::Bot(bot.clone())).0.unwrap();
+    assert!(told.contains(&shown), "{shown:?}\n{told}");
+
+    // the guards stay: another bot's name for this chat, and a chat whose bot can't be known
+    assert_eq!(t.call("memory_preview", json!({ "chat": "mine", "bot": "default" })).unwrap_err()["kind"], "bot_mismatch");
+    std::fs::write(t.data.join("bots").join("bots.json"), "not json").unwrap();
+    assert_eq!(notes(json!({ "chat": "mine", "folder": project })), "");
+    assert_eq!(t.call("memory_preview", json!({ "bot": bot })).unwrap_err()["kind"], "bot_unsafe");
+}
+
 /// S26 PR 3: one preview for every engine: the notes both are told, and each engine's own file with its state. A file the
 /// app reads and does not send (Claude's) never has its text in the preview
 #[test]
@@ -3978,6 +4060,14 @@ fn s33_a_folder_chat_with_a_stand_in_thread_is_one_row_of_its_bot() {
     assert_eq!((rows(&chats, false), rows(&chats, true), count(&chats)), (vec![], of_desk(&[&kept.0]), 0));
     t.call("chat_unarchive", json!({ "chat": kept.0 })).unwrap();
     assert_eq!((rows(&chats, false), rows(&chats, true), count(&chats)), (of_desk(&[&kept.0]), vec![], 1));
+
+    // I37: its bot missing from a readable bots.json: the chat is in no row, and counted so the screen can say so
+    let file = t.data.join("bots").join("bots.json");
+    let made = std::fs::read(&file).unwrap();
+    std::fs::write(&file, r#"{"version":1,"bots":[]}"#).unwrap();
+    let list = chats.bot_rows(chats.epoch()).unwrap();
+    assert_eq!((list.hidden, list.refused, list.bots.len()), (1, None, 1));
+    std::fs::write(&file, made).unwrap();
 
     chats.close();
     let ws = Workspace::for_tests(&folder.program(), &t.data);

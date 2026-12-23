@@ -1265,13 +1265,13 @@ fn codex_view(file: Option<&OwnerFile>) -> Option<FileView> {
     Some(FileView { name: f.name, state, text: if f.problem.is_some() { None } else { f.text.clone() }, cut: f.cut })
 }
 
-/// "What a new chat sees" (S26 PR 3: the same for every engine): the notes the app sends to Codex and to Claude (their
-/// scope's [`section`], the one string both are told), and each engine's owner file with its state. Each engine adds its
+/// "What a new chat sees" (S26 PR 3: the same for every engine): the memory text the app sends to Codex and to Claude (with the
+/// memory tools the index of [`tools::Tools::index`], the model's memories too, else the owner's [`section`]; I82), and each engine's owner file with its state. Each engine adds its
 /// own lines first; the screen says so in one line and does not repeat them
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Preview {
-    /// [`HEADER`] and the notes; empty when there are none
+    /// The memory text a new chat is told ([`crate::chat::Chats::memory_told`]); empty when there is none
     pub notes: String,
     /// `None` when there is no Codex file to mention
     pub codex_file: Option<FileView>,
@@ -1293,20 +1293,27 @@ fn shown_dir(dir: &Path, home: Option<&Path>) -> String {
 #[tauri::command]
 pub async fn memory_preview(state: tauri::State<'_, Arc<Chats>>, chat: Option<String>, folder: Option<String>, bot: Option<String>) -> Result<Preview, ErrorPayload> {
     let (claude_dir, codex_dir) = (state.claude_home(), state.codex_home());
-    let (folder, bot) = match chat {
-        Some(chat) => match line_bot(&state, &chat, bot.as_deref())? {
-            Some(own) => (None, Some(own)),
-            None => (folder, None),
-        },
-        None => (folder, bot),
+    // a chat is shown what it is told: its own bot's, and nothing when its bot can't be named (I33)
+    let who = match chat {
+        Some(chat) => {
+            line_bot(&state, &chat, bot.as_deref())?;
+            state.bot_of(&chat)
+        }
+        // no chat yet: what a new chat of `bot` in `folder` is told, the bot checked like any bot scope
+        None => {
+            if let Some(id) = bot.as_deref() {
+                state.memory_scope(None, Some(id))?;
+            }
+            bot.filter(|id| id != DEFAULT_ID).map_or(Who::Default, Who::Bot)
+        }
     };
-    on_store(state.inner().clone(), folder, bot, move |m, scope| {
-        let (bot, folder) = match scope {
-            Scope::All => (None, None),
-            Scope::Bot(id) => (Some(id.as_str()), None),
-            Scope::Folder(real) => (None, Some(real.as_path())),
+    let chats = state.inner().clone();
+    on_store(chats.clone(), folder, None, move |_, scope| {
+        let folder = match scope {
+            Scope::Folder(real) => Some(real.as_path()),
+            _ => None,
         };
-        let notes = m.section_for_bot(bot, folder);
+        let notes = chats.memory_told(folder, &who).0;
         let codex_file = codex_view(codex_dir.as_deref().and_then(codex_file).as_ref());
         let claude_file = claude_view(claude_dir.as_deref().and_then(claude_file).as_ref());
         let codex_dir = codex_dir.as_deref().map(|d| shown_dir(d, std::env::var_os("HOME").map(PathBuf::from).as_deref()));

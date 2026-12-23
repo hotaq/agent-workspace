@@ -27,13 +27,14 @@ export const BS = {
   notesWhy: "What this bot sees in each category. Notes you haven’t shared stay hidden.",
   /** I19 */
   notesLater: "Taking a note away applies to new messages only. What a chat already got stays in it.",
-  notesNone: "No categories yet. Add a note in Notes first.",
+  notesNone: "No categories yet. Put a note in a category first.",
   /** what a category above gives; `more`: this row gives more than that */
   notesFrom: (level: string, parent: string, more: boolean) => more ? `${parent} already gives ${level}. To go below that, change ${parent}.` : `${level}, from ${parent}. To lower it, change ${parent}.`,
   notesDefault: "Set in Notes, under Who sees it.",
   notesCount: (n: number, shared: number) => `${n === 1 ? "1 note" : `${n} notes`} · ${shared} shared`,
   memory: "Memory",
   openMemory: "Open memory",
+  memoryWhy: (bot: string) => `Only ${bot} reads and saves these. Memory for All chats stays shared by every bot.`,
   workFolder: "Work folder",
   none: "None",
   choose: "Choose…",

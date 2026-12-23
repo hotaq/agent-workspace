@@ -633,7 +633,9 @@ pre.diff .d-at { color: var(--ink-2); }
 .mem .mem-file-line.hint { margin: var(--s1) 0 0; }
 
 /* S18 notes (UX/UI, docs/design/S18-sidebar-memory/spec.md §3; the owner saw notes-new-1200, notes-access-1200). Tokens only.
-   The list (264 px) beside the open note; a narrow window shows one of them (data-show). Icon buttons are .icon: 32 px. */
+   The list (264 px) beside the open note; a narrow page shows one of them (data-show): its own width counts, not the
+   window's, as the open sidebar takes a part. Icon buttons are .icon: 32 px. */
+.notes-pane { container: notes / inline-size; }
 .notes-split { flex: 1; min-height: 0; display: grid; grid-template-columns: 264px 1fr; }
 .nl { min-height: 0; overflow-y: auto; padding: var(--s3) var(--s2); box-shadow: inset -1px 0 var(--rule); }
 .nl ul { list-style: none; margin: 0; padding: 0; }
@@ -719,7 +721,7 @@ textarea.ed:focus { box-shadow: inset 0 0 0 1px var(--field-focus); }
 .nv .field-err + .ed-title { margin-top: var(--s3); } /* the red line reads as the category's, not the title's */
 .nv .field-err { margin: var(--s2) 0 0; font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--err); }
 .bar2 { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); margin-top: var(--s3); }
-.bar2 .count { margin-right: auto; font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--ink-2); }
+.bar2 .count { flex: 1 1 6em; font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--ink-2); } /* the hint wraps before Save goes to a line of its own */
 .link-pick { top: var(--s6); left: var(--s3); min-width: 260px; max-width: calc(100% - 2 * var(--s3)); }
 .link-pick .mi { gap: var(--s2); }
 .link-pick .mi .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -753,13 +755,15 @@ textarea.ed:focus { box-shadow: inset 0 0 0 1px var(--field-focus); }
 .ask-card[data-kind="note"] .ask-btns { align-items: center; }
 .ask-card[data-kind="note"] .own { margin-right: auto; font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--ink-2); }
 
-@media (max-width: 560px) {
+/* Cancel and Open go under the address together, before one of them has to go alone */
+@container notes (max-width: 680px) { .note-banner p:has(+ .act + .act) { flex-basis: 100%; } }
+@container notes (max-width: 600px) { .tbl .sent { display: none; } } /* the choices need this room */
+@container notes (max-width: 560px) {
   .notes-split { grid-template-columns: 1fr; }
   .notes-split[data-show="list"] .nv, .notes-split[data-show="note"] .nl { display: none; }
   .nl { box-shadow: none; padding: var(--s3) var(--side-narrow); }
   .nv .in { padding: var(--s2) var(--side-narrow) var(--s5); }
   .crumb .back, .note-gone .back { display: inline-grid; }
-  .tbl .sent { display: none; }
   .note-banner { flex-direction: column; }
   .note-banner p { flex: none; }
   .notes-empty { margin-top: 10vh; padding: 0 var(--side-narrow); }

@@ -1843,7 +1843,9 @@ fn memory_folders_are_the_folders_that_have_a_memory() {
         let chats = Chats::with_workspace(&hub.program(), data.join("chats"), Some(ws)).with_memory(Memory::at(data)).with_model_memory(Memory::model_at(data));
         crate::app_with(mock_builder(), chats)
     });
-    let folders = || t.call("memory_folders", json!({})).map(|v| (serde_json::from_value::<Vec<PathBuf>>(v["folders"].clone()).unwrap(), v["unreadable"].as_u64().unwrap()));
+    let answer = || t.call("memory_folders", json!({}));
+    let folders = || answer().map(|v| (serde_json::from_value::<Vec<PathBuf>>(v["folders"].clone()).unwrap(), v["unreadable"].as_u64().unwrap()));
+    let missing = || answer().map(|v| (v["hidden"].as_u64().unwrap(), v["failed"].clone()));
     assert_eq!(folders().unwrap(), (vec![], 0));
     assert!(!t.data.join("memory").exists() && !t.data.join("memory-model").exists(), "listing makes nothing");
     let at = |name: &str| std::fs::canonicalize(t.data.join(name)).unwrap();
@@ -1871,15 +1873,35 @@ fn memory_folders_are_the_folders_that_have_a_memory() {
     std::fs::rename(&link, t.data.join("elsewhere.json")).unwrap();
     std::os::unix::fs::symlink(t.data.join("elsewhere.json"), &link).unwrap();
     std::fs::write(of("broken"), "not json").unwrap();
-    // one folder once, sorted
+    // one folder once, sorted; the two the guard refuses are counted, never named
     assert_eq!(folders().unwrap(), (vec![mine.clone(), theirs.clone()], 3));
+    assert_eq!(missing().unwrap(), (2, json!([])));
 
-    // a store that can't be trusted is told by name, never where it is
-    std::fs::set_permissions(&files, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    let err = folders().unwrap_err();
-    assert_eq!((err["kind"].as_str(), err["path"].as_str()), (Some("memory_unsafe"), Some("folders")));
+    // a store that can't be trusted never hides the other's folders (I86), either way round
+    let trust = |dir: &Path, mode| std::fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+    let models = t.data.join("memory-model").join("folders");
+    trust(&files, 0o755);
+    assert_eq!(folders().unwrap(), (vec![mine.clone(), theirs.clone()], 0));
+    assert_eq!(missing().unwrap().1, json!(["owner"]));
     let err = t.call("memory_list", json!({ "folder": mine })).unwrap_err();
     assert_eq!((err["kind"].as_str(), err["path"].as_str()), (Some("memory_unsafe"), Some("folders")));
+    trust(&files, 0o700);
+    trust(&models, 0o755);
+    assert_eq!(folders().unwrap(), (vec![mine.clone()], 3));
+    assert_eq!(missing().unwrap().1, json!(["model"]));
+    // both: an error, told by name, never where it is
+    trust(&files, 0o755);
+    let err = folders().unwrap_err();
+    assert_eq!((err["kind"].as_str(), err["path"].as_str()), (Some("memory_unsafe"), Some("folders")));
+    trust(&files, 0o700);
+    trust(&models, 0o700);
+
+    // past the most it names, the rest are counted
+    for n in 0..100 {
+        std::fs::create_dir(t.data.join(format!("z{n:03}"))).unwrap();
+        owner.add(&Scope::Folder(at(&format!("z{n:03}"))), "a note").unwrap();
+    }
+    assert_eq!((folders().unwrap().0.len(), missing().unwrap().0), (100, 4));
 }
 
 /// The one-list Memory page reads each group by itself: a group that can't be read fails alone, and is never an empty list

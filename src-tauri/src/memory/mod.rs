@@ -1094,6 +1094,7 @@ fn dev_claude_home(var: Option<std::ffi::OsString>, real: impl FnOnce() -> Optio
 // - `memory_add { folder?, text }`, `memory_edit { folder?, id, text }`, `memory_restore { folder?, text, at }`
 //   → [`Note`]; `memory_delete { folder?, id }`. Kinds: `memory_empty`, `memory_too_long`, `secret_detected`,
 //   `memory_full`, `memory_store_full`, `memory_not_found`, `memory_unsafe` (with `path`, the file's name only)
+// - `memory_folders` → [`Folders`] (the folders that have a memory; `memory_unsafe` only when neither store can be listed)
 // - `memory_preview { folder? }` → [`Preview`]: the notes a new chat there is told (the same function `thread/start` and
 //   a new Claude chat use) and each engine's own instruction file with its state (read-only)
 
@@ -1171,6 +1172,10 @@ pub struct Folders {
     pub folders: Vec<PathBuf>,
     /// Folder files of either store that can't be read, so whose folder is not known
     pub unreadable: usize,
+    /// Folders with a memory that are not named: no longer allowed (moved, deleted) or past [`FOLDERS_MAX`]
+    pub hidden: usize,
+    /// A store whose folders can't be listed at all, `"owner"` or `"model"`; the other's are still named
+    pub failed: Vec<&'static str>,
 }
 
 /// The folders the Memory page lists beside All chats and the bots: those with a memory (the owner's or the model's) that a
@@ -1180,15 +1185,24 @@ pub struct Folders {
 pub async fn memory_folders(state: tauri::State<'_, Arc<Chats>>) -> Result<Folders, ErrorPayload> {
     let chats = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let (mut all, mut unreadable) = (std::collections::BTreeSet::new(), 0);
-        for store in [chats.memory(), chats.model_memory()].into_iter().flatten() {
-            let (found, bad) = store.folders().map_err(|e| payload(&e))?;
-            all.extend(found);
-            unreadable += bad;
+        let (mut all, mut unreadable, mut failed) = (std::collections::BTreeSet::new(), 0, Vec::new());
+        for (name, store) in [("owner", chats.memory()), ("model", chats.model_memory())] {
+            match store.map(|s| s.folders()) {
+                Some(Ok((found, bad))) => {
+                    all.extend(found);
+                    unreadable += bad;
+                }
+                // one store never hides the other; an error only when there is nothing left to read
+                Some(Err(_)) if failed.is_empty() => failed.push(name),
+                Some(Err(e)) => return Err(payload(&e)),
+                None => {}
+            }
         }
+        let total = all.len();
         // only a folder the guard passes, and as itself (not one that now leads somewhere else)
         let allowed = |f: &PathBuf| matches!(f.to_str().map(|s| chats.memory_scope(Some(s), None)), Some(Ok(Scope::Folder(real))) if real == *f);
-        Ok(Folders { folders: all.into_iter().filter(allowed).take(FOLDERS_MAX).collect(), unreadable })
+        let folders: Vec<_> = all.into_iter().filter(allowed).take(FOLDERS_MAX).collect();
+        Ok(Folders { hidden: total - folders.len(), folders, unreadable, failed })
     })
     .await
     .map_err(|_| unavailable())?

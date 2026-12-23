@@ -192,7 +192,8 @@ struct Index {
     truncated: bool,
     /// ids of note files the last walk saw but did not take in
     skipped: HashSet<String>,
-    /// a folder could not be opened, or is a link (never followed), so which ids are in it is not known
+    /// a folder could not be opened or listed to its end, or is a link (never followed), or an entry's kind could not be
+    /// told, so which ids are there is not known
     unopened: bool,
     /// raised by every write, so a read of the files that began before it is not swapped in over it
     epoch: u64,
@@ -249,6 +250,11 @@ pub struct Vault {
     walks: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
     walk_fails: AtomicBool,
+    /// tests only: every folder listing breaks off before its first name, or gives no file types (as some file systems do)
+    #[cfg(test)]
+    cut_listing: AtomicBool,
+    #[cfg(test)]
+    untyped: AtomicBool,
 }
 
 fn uid() -> u32 {
@@ -330,16 +336,46 @@ fn file_at(parent: i32, name: &str, cap: u64) -> io::Result<File> {
     Ok(File::from(fd))
 }
 
-/// Whether the link `name` is known to lead to a file, so no note can be behind it. Only the target's kind is read.
-fn links_to_file(parent: i32, name: &str) -> bool {
-    let Ok(name) = cstr(name) else { return false };
+/// The file type bits of `name` in `parent`; `flags` says whether a link is followed
+fn type_at(parent: i32, name: &str, flags: i32) -> Option<libc::mode_t> {
+    let name = cstr(name).ok()?;
     let mut st = std::mem::MaybeUninit::<libc::stat>::zeroed();
     // SAFETY: `name` is NUL-terminated, `st` is ours, and it is read only after fstatat filled it
-    unsafe { libc::fstatat(parent, name.as_ptr(), st.as_mut_ptr(), 0) == 0 && st.assume_init().st_mode & libc::S_IFMT == libc::S_IFREG }
+    unsafe { (libc::fstatat(parent, name.as_ptr(), st.as_mut_ptr(), flags) == 0).then(|| st.assume_init().st_mode & libc::S_IFMT) }
 }
 
-/// The names in a folder, sorted, with their `d_type`; `.` and `..` and names that are not UTF-8 left out
-fn names(dir: &OwnedFd) -> io::Result<Vec<(String, u8)>> {
+/// Whether the link `name` is known to lead to a file, so no note can be behind it. Only the target's kind is read.
+fn links_to_file(parent: i32, name: &str) -> bool {
+    type_at(parent, name, 0) == Some(libc::S_IFREG)
+}
+
+/// The `d_type` of an entry the file system gave none for; still unknown if it cannot be asked
+fn kind_at(parent: i32, name: &str) -> u8 {
+    match type_at(parent, name, libc::AT_SYMLINK_NOFOLLOW) {
+        Some(libc::S_IFDIR) => libc::DT_DIR,
+        Some(libc::S_IFLNK) => libc::DT_LNK,
+        Some(libc::S_IFREG) => libc::DT_REG,
+        Some(_) => libc::DT_FIFO, // none of the three: nothing to read
+        None => libc::DT_UNKNOWN,
+    }
+}
+
+/// Sets this thread's errno to 0, for a call that answers "failed" and "no more" the same way
+fn clear_errno() {
+    // SAFETY: the pointer is to this thread's own errno
+    #[cfg(target_vendor = "apple")]
+    unsafe {
+        *libc::__error() = 0;
+    }
+    #[cfg(not(target_vendor = "apple"))]
+    unsafe {
+        *libc::__errno_location() = 0;
+    }
+}
+
+/// The names in a folder, sorted, with their `d_type`; `.` and `..` and names that are not UTF-8 left out. The `bool` is
+/// false when the listing broke off, so there may be more names than these.
+fn names(dir: &OwnedFd) -> io::Result<(Vec<(String, u8)>, bool)> {
     // SAFETY: dup gives a descriptor of our own that fdopendir then owns (closedir closes it)
     let fd = unsafe { libc::dup(dir.as_raw_fd()) };
     if fd < 0 {
@@ -353,11 +389,12 @@ fn names(dir: &OwnedFd) -> io::Result<Vec<(String, u8)>> {
     }
     unsafe { libc::rewinddir(d) };
     let mut out = vec![];
-    loop {
+    let whole = loop {
+        clear_errno();
         // SAFETY: `d` is an open directory stream; the entry is read before the next readdir
         let e = unsafe { libc::readdir(d) };
         if e.is_null() {
-            break;
+            break last().raw_os_error() == Some(0);
         }
         let e = unsafe { &*e };
         if let Ok(n) = unsafe { CStr::from_ptr(e.d_name.as_ptr()) }.to_str()
@@ -366,10 +403,10 @@ fn names(dir: &OwnedFd) -> io::Result<Vec<(String, u8)>> {
         {
             out.push((n.to_owned(), e.d_type));
         }
-    }
+    };
     unsafe { libc::closedir(d) };
     out.sort();
-    Ok(out)
+    Ok((out, whole))
 }
 
 /// The folders `parts` one level at a time from `root` (made 0700 when `create`), as an open descriptor
@@ -393,7 +430,7 @@ fn dirs_at(root: &OwnedFd, parts: &[String], create: bool) -> io::Result<OwnedFd
 fn make_dirs(root: &OwnedFd, parts: &[String]) -> io::Result<(OwnedFd, Vec<String>)> {
     let (mut cur, mut disk) = (root.try_clone()?, vec![]);
     for part in parts {
-        let same = names(&cur)?.into_iter().filter(|(n, k)| matches!(*k, libc::DT_DIR | libc::DT_UNKNOWN) && fold(n) == fold(part)).map(|(n, _)| n);
+        let same = names(&cur)?.0.into_iter().filter(|(n, k)| matches!(*k, libc::DT_DIR | libc::DT_UNKNOWN) && fold(n) == fold(part)).map(|(n, _)| n);
         let name = same.min_by_key(|n| nfc(n) != *part).unwrap_or_else(|| part.clone());
         cur = dirs_at(&cur, std::slice::from_ref(&name), true)?;
         disk.push(name);
@@ -618,7 +655,11 @@ impl Vault {
             #[cfg(test)]
             walks: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
-            walk_fails: AtomicBool::new(false) })
+            walk_fails: AtomicBool::new(false),
+            #[cfg(test)]
+            cut_listing: AtomicBool::new(false),
+            #[cfg(test)]
+            untyped: AtomicBool::new(false) })
     }
 
     #[cfg(test)]
@@ -723,11 +764,24 @@ impl Vault {
     /// Folders and files in name order, so what a cap leaves out is the same every time. Hidden names, links, other
     /// owners, files with more than one link and files that are not `<id>.md` are skipped.
     fn walk(&self, dir: &OwnedFd, parts: &mut Vec<String>, w: &mut Walk, cache: &HashMap<String, Arc<Entry>>) -> io::Result<()> {
-        for (name, kind) in names(dir)? {
+        #[allow(unused_mut)]
+        let (mut list, mut whole) = names(dir)?;
+        #[cfg(test)]
+        {
+            if self.cut_listing.load(Ordering::Relaxed) {
+                (list, whole) = (vec![], false);
+            }
+            if self.untyped.load(Ordering::Relaxed) {
+                list.iter_mut().for_each(|e| e.1 = libc::DT_UNKNOWN);
+            }
+        }
+        w.unopened |= !whole;
+        for (name, kind) in list {
             if name.starts_with('.') {
                 continue;
             }
-            if matches!(kind, libc::DT_DIR | libc::DT_UNKNOWN) && let Ok(sub) = dir_at(dir.as_raw_fd(), &name) {
+            let kind = if kind == libc::DT_UNKNOWN { kind_at(dir.as_raw_fd(), &name) } else { kind };
+            if kind == libc::DT_DIR && let Ok(sub) = dir_at(dir.as_raw_fd(), &name) {
                 if parts.len() >= MAX_DEPTH {
                     w.truncated = true; // a folder below the depth limit is not read
                     continue;
@@ -738,8 +792,9 @@ impl Vault {
                 continue;
             }
             let id = name.strip_suffix(".md").filter(|id| is_id(id));
-            // a folder that was not walked (one that could be opened was walked above), or a link that may lead to one
-            w.unopened |= kind == libc::DT_DIR || (kind == libc::DT_LNK && id.is_none() && !links_to_file(dir.as_raw_fd(), &name));
+            // what may hold notes and was not walked: a folder that could not be opened (one that could be was walked above),
+            // an entry whose kind cannot be told, a link that may lead to a folder (whatever it is named)
+            w.unopened |= matches!(kind, libc::DT_DIR | libc::DT_UNKNOWN) || (kind == libc::DT_LNK && !links_to_file(dir.as_raw_fd(), &name));
             let Some(id) = id else { continue };
             w.seen.insert(id.to_owned());
             if !matches!(kind, libc::DT_REG | libc::DT_UNKNOWN) {

@@ -278,6 +278,8 @@ const foundIn = (t: string | null | undefined) => t === "findInPage" || t === "f
 
 /** The last part of a path, as the line names a file and the chip a folder */
 export const baseName = (path: string) => path.replace(/\/+$/, "").split("/").pop() || path;
+/** A path as the screen shows it: the home folder is `~`, never its full path */
+export const tilde = (path: string) => path.replace(/^\/Users\/[^/]+/, "~");
 
 /** What one line says: its verb, what it acted on, and the end note (`bad`: the note shows as an error) */
 export type StepView = { verb: string; target: string; meta: string; bad: boolean; add?: number; del?: number };
@@ -483,8 +485,18 @@ export function refusedWhy(e: { kind?: string; why?: string } | undefined, provi
 export function refusedText(path: string, e: { kind?: string; why?: string } | undefined, provider: "codex" | "claude" = "codex", current: string | null = null): string {
   const other = provider === "claude" ? T.engine.codex : T.engine.claude;
   const why = refusedWhy(e, provider);
-  const line = T.folder.refused(baseName(path), path, why);
+  const line = T.folder.refused(baseName(path), tilde(path), why);
   return current ? `${line} ${path === current ? T.folder.stays(other) : T.folder.still(baseName(current))}` : line;
+}
+
+/** S35: why the bot's own folder was not used. A refusal for its name (private_name, pattern_name) keeps its own words */
+export function ownWhy(e: { kind?: string; why?: string; path?: string }, provider: "codex" | "claude" = "codex"): string {
+  if (e.kind !== "bot_folder") return refusedWhy(e, provider);
+  const W = T.folder.own.why;
+  if (e.why === "parent") return W.parent;
+  if (e.why === "replaced" && e.path) return W.replaced(tilde(e.path));
+  if (e.why === "in_use") return W.inUse(provider === "claude" ? T.engine.codex : T.engine.claude);
+  return e.why === "record" ? W.record : W.make;
 }
 
 // ---- saved folder chats in the list (`chat_folders`) ----

@@ -12,7 +12,7 @@ import { N } from "../../copy/notes.ts";
 import { T } from "../../copy/strings.ts";
 import { Chevron } from "../../ui/icons.tsx";
 import type { Api, ErrorPayload } from "../chat/chat.ts";
-import { refusedWhy } from "../folder/folder.ts";
+import { refusedWhy, tilde } from "../folder/folder.ts";
 import { effortWord, LIST_CMD, type Model, readModels } from "../model-picker/modelpick.ts";
 import { CLAUDE_MODELS } from "../model-picker/providers.ts";
 import { effectiveLevel, inside, type Level, RANK } from "../notes/level.ts";
@@ -230,8 +230,10 @@ export function BotSettings({ api, bot, bots, place, deletion, narrow, toolbar, 
       (e: ErrorPayload) => { if (alive.current) say("folder", refusedWhy(e)); },
     );
   };
-  const short = draft.folder.replace(/^\/Users\/[^/]+/, "~");
+  // S35: the project folder, else the bot's own once it is made; the home folder is never written out
+  const short = tilde(draft.folder || bot.ownFolder || "");
   const cut = short.lastIndexOf("/");
+  const choose = useRef<HTMLButtonElement>(null);
 
   const inList = (place.pin || (place.move && place.folders.length > 0)) && (
     <>
@@ -395,10 +397,11 @@ export function BotSettings({ api, bot, bots, place, deletion, narrow, toolbar, 
               </>}
               <div className="bot-line">
                 <span className="t">{BS.workFolder}
-                  {draft.folder ? <small className="bot-path" title={draft.folder}><span>{short.slice(0, cut)}</span><span>{short.slice(cut)}</span></small> : <small>{BS.none}</small>}
+                  {short ? <small className="bot-path" title={short}><span>{short.slice(0, cut)}</span><span>{short.slice(cut)}</span></small> : <small>{BS.ownLater}</small>}
                 </span>
-                <button type="button" className="act quiet" onClick={chooseFolder}>{draft.folder ? BS.change : BS.choose}</button>
-                {draft.folder && <button type="button" className="act quiet" aria-label={BS.removeFolder} onClick={() => set({ folder: "" }, "folder")}>{BS.remove}</button>}
+                <button ref={choose} type="button" className="act quiet" onClick={chooseFolder}>{draft.folder ? BS.change : BS.chooseAnother}</button>
+                {/* this button then goes: the focus moves to the one that stays */}
+                {draft.folder && <button type="button" className="act quiet" onClick={() => { choose.current?.focus(); set({ folder: "" }, "folder"); }}>{BS.useOwn}</button>}
                 {error("folder")}
               </div>
 
@@ -419,7 +422,7 @@ export function BotSettings({ api, bot, bots, place, deletion, narrow, toolbar, 
                 })}
               </>}
             </div>}
-            {!isDefault && <DeleteBox api={api} bot={bot} folder={!!saved.current.folder} deletion={deletion} unfinished={unfinished} onDelete={onDelete} onClose={onClose} />}
+            {!isDefault && <DeleteBox api={api} bot={bot} folders={[...new Set([bot.ownFolder ?? "", saved.current.folder].filter(Boolean).map(tilde))]} deletion={deletion} unfinished={unfinished} onDelete={onDelete} onClose={onClose} />}
           </div>
         </div>
       </main>
@@ -428,8 +431,8 @@ export function BotSettings({ api, bot, bots, place, deletion, narrow, toolbar, 
 }
 
 /** The foot of the page: Delete bot…, then the box that asks for the name; alone on the page while a delete is not finished */
-function DeleteBox({ api, bot, folder, deletion, unfinished, onDelete, onClose }: {
-  api: Api; bot: Bot; folder: boolean; deletion?: Deletion; unfinished: boolean; onDelete: () => void; onClose: (showRing: boolean) => void;
+function DeleteBox({ api, bot, folders, deletion, unfinished, onDelete, onClose }: {
+  api: Api; bot: Bot; folders: string[]; deletion?: Deletion; unfinished: boolean; onDelete: () => void; onClose: (showRing: boolean) => void;
 }) {
   const id = useId();
   const busy = !!deletion && "busy" in deletion;
@@ -490,7 +493,7 @@ function DeleteBox({ api, bot, folder, deletion, unfinished, onDelete, onClose }
       if (!busy) keep();
     }}>
       <b id={`${id}-t`}>{BS.ask(bot.name)} <span className="bot-tag">{bot.role}</span></b>
-      <p id={`${id}-d`}>{BS.askText(count, folder)}</p>
+      <p id={`${id}-d`}>{BS.askText(count, folders)}</p>
       <label htmlFor={`${id}-n`}>{BS.typeName(bot.name)}</label>
       <input id={`${id}-n`} className="field" value={typed} readOnly={busy} autoComplete="off" spellCheck={false} onChange={(e) => setTyped(e.target.value)} />
       {tried && deletion && "failed" in deletion && <p className="field-err" role="alert">{deletion.checked ? BS.nothingChanged : BS.deleteFailed}</p>}

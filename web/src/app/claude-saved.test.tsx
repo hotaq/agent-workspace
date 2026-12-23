@@ -303,6 +303,16 @@ describe("when a send does not work", () => {
     expect(pane.textContent).toContain("now it works");
   });
 
+  test("a send refused because of the chat's folder says it is the folder, not that Claude failed", async () => {
+    const w = await sent();
+    await w.hub.reject("chat_send", "c", "folder_refused", { why: "symlink" });
+    const card = w.pane("c")!.querySelector("[role=alert]")!;
+    expect(card.querySelector("h2")!.textContent).toBe(T.error.folderGoneTitle);
+    expect(card.querySelector("p")!.textContent).toBe(T.error.folderGone(T.folder.why.symlink));
+    await click(card.querySelector("button"));
+    expect(sends(w.hub).at(-1)).toEqual({ text: "my question", chat: "c" });
+  });
+
   test("Claude couldn't start: the card says it never got the message, and Send again goes to the same chat", async () => {
     const w = await sent();
     await w.hub.reject("chat_send", "c", "claude_start_failed");
@@ -467,7 +477,7 @@ describe("S17: a new chat in a folder takes Claude", () => {
     const { hub, host } = await folderChat();
     await click(haiku(host));
     await hub.reject("chat_new", undefined, "folder_in_use");
-    expect(host.querySelector(".folder-err")?.textContent).toBe(`demo-app (${DIR}). ${T.folder.inUse("Codex")} ${T.folder.stays("Codex")}`); // the same folder: no "still uses demo-app" twice
+    expect(host.querySelector(".folder-err")?.textContent).toBe(`demo-app (${DIR.replace("/Users/x", "~")}). ${T.folder.inUse("Codex")} ${T.folder.stays("Codex")}`); // the same folder: no "still uses demo-app" twice
     expect(host.querySelector(".folder-row .name")?.textContent).toBe("demo-app");
     expect(released(hub, "f1")).toBe(0);
   });

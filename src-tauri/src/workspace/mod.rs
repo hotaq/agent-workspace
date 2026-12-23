@@ -53,6 +53,8 @@ pub struct Workspace {
     program: String,
     guard: Guard,
     record: FolderRecord,
+    /// S35: says which folder is Default's own
+    bots: std::sync::OnceLock<Arc<crate::bots::Bots>>,
     /// S28: the two memory stores; set when the app has both, then every folder chat started from now on has the three memory tools
     memory: Mutex<Option<(Arc<crate::memory::Memory>, Arc<crate::memory::Memory>)>>,
 }
@@ -69,7 +71,11 @@ impl Workspace {
 
     /// Only [`Workspace::new`] (which refuses systems where Stop cannot end a command) and the tests make one
     fn with(program: &str, guard: Guard, record: FolderRecord) -> Self {
-        Self { program: program.to_owned(), guard, record, memory: Mutex::new(None) }
+        Self { program: program.to_owned(), guard, record, bots: Default::default(), memory: Mutex::new(None) }
+    }
+
+    pub(crate) fn set_bots(&self, bots: Arc<crate::bots::Bots>) {
+        let _ = self.bots.set(bots);
     }
 
     /// S28: gives the folder chats started or opened from now on the three memory tools (the stores; the chat index is the record's)
@@ -107,6 +113,16 @@ impl Workspace {
 
     pub fn guard(&self) -> &Guard {
         &self.guard
+    }
+
+    /// Why Codex alone cannot work in `folder`, which passed the guard. Such a folder gets no folder process.
+    pub(crate) fn codex_refusal(&self, folder: &Path) -> Option<FolderRefusal> {
+        // I102: a deny path Codex would not keep as written
+        if !self.guard.literal {
+            return Some(FolderRefusal::PrivateName);
+        }
+        // Codex reads the folder's own path as a pattern too, and then shuts the whole folder
+        folder.to_string_lossy().contains(['[', ']', '*', '?', '{', '}', '\\']).then_some(FolderRefusal::PatternName)
     }
 
     pub fn record(&self) -> &FolderRecord {
@@ -186,9 +202,8 @@ impl Workspace {
     /// I84: only Default's chats get those servers. For a bot or `NoBot` it starts again with each one off and none of
     /// their variables. S35: the same for any chat in a bot's folder.
     fn open(&self, folder: &Path, deadline: Instant, handle: &StartHandle, who: Who) -> Result<(Arc<Proc>, WorkDir), CodexError> {
-        // I102: a deny path Codex would not keep as written: no folder process at all
-        if !self.guard.literal {
-            return Err(CodexError::FolderRefused(FolderRefusal::PrivateName));
+        if let Some(why) = self.codex_refusal(folder) {
+            return Err(CodexError::FolderRefused(why));
         }
         let closed = |e| if handle.cancelled() { CodexError::Closed } else { e };
         let dir = WorkDir::new()?;
@@ -207,7 +222,7 @@ impl Workspace {
         let deny = self.guard.deny();
         let mut mcp = check_folder_config(&read(&proc, &dir.0).map_err(closed)?, deny, None)?;
         // With `mcp` left empty, the checks below refuse any server the config still reads as on
-        let off = if crate::bots::owners_servers(&who, folder) { vec![] } else { std::mem::take(&mut mcp).names };
+        let off = if crate::bots::owners_servers(self.bots.get().map(Arc::as_ref), &who, folder) { vec![] } else { std::mem::take(&mut mcp).names };
         let mut again: Vec<&Path> = vec![folder];
         if !mcp.names.is_empty() || !mcp.tools.is_empty() || !off.is_empty() {
             drop(proc); // stopped before the next one starts

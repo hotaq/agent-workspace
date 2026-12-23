@@ -118,7 +118,7 @@ export function scopedApi(api: Api, pane: { chat: string | null; folder?: string
         const mine = ++startGen;
         const make = () => {
           const fresh = pane.bot ? botArgs() : newArgs();
-          return api.invoke<{ chat: string; folder?: string; folderSkipped?: unknown }>("chat_new", retry ? { ...fresh, ...retry } : fresh);
+          return api.invoke<{ chat: string; folder?: string; folderSkipped?: unknown; ownFolder?: boolean }>("chat_new", retry ? { ...fresh, ...retry } : fresh);
         };
         const unknown = pane.bot !== undefined && pane.bot.name === undefined;
         return (unknown ? knownBot().then(make) : make()).then((r) => {
@@ -131,7 +131,7 @@ export function scopedApi(api: Api, pane: { chat: string | null; folder?: string
           if (claude) made(r.chat, null, true);
           else made(r.chat);
           const model = claude && (CLAUDE_MODELS.some(([id]) => id === pane.bot?.model) ? pane.bot!.model : CLAUDE_DEFAULT);
-          return { chat: r.chat, loaded: false, turns: [], lastTurn: 0, folder: r.folder, ...(claude && { engine: "claude", model }), ...(r.folderSkipped !== undefined && { folderSkipped: r.folderSkipped }) } as T;
+          return { chat: r.chat, loaded: false, turns: [], lastTurn: 0, folder: r.folder, ...(claude && { engine: "claude", model }), ...(r.folderSkipped !== undefined && { folderSkipped: r.folderSkipped }), ...(r.ownFolder && { ownFolder: true }) } as T;
         });
       }
       if (cmd.startsWith("claude_")) return api.invoke<T>(cmd, args);
@@ -142,12 +142,13 @@ export function scopedApi(api: Api, pane: { chat: string | null; folder?: string
         ++startGen;
         const folder = typeof args?.folder === "string" ? args.folder : null;
         const swap = (args?.swap === true || folder !== null) && pane.chat !== null ? { replace: pane.chat } : undefined;
+        const own = args?.ownFolder === true; // S35: the bot's folder again, whatever it has now
         // a replaced chat hands its bot on (Rust reads it)
-        const bot = swap || !pane.bot ? {} : { bot: pane.bot.id, ...(pane.folder === null && folder === null ? { noFolder: true } : {}) };
-        return api.invoke<{ chat: string; folder?: string }>("chat_new", { engine: "claude", model: args?.model, ...(folder !== null ? { folder } : {}), ...bot, ...swap }).then((r) => {
+        const bot = swap || !pane.bot ? {} : { bot: pane.bot.id, ...(pane.folder === null && folder === null && !own ? { noFolder: true } : {}) };
+        return api.invoke<{ chat: string; folder?: string }>("chat_new", { engine: "claude", model: args?.model, ...(folder !== null ? { folder } : {}), ...(own ? { ownFolder: true } : {}), ...bot, ...swap }).then((r) => {
           const old = pane.chat;
           pane.chat = r.chat;
-          pane.folder = folder;
+          pane.folder = own ? r.folder ?? null : folder;
           made(r.chat, old, true);
           return r as T;
         });
@@ -169,6 +170,18 @@ export function scopedApi(api: Api, pane: { chat: string | null; folder?: string
         // checks the folder), then `made` lets the old one go, so a refused folder leaves the chat as it was. `made`
         // lets it go, not this, as the pane may have been unloaded or dropped meanwhile (Tester, #76 round 1)
         ++startGen;
+        if (args?.own === true) {
+          // S35: a chat in the bot's own folder, made now (Default's first message; a bot's chat back on Codex)
+          const model = typeof args.model === "string" ? args.model : null;
+          const whose = model !== null ? { engine: "claude", model, replace: pane.chat } : pane.bot ? { bot: pane.bot.id, engine: "codex" } : {};
+          return api.invoke<{ chat: string; folder?: string }>("chat_new", { ...whose, ownFolder: true }).then((r) => {
+            const old = pane.chat;
+            pane.chat = r.chat;
+            pane.folder = r.folder ?? null;
+            made(r.chat, old, model !== null);
+            return r as T;
+          });
+        }
         const want = typeof args?.folder === "string" ? args.folder : null;
         if (typeof args?.model === "string") {
           // S17: a Claude chat moves to a folder (or none): Rust makes the Claude chat and lets the empty one go in one call
@@ -211,11 +224,11 @@ export function scopedApi(api: Api, pane: { chat: string | null; folder?: string
 /** One pane: its scoped Api lives as long as it does */
 /** `behind`: the drawer is open over this pane: it is inert (no focus, no clicks, hidden from screen readers) until the
  *  drawer closes (Engineering Lead, S9) */
-function PaneHost({ api, pane, active, behind, released, toolbar, made, hooks, onMemory, allowClaude, claudeStatus, onClaudeStatus, onRefreshClaude, head, botInfo }: { head?: React.ReactNode; botInfo?: Bot; allowClaude: boolean; claudeStatus: ClaudeStatus | null; onClaudeStatus: (s: ClaudeStatus) => void; onRefreshClaude: (force?: boolean) => void; api: Api; pane: Pane; active: boolean; behind: boolean; released: boolean; toolbar: React.ReactNode; made: (key: string, chat: string, old: string | null, claude?: boolean) => void; hooks: React.ComponentProps<typeof ChatPane>["hooks"]; onMemory: (folder: string | null, chat?: string, bot?: string) => void }) {
+function PaneHost({ api, pane, active, behind, released, toolbar, made, hooks, onMemory, allowClaude, claudeStatus, onClaudeStatus, onRefreshClaude, head, botInfo, defaultFolder }: { /** S35: Default's own folder, from the bot list */ defaultFolder?: string; head?: React.ReactNode; botInfo?: Bot; allowClaude: boolean; claudeStatus: ClaudeStatus | null; onClaudeStatus: (s: ClaudeStatus) => void; onRefreshClaude: (force?: boolean) => void; api: Api; pane: Pane; active: boolean; behind: boolean; released: boolean; toolbar: React.ReactNode; made: (key: string, chat: string, old: string | null, claude?: boolean) => void; hooks: React.ComponentProps<typeof ChatPane>["hooks"]; onMemory: (folder: string | null, chat?: string, bot?: string) => void }) {
   const [scoped] = useState(() => scopedApi(api, { chat: pane.chat, folder: pane.folder, bot: botInfo ?? (pane.bot ? { id: pane.bot } : undefined) }, (chat, old, claude) => made(pane.key, chat, old ?? null, claude)));
   return (
     <section className="pane" hidden={!active} inert={behind || undefined} data-chat={pane.chat ?? undefined}>
-      <ChatPane api={scoped} claude={pane.claude} allowClaude={allowClaude} claudeStatus={claudeStatus} onClaudeStatus={onClaudeStatus} onRefreshClaude={onRefreshClaude} active={active} opening={pane.opening} draft={pane.draft} toolbar={toolbar} hooks={hooks} head={head} bot={botInfo} onMemory={(folder) => onMemory(folder, pane.chat ?? undefined, pane.bot)} keepListFocus={pane.keepListFocus} released={released} />
+      <ChatPane api={scoped} claude={pane.claude} allowClaude={allowClaude} claudeStatus={claudeStatus} onClaudeStatus={onClaudeStatus} onRefreshClaude={onRefreshClaude} active={active} opening={pane.opening} draft={pane.draft} toolbar={toolbar} hooks={hooks} head={head} bot={botInfo} defaultHome={pane.bot === undefined ? { path: defaultFolder } : undefined} onMemory={(folder) => onMemory(folder, pane.chat ?? undefined, pane.bot)} keepListFocus={pane.keepListFocus} released={released} />
     </section>
   );
 }
@@ -431,6 +444,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
     setPanel(false);
     setBotReturn(undefined);
     setBotPage(id);
+    loadBots(); // S35: a chat opened since the last read may have made the bot's folder
     closeSearch();
     if (narrow) setListShown(false);
   };
@@ -1431,7 +1445,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
         </nav>
       )}
       {panes.map((p) => (
-        <PaneHost allowClaude={allowClaude} claudeStatus={claudeStatus} onClaudeStatus={setClaudeStatus} onRefreshClaude={refreshClaudeStatus} key={p.key} api={api} pane={p} active={!page && p.key === open} behind={narrow && listShown} released={letGo(p)} toolbar={!page && p.key === open ? toolbar : null} head={!page && p.key === open ? botHead : undefined} botInfo={ownBots(listing).find((b) => b.id === p.bot)} made={made} hooks={hooksFor(p.key)} onMemory={openMemory} />
+        <PaneHost allowClaude={allowClaude} claudeStatus={claudeStatus} onClaudeStatus={setClaudeStatus} onRefreshClaude={refreshClaudeStatus} key={p.key} api={api} pane={p} active={!page && p.key === open} behind={narrow && listShown} released={letGo(p)} toolbar={!page && p.key === open ? toolbar : null} head={!page && p.key === open ? botHead : undefined} botInfo={ownBots(listing).find((b) => b.id === p.bot)} defaultFolder={listing?.bots.find((b) => b.id === DEFAULT_BOT)?.ownFolder} made={made} hooks={hooksFor(p.key)} onMemory={openMemory} />
       ))}
       {memory && <MemoryPage key={`${memory.folder ?? ""}\n${memory.bot?.id ?? ""}`} api={memoryApi} folder={memory.folder} chat={memory.chat}
         bot={memory.bot && { id: memory.bot.id, name: ownBots(listing).find((b) => b.id === memory.bot!.id)?.name ?? memory.bot.name }}

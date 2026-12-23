@@ -130,6 +130,8 @@ def config(cwd):
         features["request_permissions_tool"] = True
     if mode == "feature_on":
         features["exec_permission_approvals"] = True
+    if flag("features.multi_agent_v2.max_concurrent_threads_per_session=1"):
+        features["multi_agent_v2"] = {"enabled": False, "max_concurrent_threads_per_session": 1}
     servers, origins = {}, {}
     if mode.startswith("mcp"):
         # the user's config approves one tool outright, which wins over the server's default unless we force it
@@ -165,6 +167,7 @@ def config(cwd):
             "exclude_tmpdir_env_var": flag("sandbox_workspace_write.exclude_tmpdir_env_var=true"),
         },
         "features": features,
+        "agents": {"enabled": False} if flag("agents.enabled=false") else None,
         "mcp_servers": servers,
     }
     return {"config": cfg, "origins": origins, "layers": layers}

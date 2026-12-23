@@ -1,5 +1,5 @@
 # S34: Links
-Status: draft · Owner: Dev · PR: — · Plan step: after S33
+Status: building; screen pictures approved by the owner 2026-12-24 · Owner: Dev · PR: #373 (1 of 6) · Plan step: after S33
 
 ## Goal
 The owner can press one button, see which memories and notes say the same thing, disagree or are out of date,

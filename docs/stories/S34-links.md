@@ -101,14 +101,17 @@ The model saw at most the first 1,000 characters of a note, so no note is delete
 
 - **Confirm first.** Keep A, Keep B and Merge… open a view with the **full current text** of the note that goes away (read from disk then),
   its category, who sees it, how many notes link to it and what happens to the kept note. Only a second press there deletes.
-  The view says the suggestion was made from the start of each note.
+  The view says the card was made from the start of each note.
 - **Merge** keeps one of the two texts unchanged, the one the owner picks. A combined text goes through "Edit…" only: both full texts
-  on screen and one field that starts with the kept note's full text, never with the suggestion (at most 500 characters, from the
-  starts only), which is shown beside it. Saving asks the same confirm.
+  on screen and one field that starts with the kept note's full text. Saving asks the same confirm.
+- **No suggested text for two notes**, on the card or in "Edit…". A `draft` may hold text of a third, restricted note, and the owner
+  could copy it into a note more bots read.
 - **Write nothing if anything changed.** Right before writing, both notes must still be what the run read: the revision of the whole
   file (`Summary.rev`, a hash, `vault/mod.rs:484`), the category and the note's access entries; the texts on screen are that revision.
-  `Vault::delete` takes no revision today. The new delete moves the file aside, compares that file, and removes it only if it matches,
-  so a save by another program in that moment is not lost (one still writing into the open file can be).
+  `Vault::delete` takes no revision today. The new delete, and the rewrite of a kept note, move the file aside, compare that file, and
+  go on only if it matches, so a save by another program in that moment is not lost (one still writing into the open file can be).
+  On a mismatch the file is moved back, never over another: if a new file has taken its name, both are kept and the owner is told.
+  A file left aside by a crash is brought back at the next start, "Not shared".
 - A note with an unsaved edit on the Notes page is not changed from Links: save or discard it first.
 - **A merge never widens** (one click or "Edit…"). The kept note keeps its access only if every bot and engine that can read it can also
   read the other one, at the same level or higher. Otherwise Thoth sets it to "Not shared" (and removes rules that name it), and the
@@ -121,6 +124,15 @@ The model saw at most the first 1,000 characters of a note, so no note is delete
   bots read it while the screen says "No bot sees this note yet".
 - **Links** (`[[title]]`) in other notes are not rewritten. Links to a removed title point to no note until the owner edits them or
   undoes. The confirm view counts them (`owner_backlinks`, `vault/mod.rs:1140`).
+
+PR 5 and 6 also:
+- write nothing if the access file cannot be read or the narrowing cannot be saved;
+- work out the readers again right before writing, and show the view again if they differ (a category or bot rule may have changed);
+- keep an empty engine list (no engine may read) as it is, never drop it; reader lists name the engine too;
+- skip rules of bots that no longer exist when Undo puts access back;
+- show "50 or more", or "cannot count" for two notes with one title, never a false 0 links; Undo refuses over a title only if it was
+  taken after the change;
+- open the confirm view with the focus on Cancel, Esc cancels, and show note text as plain text with hidden characters visible.
 
 ## Undo never overwrites (question d)
 Memory has no revision number, so Thoth compares the whole record.
@@ -142,6 +154,8 @@ again safely (#348).
 - Links keeps, per step: the removed note's bytes, id, category and access entries; for a changed kept note, its old bytes and entries.
 - Undo writes nothing, and says why, if the kept note or its access is not as Links left it, a note with the removed id exists, or
   another note now has its title. The file is created only if none is there (today's `write_at` replaces, so this is new).
+- Order: (1) create the removed note again, "Not shared"; (2) put back the kept note's old text; (3) last, put back the access of both.
+  If a step fails, access stays narrow, the reason shows, and Undo goes on from that step; the file Undo itself made does not block it.
 - It brings back the same id, category, title, text, share, rules, label, engine limit and chat narrowing. Rules of categories are
   whatever they are at that time; Undo does not change them.
 - After leaving the page or quitting, a deleted note is gone, as after a delete on the Notes page. The confirm view says so.
@@ -171,9 +185,11 @@ again safely (#348).
 - [ ] L12 No card button deletes or rewrites a note by itself: the confirm view shows the full text of the note that goes away.
 - [ ] L13 A note changed after the run (also past its first 1,000 characters), moved or re-shared: nothing is written.
 - [ ] L14 No merge lets a bot or engine read text it could not read before, unless the owner chose it in "Edit…" with those bots
-      listed. The Notes page shows the kept note's real access.
+      listed. The Notes page shows the kept note's real access. A `draft` holding a restricted third note's marker never shows for notes.
 - [ ] L15 Undo of a note change gives back the same bytes, id, category and access, and writes nothing over an edit made elsewhere.
+      Failing it at each step leaves no bot reading more than before the merge and no text lost.
 - [ ] L16 A note with an unsaved edit on the Notes page cannot be deleted or rewritten from Links.
+- [ ] L17 Stopped while a file is aside, a mismatch, and a new file under the old name: no note disappears and none is overwritten.
 
 ## Out of scope
 - Merging a memory with a note. Rewriting links in other notes. Work-folder memory. Automatic or scheduled runs. Keeping results after quit. Search by meaning.
@@ -202,8 +218,9 @@ Built app, sample home, fake `codex` and `claude` that record what they receive.
 5. Merge, delete and add. Undo all three, step by step.
 6. Merge again, edit that memory on the Memory page, Undo: nothing changes and the reason shows.
 7. Make the fake engine fail and reply with nonsense: the last cards stay, nothing changes.
-8. Two long notes that differ only near the end, one shared and one not: Merge, read the confirm view, keep the shared one.
-   It becomes "Not shared". Undo: both are back with their text and access.
+8. Two long notes that differ only near the end, in two categories: Default reads both, bot B also reads one. Merge and keep that
+   one: it becomes "Not shared". Undo: both are back with their text and access. Repeat with a pair whose engine limits differ
+   (set in the sample home's access file): the kept one gets only what both allow.
 9. Open the confirm view, edit that note in another editor, press Delete: nothing changes.
 10. Repeat at 420 wide with the keyboard only.
 

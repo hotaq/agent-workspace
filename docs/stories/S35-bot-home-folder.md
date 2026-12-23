@@ -47,6 +47,8 @@ Owner's words (2026-12-23): "ให้บอตทุกตัวมีโฟล
 - [ ] A bot that has chats with Codex and with Claude can use its own folder with both, or the second one says in one line why it has no folder. Security decides which (question 1).
 
 ### Screen
+- [ ] It follows `docs/design/S35-bot-folder/README.md` (branch `uxui/s35-bot-folder`, 9804fa44), once the owner has approved its pictures.
+- [ ] Rust gives the screen the path of each bot's own folder once it is made, and for a new chat either "this is the bot's own" or one fixed reason. The reasons are the four in the spec and a fifth, for `homes.json` that cannot be read: `Thoth couldn’t read its list of bot folders.` Never a raw error.
 - [ ] Bot settings shows the bot's own folder by default, with one way to choose a project folder and one way back. Few, quiet buttons.
 - [ ] The New bot page says in one line where the bot keeps its files.
 - [ ] The path is shown with `~`, never the full home path.
@@ -62,7 +64,7 @@ Owner's words (2026-12-23): "ให้บอตทุกตัวมีโฟล
 
 1. **Security:** may both engines share a bot's own folder? S17 approach 9 allows it once each side cannot write files the other runs or obeys (`.codex/`, `.agents/`, `.claude/`, `.mcp.json`, `AGENTS.md`, `CLAUDE.md`). Is that true for both on main now? If not, what is missing?
 2. **Security:** bots that are text only today will be able to edit files and run commands in their own folder without asking (no network). Is anything needed beyond today's folder-chat rules, also for the web search a Codex folder chat has?
-3. **UX/UI:** the words and the row in Bot settings, the New bot line and the delete box.
+3. **UX/UI:** answered, see the design spec. The owner's view of the pictures is pending.
 4. **Dev 2:** answered, see decisions 4, 8 and 9.
 
 ## Out of scope
@@ -92,3 +94,4 @@ Owner's words (2026-12-23): "ให้บอตทุกตัวมีโฟล
 
 - 2026-12-23: created (draft) at the owner's request. Code starts after the review and after I84.
 - 2026-12-23: Dev 2 read the story against the code. Added: `homes.json`, the debug root, bot folders skipped as last used folder, Default moved to PR 2.
+- 2026-12-23: UX/UI's spec and mock pictures are in. Added a fifth reason for a chat with no folder.

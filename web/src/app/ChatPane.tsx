@@ -718,9 +718,12 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
   const send = (message: string, retry = false, restarted = false, queued = false) => {
     if (claudeClosed || refoldingRef.current || phaseRef.current !== "ready" || message.trim() === "" || byteLength(message) > MAX_TEXT_BYTES) return false;
     // S35: Default's first message goes into its own folder, which is made now
-    if (defaultHome && openingRef.current === undefined && turnsRef.current.length === 0 && folderRef.current === null && !noHomeRef.current && !skippedRef.current && dfltRef.current !== null && !dfltRef.current?.skipped) {
-      void goHome(message);
-      return true;
+    if (defaultHome && openingRef.current === undefined && turnsRef.current.length === 0 && folderRef.current === null && !noHomeRef.current && !skippedRef.current && dfltRef.current !== null) {
+      if (!dfltRef.current?.skipped) {
+        void goHome(message);
+        return true;
+      }
+      setSkipped(dfltRef.current.skipped); // it goes with no folder: this chat keeps saying why
     }
     const id = ++nextId.current;
     restarted ||= restartNext.current;

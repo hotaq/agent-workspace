@@ -463,18 +463,25 @@ impl Chats {
     /// `who` (S33): the chat's bot; its memories are listed between All chats and the folder, and `NoBot` gets no memories at all.
     pub(crate) fn claude_told(&self, folder: Option<&Path>, who: &crate::bots::Who) -> (Option<String>, bool) {
         let file = self.claude_home.as_deref().and_then(crate::memory::claude_file);
-        // the suggestion line only where the chat has a store to save into (S26 PR 2)
-        let line = if self.memory.is_some() { crate::memory::suggest::INSTRUCTION } else { "" };
+        // the suggestion line only where the chat has a store to save into (S26 PR 2) and no memory tools (S28)
+        let line = if self.memory.is_some() && self.memory_stores().is_none() { crate::memory::suggest::INSTRUCTION } else { "" };
         let bot = self.bot_told(who); // S33 I2: before the memory index
-        // S28: a chat with the memory tools gets the short index instead (the owner's section, then the lower-trust one), and no suggestion line
-        let (text, tainted) = match self.memory_stores() {
+        let (memory, tainted) = self.memory_told(folder, who);
+        let text = crate::memory::claude_text(line, &crate::memory::after_bot(&bot, &memory), file.as_ref());
+        ((!text.is_empty()).then_some(text), tainted)
+    }
+
+    /// The memory text a new chat of `who` in `folder` is told, and whether it starts tainted. With the memory tools it is the short
+    /// index (S28: the owner's section, then the lower-trust one of the model's), the same text for both engines; else the owner's
+    /// saved notes. The preview shows this too (I82)
+    pub(crate) fn memory_told(&self, folder: Option<&Path>, who: &crate::bots::Who) -> (String, bool) {
+        match self.memory_stores() {
             Some((owner, model)) => {
                 let index = crate::memory::tools::Tools { owner: &owner, model: &model, folder, engine: "claude", chat_id: "", who: who.clone() }.index();
-                (crate::memory::claude_text("", &crate::memory::after_bot(&bot, &index.text), file.as_ref()), index.tainted)
+                (index.text, index.tainted)
             }
-            None => (crate::memory::claude_text(line, &crate::memory::after_bot(&bot, &self.notes_for(folder, who)), file.as_ref()), false),
-        };
-        ((!text.is_empty()).then_some(text), tainted)
+            None => (self.notes_for(folder, who), false),
+        }
     }
 
     /// The folder the owner's own Claude files are read from (the preview reads the same place the chats do)

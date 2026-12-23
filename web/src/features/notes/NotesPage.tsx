@@ -7,6 +7,7 @@ import { type Api, copyText } from "../chat/chat.ts";
 import { T } from "../../copy/strings.ts";
 import { N } from "../../copy/notes.ts";
 import { focusWithDeferredRing } from "../../ui/focus.ts";
+import { effectiveLevel } from "./level.ts";
 import { DRAG } from "../../app/titlebar.ts";
 import { foldTitle, NoteMarkdown, type NoteLinks } from "./NoteMarkdown.tsx";
 import {
@@ -21,7 +22,7 @@ const encoder = new TextEncoder();
 
 type Item = Summary & { shared: boolean; flagged: boolean; seenBy: Seen[] };
 type Full = Item & { body: string };
-type Listing = { notes: Item[]; bots: Bot[]; bytes: number; limit: number; truncated: boolean; accessUnsafe: boolean };
+type Listing = { notes: Item[]; bots: Bot[]; bytes: number; limit: number; truncated: boolean; unread?: boolean; accessUnsafe: boolean };
 type Rule = { agent: string; kind: "folder" | "note"; target: string; level: "always" | "relevant" };
 type AccessData = { bots: Bot[]; rules: Rule[]; accessUnsafe: boolean };
 type Preview = { always: Summary[]; relevant: Summary[] };
@@ -217,8 +218,11 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
   }, [notes]);
   const folders = useMemo(() => [...new Set(notes.map((n) => n.folder).filter(Boolean))].sort((a, b) => a.localeCompare(b)), [notes]);
 
-  const levelsOf = (folder: string): Record<string, Level> =>
-    Object.fromEntries((access?.rules ?? []).filter((r) => r.kind === "folder" && r.target === folder).map((r) => [r.agent, r.level]));
+  /** what each bot really gets of a category: its own rule, or more from a category above */
+  const levelsOf = (folder: string) =>
+    Object.fromEntries(bots.map((b) => [b.agent, effectiveLevel(
+      Object.fromEntries((access?.rules ?? []).filter((r) => r.kind === "folder" && r.agent === b.agent).map((r) => [r.target, r.level])), folder,
+    )]));
 
   // what each bot is given from the open category (the exact text of a chat is L2's)
   const accessFolder = view.t === "access" ? view.folder : null;
@@ -266,7 +270,10 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
     focusSel(".nv h2", ring);
   };
   // a banner is about what was just asked: going somewhere else puts it away (toList, beginNew, beginEdit, leaving, discardChanges, remove)
-  const toList = () => {
+  const toList = (ring: boolean) => {
+    // in a narrow window the control that was pressed goes away with its column: the focus goes to the open note's row
+    const id = view.t === "note" ? view.id : null;
+    focusOn(() => (id && root.current?.querySelector<HTMLElement>(`.nl [data-note="${CSS.escape(id)}"]`)) || (root.current?.querySelector<HTMLElement>(".nl input") ?? null), ring);
     nav.current++;
     setActionError(null);
     setView({ t: "none" });
@@ -564,10 +571,12 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
   };
 
   // ---- the page
-  const empty = loaded !== null && notes.length === 0 && view.t === "none" && !draft;
+  /** no rows, but not because there are no notes: something could not be seen */
+  const unseen = !!loaded?.unread && notes.length === 0;
+  const empty = loaded !== null && notes.length === 0 && !unseen && view.t === "none" && !draft;
   const sees = (folder: string) => {
     const levels = levelsOf(folder);
-    const names = bots.filter((b) => levels[b.agent]).map((b) => `${b.label} (${N.level[levels[b.agent]]})`);
+    const names = bots.filter((b) => levels[b.agent].level !== "never").map((b) => `${b.label} (${N.level[levels[b.agent].level]})`);
     return names.length ? N.whoFolder(folder, names.join(", ")) : undefined;
   };
 
@@ -584,8 +593,9 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
     <>
       {loaded.accessUnsafe && <div className="note-banner bad" role="alert"><p>{N.accessUnsafe}</p></div>}
       {loaded.truncated && <div className="note-banner" role="status"><p>{N.truncated}</p></div>}
+      {unseen && <div className="note-banner bad" role="alert"><p>{N.loadFailedBody}</p><button type="button" className="act quiet" onClick={() => void refresh(true)}>{N.tryAgain}</button></div>}
       <NoteList
-        folders={groups} total={notes.length} current={view.t === "note" ? view.id : undefined} query={query} hits={hits}
+        folders={groups} total={unseen ? undefined : notes.length} current={view.t === "note" ? view.id : undefined} query={query} hits={hits}
         plain={N.unsorted} onQuery={setQuery} onOpen={(id) => leaving(() => void openNote(id, false))} onNew={() => leaving(() => beginNew(false))}
         onFolder={(folder) => leaving(() => openAccess(folder, false))}
       />
@@ -613,9 +623,10 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
     );
   } else if (view.t === "access") {
     const inside = notes.filter((n) => inFolder(n.folder, view.folder));
+    const levels = levelsOf(view.folder);
     detail = (
       <AccessView
-        folder={view.folder} count={inside.length} size={inside.reduce((sum, n) => sum + n.size, 0)} bots={bots} levels={levelsOf(view.folder)}
+        folder={view.folder} count={inside.length} size={inside.reduce((sum, n) => sum + n.size, 0)} bots={bots} levels={Object.fromEntries(bots.map((b) => [b.agent, levels[b.agent].level]))} above={levels}
         sent={sentFor(view.folder)} onLevel={(agent, level) => void setLevel(view.folder, agent, level)} onBack={toList}
       />
     );

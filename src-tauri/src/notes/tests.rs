@@ -57,6 +57,23 @@ fn a_new_note_is_seen_by_no_bot_even_in_a_folder_a_bot_sees_and_sharing_opens_it
 }
 
 #[test]
+fn a_list_that_could_not_see_into_a_folder_says_so_until_it_can() {
+    let d = Data::new();
+    let n = Notes::at(&d.0);
+    add(&n, "work", "Plan", "x");
+    assert!(!n.list(true).unwrap().unread);
+    let (folder, away) = (d.0.join("notes").join("work"), d.0.join("work-away"));
+    fs::rename(&folder, &away).unwrap();
+    std::os::unix::fs::symlink(&away, &folder).unwrap();
+    let gone = n.list(true).unwrap();
+    assert!(gone.notes.is_empty() && gone.unread, "no rows, and said to be unread, not to have no notes");
+    fs::remove_file(&folder).unwrap();
+    fs::rename(&away, &folder).unwrap();
+    let back = n.list(true).unwrap();
+    assert_eq!((back.notes.len(), back.unread), (1, false));
+}
+
+#[test]
 fn levels_never_and_the_two_kinds_of_rule() {
     let d = Data::new();
     let n = Notes::at(&d.0);

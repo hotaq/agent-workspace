@@ -1330,7 +1330,7 @@ describe("levels, an unread folder, and the way back", () => {
     await mount(b.api);
     await click(btn(WORDS.whoSees("demo-app/deep")));
     await flush();
-    const level = (word: string) => $$<HTMLButtonElement>(".lvl button").find((x) => x.textContent === word)!;
+    const level = (word: string) => $$(".lvl button").find((x) => x.textContent === word) as HTMLButtonElement;
     expect(level("When relevant").getAttribute("aria-pressed")).toBe("true");
     expect(level("Never").getAttribute("aria-pressed")).toBe("false");
     expect(level("Never").disabled).toBe(true);

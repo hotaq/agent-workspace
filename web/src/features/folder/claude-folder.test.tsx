@@ -225,3 +225,12 @@ describe("scopedApi: a Claude chat in a folder", () => {
     expect(seen.at(-1)).toEqual(["chat_new", { folder: "/a/app" }]);
   });
 });
+
+describe("I88: a Codex card for a file that is asked every time", () => {
+  test("has no Allow for this chat, for a permission request and for apply_patch", () => {
+    const files = cardView({ ...base, kind: "files", reason: null, paths: [{ path: "/Users/x/app/AGENTS.md", access: "write" }], always: "agents" }, "app");
+    expect(files.always).toEqual({ why: "agents", name: "AGENTS.md" });
+    const patch = cardView({ ...base, kind: "patch", reason: null, paths: ["/Users/x/app/a.ts", "/Users/x/app/.envrc"], diff: "+x", always: "runs" }, "app");
+    expect(patch.always).toEqual({ why: "runs", name: T.ask.someFile });
+  });
+});

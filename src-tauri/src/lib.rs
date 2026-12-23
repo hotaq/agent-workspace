@@ -133,6 +133,15 @@ fn with_commands<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
         ])
 }
 
+/// S35: bot folders are made under this as `Thoth/Bots/<name>`. A debug build takes it from `THOTH_DEV_BOT_ROOT` only,
+/// so a test app never touches the real `~/Thoth`; with no value it makes none.
+fn bot_home() -> Option<std::path::PathBuf> {
+    #[cfg(debug_assertions)]
+    return std::env::var_os("THOTH_DEV_BOT_ROOT").map(Into::into);
+    #[cfg(not(debug_assertions))]
+    workspace::folder::account_home(codex::user_id())
+}
+
 /// The app's commands and state on any runtime. `codex` is the Codex executable; the chats folder is
 /// `<app data>/codex-chats` (S8). Folder chats (S10) record their chats in the app data folder, which they (and the
 /// chats folder) can never use as a work folder; where they are not available (not macOS) only text-only chats run.
@@ -145,7 +154,7 @@ pub fn app<R: Runtime>(builder: tauri::Builder<R>, codex: &str) -> tauri::Builde
         // S18 L3: the notes page; always managed, a vault that cannot open answers `notes_unavailable`. The chats read the
         // same vault and the same rules (L2): a chat is told of a note only as far as the page lets its bot see it.
         let notes = std::sync::Arc::new(notes::Notes::in_background(&data));
-        let mut chats = chat::Chats::with_workspace(&codex, folder, workspace).with_memory(memory::Memory::at(&data).with_bots(std::sync::Arc::new(bots::Bots::at(&data)))).with_bots(bots::Bots::at(&data)).with_claude_home(memory::claude_home()).with_codex_home(memory::codex_home());
+        let mut chats = chat::Chats::with_workspace(&codex, folder, workspace).with_memory(memory::Memory::at(&data).with_bots(std::sync::Arc::new(bots::Bots::at(&data)))).with_bots(bots::Bots::at(&data).with_home(bot_home())).with_claude_home(memory::claude_home()).with_codex_home(memory::codex_home());
         // S28: model memory is behind one build switch (on since PR 4, which has its UI)
         if let Some(model) = memory::tools::model_store(&data) {
             chats = chats.with_model_memory(model.with_bots(std::sync::Arc::new(bots::Bots::at(&data))));

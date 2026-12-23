@@ -1566,7 +1566,7 @@ fn a_claude_and_a_codex_chat_made_at_once_in_one_folder_cannot_both_start() {
     assert_eq!(t.spawns.load(Ordering::SeqCst), 1, "the Claude start is in progress");
     let codex = {
         let (chats, folder) = (Arc::clone(&t.chats), t.folder.clone());
-        std::thread::spawn(move || chats.new_folder_chat(&folder, since, |_| {}))
+        std::thread::spawn(move || chats.new_folder_chat(&folder, &crate::bots::Who::Default, since, |_| {}))
     };
     std::thread::sleep(Duration::from_millis(300));
     assert!(!codex.is_finished(), "Codex's check waits for the Claude chat to be kept");
@@ -1585,14 +1585,14 @@ fn one_provider_holds_a_real_folder() {
     send_claude_sync(&t.chats, &made.chat, "hello").unwrap();
     // a second Claude chat in the same folder is fine; Codex is refused, before anything starts
     assert!(t.new_chat().is_ok());
-    let refused = t.chats.new_folder_chat(&t.folder, since, |_| {}).unwrap_err();
+    let refused = t.chats.new_folder_chat(&t.folder, &crate::bots::Who::Default, since, |_| {}).unwrap_err();
     assert_eq!(refused.kind, "folder_in_use");
     t.folder_fake.assert_none_running();
     assert!(t.chats.workspace().unwrap().record().chats().unwrap().is_empty());
 
     // and the other way round: a folder with a Codex chat in the record is refused to Claude, with no process
     let u = FolderSetup::new("one-provider-codex", serde_json::json!([]));
-    let codex = u.chats.new_folder_chat(&u.folder, u.chats.epoch(), |_| {}).unwrap();
+    let codex = u.chats.new_folder_chat(&u.folder, &crate::bots::Who::Default, u.chats.epoch(), |_| {}).unwrap();
     assert_eq!(codex.folder.as_deref(), Some(u.folder.to_str().unwrap()));
     let spawned = u.spawns.load(Ordering::SeqCst);
     assert_eq!(u.new_chat().unwrap_err().kind, "folder_in_use");
@@ -2035,20 +2035,20 @@ fn a_saved_claude_folder_chat_is_listed_reopens_without_a_process_and_delete_rem
     assert_eq!((opened.folder.as_deref(), opened.engine, opened.turns.len()), (Some(t.folder.to_str().unwrap()), Some(EngineId::Claude), 1));
     assert_eq!(t.spawns.load(Ordering::SeqCst), 0);
     // the folder is held by Claude: Codex is refused
-    assert_eq!(t.chats.new_folder_chat(&t.folder, since, |_| {}).unwrap_err().kind, "folder_in_use");
+    assert_eq!(t.chats.new_folder_chat(&t.folder, &crate::bots::Who::Default, since, |_| {}).unwrap_err().kind, "folder_in_use");
     // archive moves it to the archived list and back; the session file stays
     t.chats.manage(id, since, ChatCommand::Archive).unwrap();
     assert!(session.exists());
     assert!(t.chats.folder_list_filtered(since, Duration::from_secs(5), false).unwrap().chats.iter().all(|c| c.info.chat != id));
     assert!(t.chats.folder_list_filtered(since, Duration::from_secs(5), true).unwrap().chats.iter().any(|c| c.info.chat == id));
-    assert_eq!(t.chats.new_folder_chat(&t.folder, since, |_| {}).unwrap_err().kind, "folder_in_use", "an archived chat still holds the folder");
+    assert_eq!(t.chats.new_folder_chat(&t.folder, &crate::bots::Who::Default, since, |_| {}).unwrap_err().kind, "folder_in_use", "an archived chat still holds the folder");
     t.chats.manage(id, since, ChatCommand::Unarchive).unwrap();
     // delete removes the session file and the index row, so the folder is free for Codex
     t.chats.manage(id, since, ChatCommand::Delete { archived: false }).unwrap();
     assert!(!session.exists());
     assert!(t.chats.index.get(id).unwrap().is_none());
     assert!(t.chats.folder_list_filtered(since, Duration::from_secs(5), false).unwrap().chats.iter().all(|c| c.info.chat != id));
-    assert!(t.chats.new_folder_chat(&t.folder, since, |_| {}).is_ok(), "Codex can use the folder after the last Claude chat is deleted");
+    assert!(t.chats.new_folder_chat(&t.folder, &crate::bots::Who::Default, since, |_| {}).is_ok(), "Codex can use the folder after the last Claude chat is deleted");
 }
 
 #[test]
@@ -2073,7 +2073,7 @@ fn an_empty_codex_folder_chat_becomes_a_claude_chat_in_its_folder_and_a_chat_wit
     let t = FolderSetup::new("folder-replace", serde_json::json!([]));
     let since = t.chats.epoch();
     let model = Some("claude-haiku-5-5");
-    let codex = t.chats.new_folder_chat(&t.folder, since, |_| {}).unwrap();
+    let codex = t.chats.new_folder_chat(&t.folder, &crate::bots::Who::Default, since, |_| {}).unwrap();
     // the pane's own empty Codex chat holds the folder: a plain new Claude chat is refused, a replacing one is not
     assert_eq!(t.new_chat().unwrap_err().kind, "folder_in_use");
     // a refused folder leaves the old chat as it was
@@ -2084,7 +2084,7 @@ fn an_empty_codex_folder_chat_becomes_a_claude_chat_in_its_folder_and_a_chat_wit
     assert_eq!(made.folder.as_deref(), Some(t.folder.to_str().unwrap()));
     assert!(t.chats.entry(&codex.chat).is_none() && t.chats.index.get(&codex.chat).unwrap().is_none(), "the empty Codex chat and its record are gone");
     t.folder_fake.assert_none_running();
-    assert_eq!(t.chats.new_folder_chat(&t.folder, since, |_| {}).unwrap_err().kind, "folder_in_use", "the folder is Claude's now");
+    assert_eq!(t.chats.new_folder_chat(&t.folder, &crate::bots::Who::Default, since, |_| {}).unwrap_err().kind, "folder_in_use", "the folder is Claude's now");
     // a Claude folder chat with no message goes to another folder, the old one is let go
     let other = std::fs::canonicalize({ std::fs::create_dir_all(t.data.join("other")).unwrap(); t.data.join("other") }).unwrap();
     let moved = t.chats.replace_empty_with_claude_folder(&made.chat, &other, since, model, |_| {}).unwrap();
@@ -2315,7 +2315,7 @@ fn a_chat_that_cannot_move_stays_exactly_as_it_was_and_the_screen_is_told_why() 
 fn a_folder_chat_keeps_its_engine_and_the_menu_says_so() {
     let t = FolderSetup::new("switch-folder", serde_json::json!([]));
     let since = t.chats.epoch();
-    let made = t.chats.new_folder_chat(&t.folder, since, |_| {}).unwrap();
+    let made = t.chats.new_folder_chat(&t.folder, &crate::bots::Who::Default, since, |_| {}).unwrap();
     assert_eq!(t.chats.switch_to_claude(&made.chat, since, HAIKU).unwrap_err().kind, "claude_text_only");
     assert_eq!(t.chats.switch_options(&made.chat).why, Some("folder"));
     assert_eq!(t.chats.entry(&made.chat).unwrap().engine, EngineId::Codex);

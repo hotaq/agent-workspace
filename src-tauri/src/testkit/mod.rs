@@ -169,6 +169,13 @@ impl FolderFake {
         self.read("replies.jsonl").lines().map(|l| serde_json::from_str(l).unwrap()).collect()
     }
 
+    /// Kills every process started so far, as a crash would
+    pub fn kill(&self) {
+        for pid in self.read("pids").lines().filter_map(|l| l.split(' ').next()) {
+            let _ = Command::new("kill").args(["-9", pid]).stderr(Stdio::null()).status();
+        }
+    }
+
     /// The environment variable names of the latest start
     pub fn env(&self) -> Vec<String> {
         self.read("env").lines().map(str::to_owned).collect()

@@ -2,7 +2,7 @@
 """Fake S10 folder `codex app-server` for the Rust tests (workspace.rs, approvals and chat.rs): JSON-RPC lines on
 stdin/stdout, no network, no model. Needs Python 3.11 or later (tomllib; macOS's /usr/bin/python3 3.9 is too old). It reports settings the way Codex 0.169.0 did in docs/probes/s10-*-probe.py, built from the flags it got.
 
-FAKE_MODE: ok | mcp | mcp_from_project | sandbox_set | project_layer | feature_on | wrong_profile | no_profile |
+FAKE_MODE: ok | mcp | mcp_stays_on (the server ignores `enabled=false`) | mcp_resume_missing | mcp_from_project | sandbox_set | project_layer | feature_on | wrong_profile | no_profile |
 resume_missing | profile_merged | login_shell | list_fails (mcpServerStatus/list fails). FAKE_DIR gets: pids (pid and working folder per start), args and env (names only) of the latest
 start, requests.jsonl (every request), group (the process group of a running command; group2: one started while
 a Stop comes in).
@@ -134,7 +134,7 @@ def config(cwd):
     if mode.startswith("mcp"):
         # the user's config approves one tool outright, which wins over the server's default unless we force it
         tool = "prompt" if flag('mcp_servers.demo.tools.echo.approval_mode="prompt"') else "approve"
-        servers["demo"] = {"command": "demo-mcp", "enabled": True, "env_vars": ["CARGO_MANIFEST_DIR"],
+        servers["demo"] = {"command": "demo-mcp", "enabled": mode == "mcp_stays_on" or not flag("mcp_servers.demo.enabled=false"), "env_vars": ["CARGO_MANIFEST_DIR"],
                            "default_tools_approval_mode": "prompt" if flag('mcp_servers.demo.default_tools_approval_mode="prompt"') else None,
                            "tools": {"echo": {"approval_mode": tool}}}
         kind = "project" if mode == "mcp_from_project" else "user"
@@ -358,7 +358,7 @@ while True:
         threads[tid] = p["cwd"]
         reply(req, thread_reply(p, tid))
     elif method == "thread/resume":
-        if mode == "resume_missing":
+        if mode.endswith("resume_missing"):
             send({"id": req["id"], "error": {"code": -32600, "message": "no rollout found"}})
             continue
         threads[p["threadId"]] = p["cwd"]

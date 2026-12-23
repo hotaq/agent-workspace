@@ -391,3 +391,19 @@ fn the_commands_exist_and_answer_in_the_shape_the_screen_reads() {
     assert!(t.app.try_state::<Arc<Notes>>().is_some());
     assert!(t.data.0.join("notes").is_dir());
 }
+
+#[test]
+fn rows_lost_while_a_folder_could_not_be_seen_come_back_with_the_next_list() {
+    let d = Data::new();
+    let n = Notes::at(&d.0);
+    let a = add(&n, "work", "Plan", "x");
+    let (folder, away) = (d.0.join("notes").join("work"), d.0.join("work-away"));
+    fs::rename(&folder, &away).unwrap();
+    std::os::unix::fs::symlink(&away, &folder).unwrap();
+    // an action that fails reads the folders again, so the list now leaves the note out
+    assert!(n.get(&a.id).is_err());
+    assert!(n.list(false).unwrap().notes.is_empty());
+    fs::remove_file(&folder).unwrap();
+    fs::rename(&away, &folder).unwrap();
+    assert_eq!(n.list(false).unwrap().notes.len(), 1, "the folder is back: no Refresh needed");
+}

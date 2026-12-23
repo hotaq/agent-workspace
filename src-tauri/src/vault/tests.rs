@@ -1121,10 +1121,98 @@ fn a_link_to_a_file_does_not_make_a_deleted_note_block() {
     let outside = Data::new();
     fs::write(outside.0.join("readme.txt"), "text").unwrap();
     symlink(outside.0.join("readme.txt"), d.notes().join("readme.txt")).unwrap();
+    symlink(outside.0.join("readme.txt"), d.notes().join(format!("{ID_B}.md"))).unwrap(); // named like a note
     v.reindex().unwrap();
     fs::remove_file(file).unwrap();
     assert_eq!(v.owner_get(ID_A).map(|_| ()), Err(VaultError::NotFound));
     assert_eq!(v.first_hidden(&access(vec![]), &BOT, &std::collections::BTreeSet::from([ID_A.to_string()])), None);
+}
+
+#[test]
+fn a_link_named_like_a_note_that_leads_to_a_folder_is_a_folder_not_looked_into() {
+    let d = Data::new();
+    let v = d.vault();
+    let folder = d.notes().join("work");
+    put(&folder, ID_A, &doc("Plan", "", "x"));
+    v.reindex().unwrap();
+    let outside = Data::new();
+    let away = outside.0.join("work");
+    fs::rename(&folder, &away).unwrap();
+    symlink(&away, d.notes().join(format!("{ID_B}.md"))).unwrap();
+    assert_eq!(v.owner_get(ID_A).map(|_| ()), Err(VaultError::Unsafe));
+    assert_eq!(v.first_hidden(&access(vec![]), &BOT, &std::collections::BTreeSet::from([ID_A.to_string()])), Some(ID_A.into()));
+    assert!(v.list(&access(vec![rule("a1", Kind::Note, ID_A)]), &BOT).is_empty());
+}
+
+#[test]
+fn a_folder_listing_that_breaks_off_does_not_mean_its_notes_are_deleted() {
+    use std::sync::atomic::Ordering;
+    let d = Data::new();
+    let v = d.vault();
+    let file = put(&d.notes(), ID_A, &doc("Plan", "", "x"));
+    v.reindex().unwrap();
+    v.cut_listing.store(true, Ordering::Relaxed);
+    v.reindex().unwrap();
+    assert_eq!(v.owner_get(ID_A).map(|_| ()), Err(VaultError::Unsafe));
+    assert_eq!(v.delete(ID_A).map(|_| ()), Err(VaultError::Unsafe));
+    assert!(file.exists());
+    assert_eq!(v.first_hidden(&access(vec![]), &BOT, &std::collections::BTreeSet::from([ID_A.to_string()])), Some(ID_A.into()));
+    assert_eq!(v.get(&access(vec![rule("a1", Kind::Note, ID_A)]), &BOT, ID_A).map(|_| ()), Err(VaultError::NotFound));
+    // the folder can be read to its end again: the next try works
+    v.cut_listing.store(false, Ordering::Relaxed);
+    assert!(v.owner_get(ID_A).is_ok());
+}
+
+#[test]
+fn without_file_types_from_the_file_system_folders_and_links_are_still_told_apart() {
+    use std::sync::atomic::Ordering;
+    let start = || {
+        let d = Data::new();
+        let v = d.vault();
+        v.untyped.store(true, Ordering::Relaxed);
+        let folder = d.notes().join("work");
+        put(&folder, ID_A, &doc("Plan", "", "x"));
+        v.reindex().unwrap();
+        assert_eq!(v.owner_list().len(), 1, "a folder is still walked");
+        (d, v, folder)
+    };
+    let sent = std::collections::BTreeSet::from([ID_A.to_string()]);
+    let mut called_deleted = vec![];
+
+    let (_d, v, folder) = start();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o000)).unwrap();
+    v.reindex().unwrap();
+    let said = v.owner_get(ID_A).map(|_| ());
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap(); // before any assert, so the folder can be removed
+    if said != Err(VaultError::Unsafe) {
+        called_deleted.push("a folder that cannot be opened");
+    }
+
+    // it can be listed but not entered, so what is in it cannot be told apart
+    let (_d, v, folder) = start();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o400)).unwrap();
+    v.reindex().unwrap();
+    let hidden = v.first_hidden(&access(vec![]), &BOT, &sent);
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+    if hidden.is_none() {
+        called_deleted.push("a folder that can be listed but not entered");
+    }
+
+    let (_d, v, folder) = start();
+    let outside = Data::new();
+    let away = outside.0.join("work");
+    fs::rename(&folder, &away).unwrap();
+    symlink(&away, &folder).unwrap();
+    if v.owner_get(ID_A).map(|_| ()) != Err(VaultError::Unsafe) {
+        called_deleted.push("a folder turned into a link");
+    }
+    assert!(called_deleted.is_empty(), "called deleted: {called_deleted:?}");
+
+    // a note that really is gone is still just gone
+    let (_d, v, folder) = start();
+    fs::remove_file(folder.join(format!("{ID_A}.md"))).unwrap();
+    assert_eq!(v.owner_get(ID_A).map(|_| ()), Err(VaultError::NotFound));
+    assert_eq!(v.first_hidden(&access(vec![]), &BOT, &sent), None);
 }
 
 #[test]

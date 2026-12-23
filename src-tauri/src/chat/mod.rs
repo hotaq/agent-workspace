@@ -910,6 +910,11 @@ impl Chats {
                 if !this_turn || conv.turns().phase() == codex::Phase::Stopping {
                     return responder.answer(approval::Answer::No); // a request of another turn (one that ended), or after a Stop
                 }
+                // I84: only Default's Codex chats have the owner's servers. In any other a call is declined with no card,
+                // by the bot as it is now (a bot file may have broken while the chat was open).
+                if entry.engine == EngineId::Codex && matches!(request, approval::Request::Tool { .. }) && self.bot_of(approvals.chat()) != crate::bots::Who::Default {
+                    return responder.answer(approval::Answer::No);
+                }
                 let items = items.borrow();
                 let cx = Context { guard: ws.guard(), label, items: &items };
                 // a Stop of this turn is decided under the cards' lock: after it, no card is made or shown

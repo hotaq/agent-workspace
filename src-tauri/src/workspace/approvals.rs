@@ -414,6 +414,11 @@ impl Approvals {
         })
     }
 
+    /// The chat these cards are of
+    pub(crate) fn chat(&self) -> &str {
+        &self.chat
+    }
+
     /// A forwarded request of the running turn, and the way to answer it: answered now, or a card (its timer starts now).
     /// `on_card` gets the card while the lock is held, so a Stop or close that comes next closes it after the screen was
     /// told of it.

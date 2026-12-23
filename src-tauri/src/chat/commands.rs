@@ -71,7 +71,7 @@ pub async fn chat_new<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>
         None => bot,
     };
     let Some(bot) = bot.filter(|b| b != crate::bots::DEFAULT_ID) else {
-        return chat_made(app, state, folder, last, engine, model, retry_sign_in, replace).await;
+        return chat_made(app, state, folder, last, engine, model, retry_sign_in, replace, None).await;
     };
     let chats = chats(&state);
     let (c, id) = (chats.clone(), bot.clone());
@@ -94,9 +94,9 @@ pub async fn chat_new<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>
     // never takes `last`, which is the newest folder of any chat
     let own_folder = own.folder.clone().filter(|_| fresh && folder.is_none() && no_folder != Some(true));
     let from_bot = own_folder.is_some();
-    let made = chat_made(app.clone(), state.clone(), folder.or(own_folder), None, engine.clone(), model.clone(), retry_sign_in, replace.clone()).await;
+    let made = chat_made(app.clone(), state.clone(), folder.or(own_folder), None, engine.clone(), model.clone(), retry_sign_in, replace.clone(), Some(bot.clone())).await;
     let made = match made {
-        Err(why) if from_bot && matches!(why.kind, "folder_refused" | "folder_in_use") => NewChat { folder_skipped: Some(why), ..chat_made(app, state, None, None, engine, model.clone(), retry_sign_in, replace).await? },
+        Err(why) if from_bot && matches!(why.kind, "folder_refused" | "folder_in_use") => NewChat { folder_skipped: Some(why), ..chat_made(app, state, None, None, engine, model.clone(), retry_sign_in, replace, None).await? },
         made => made?,
     };
     let (c, id) = (chats.clone(), made.chat.clone());
@@ -114,7 +114,7 @@ pub async fn chat_new<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>
     Ok(made)
 }
 
-async fn chat_made<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>>, folder: Option<String>, last: Option<bool>, engine: Option<String>, model: Option<String>, retry_sign_in: Option<bool>, replace: Option<String>) -> Result<NewChat, ErrorPayload> {
+async fn chat_made<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>>, folder: Option<String>, last: Option<bool>, engine: Option<String>, model: Option<String>, retry_sign_in: Option<bool>, replace: Option<String>, bot: Option<String>) -> Result<NewChat, ErrorPayload> {
     let chats = chats(&state);
     let since = chats.epoch();
     work(move || {
@@ -145,7 +145,11 @@ async fn chat_made<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>>, 
         // `last`: the folder of the newest folder chat, if it still passes rule 3; else a text-only chat (S10 default)
         let folder = folder.map(PathBuf::from).or_else(|| last.unwrap_or(false).then(|| chats.last_folder()).flatten());
         match folder {
-            Some(folder) => chats.new_folder_chat(&folder, since, closed_emitter(&app)),
+            Some(folder) => {
+                // I84: known before the first process starts. No id is no chat's: Default, or `NoBot` while a bot file is refused
+                let who = bot.map_or_else(|| chats.bot_of(""), crate::bots::Who::Bot);
+                chats.new_folder_chat(&folder, &who, since, closed_emitter(&app))
+            }
             None => {
                 if retry_sign_in == Some(true) { chats.retry_sign_in(since); }
                 chats.new_chat(since)

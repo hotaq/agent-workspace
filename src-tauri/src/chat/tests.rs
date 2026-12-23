@@ -4424,3 +4424,89 @@ fn s33_a_waiting_level_survives_archive() {
     assert_eq!(chats.entry(&chat).unwrap().level.lock().unwrap().as_deref(), Some("low"));
     chats.close();
 }
+
+// ---- I84: a Codex bot's folder chat, and NoBot's, get none of the owner's MCP servers ----
+
+/// Folder chats with the bot store, the fake folder server with one MCP server (`demo`), and one bot
+fn i84_app(card_timeout: Duration) -> (TestApp, HubFake, crate::testkit::FolderFake, String) {
+    use crate::bots::{Bot, Bots};
+    let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("mcp"));
+    let t = TestApp::build(|data| {
+        std::fs::create_dir_all(data.join("project")).unwrap();
+        let ws = Workspace::for_tests(&folder.program(), data);
+        let chats = Chats::with_workspace(&hub.program(), data.join("chats"), Some(ws)).with_bots(Bots::at(data));
+        crate::app_with(mock_builder(), chats.with_card_timeout(card_timeout))
+    });
+    let bot = Bots::at(&t.data).add(&Bot { name: "Scribe".into(), role: "Writer".into(), color: 3, ..Bot::default_bot() }).unwrap().id;
+    (t, hub, folder, bot)
+}
+
+fn i84_new(t: &TestApp, bot: Option<&str>) -> String {
+    t.call("chat_new", json!({ "folder": t.project(), "bot": bot })).unwrap()["chat"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn i84_a_bots_codex_folder_chat_gets_no_mcp_server_however_it_starts() {
+    let (t, _hub, folder, bot) = i84_app(CARD_TIMEOUT);
+    let chats = t.app.state::<Arc<Chats>>().inner().clone();
+    let off = |way: &str| {
+        assert!(folder.args().contains("mcp_servers.demo.enabled=false"), "{way}: {}", folder.args());
+        assert!(!folder.env().contains(&"CARGO_MANIFEST_DIR".to_owned()), "{way}");
+    };
+    // C3: from the first process, before any message
+    let chat = i84_new(&t, Some(&bot));
+    off("new chat");
+    say(&t, &chat, "say:ok");
+    off("first message");
+    chats.release(&chat);
+    say(&t, &chat, "say:ok");
+    off("reopened by a message");
+    chats.release(&chat);
+    t.call("chat_open", json!({ "chat": chat })).unwrap();
+    off("reopened from the list");
+    folder.kill();
+    folder.wait_until(|| chats.entry(&chat).unwrap().live().is_none());
+    say(&t, &chat, "say:ok");
+    off("after its process died");
+    // a thread that stands in for an unsaved chat, both ways it is made
+    let (listed, sent) = (i84_new(&t, Some(&bot)), i84_new(&t, Some(&bot)));
+    folder.set_mode("mcp_resume_missing");
+    let started = folder.requests("thread/start").len();
+    chats.release(&listed);
+    t.call("chat_open", json!({ "chat": listed })).unwrap();
+    off("stand-in from the list");
+    chats.release(&sent);
+    say(&t, &sent, "say:ok");
+    off("stand-in for a message");
+    assert_eq!(folder.requests("thread/start").len(), started + 2);
+    folder.set_mode("mcp");
+    // Default, as before
+    let plain = i84_new(&t, None);
+    assert!(!folder.args().contains("mcp_servers.demo.enabled=false") && folder.env().contains(&"CARGO_MANIFEST_DIR".to_owned()), "{}", folder.args());
+    // NoBot: the bot file is refused
+    std::fs::write(t.data.join("bots/bots.json"), "{").unwrap();
+    chats.release(&plain);
+    say(&t, &plain, "say:ok");
+    off("NoBot reopened");
+    i84_new(&t, None);
+    off("NoBot new chat");
+}
+
+#[test]
+fn i84_a_server_call_outside_a_default_chat_is_declined_with_no_card() {
+    // C5: a bot's chat, and a Default chat left open while the bot file breaks
+    for breaks in [false, true] {
+        let (t, _hub, _folder, bot) = i84_app(Duration::from_secs(2));
+        let chat = i84_new(&t, (!breaks).then_some(bot.as_str()));
+        if breaks {
+            std::fs::write(t.data.join("bots/bots.json"), "{").unwrap();
+        }
+        let send = t.send_in_background(&chat, &format!("ask files {}", t.project().join("out.txt").display()));
+        approve(&t, &chat, &nth_card(&t, 1), "once").unwrap();
+        approve(&t, &chat, &nth_card(&t, 2), "chat").unwrap();
+        let answer = send.join().unwrap().unwrap();
+        let got: Value = serde_json::from_str(answer["text"].as_str().unwrap()).unwrap();
+        assert_eq!((&got[2], &got[3]), (&json!({ "action": "decline" }), &json!({ "action": "decline" })), "breaks {breaks}");
+        assert_eq!(events_named(&t, APPROVAL).len(), 2, "breaks {breaks}: the two file cards only");
+    }
+}

@@ -54,8 +54,8 @@ impl Chats {
         Approvals::new_asking_for_instructions(chat, self.card_timeout, move |nonce, turn, why| emit(ClosedPayload { chat: key.clone(), turn, nonce: nonce.to_owned(), reason: why.as_str() }))
     }
 
-    /// A new folder chat in `folder` (rule 3 first)
-    pub(super) fn new_folder_chat(&self, folder: &Path, since: u64, emit: impl Fn(ClosedPayload) + Send + Sync + 'static) -> Result<NewChat, ErrorPayload> {
+    /// A new folder chat of `who` in `folder` (rule 3 first)
+    pub(super) fn new_folder_chat(&self, folder: &Path, who: &crate::bots::Who, since: u64, emit: impl Fn(ClosedPayload) + Send + Sync + 'static) -> Result<NewChat, ErrorPayload> {
         // S17: a folder a Claude chat holds is not given to Codex (one provider per real folder); the check, the start
         // and the keep are one step under the creation lock Claude's new folder chat takes too
         let _creating = self.folder_create.lock().unwrap_or_else(|e| e.into_inner());
@@ -66,8 +66,10 @@ impl Chats {
         {
             return Err(claude::error("folder_in_use", "Another assistant already has chats in this folder"));
         }
+        let turns: Arc<Turns> = Arc::default();
+        self.serve(&turns, who);
         let (conv, real) = self
-            .start_folder(since, |ws, handle| ws.new_chat(folder, DEFAULT_TIMEOUT, handle, |real| self.notes(Some(real))).map(|c| {
+            .start_folder(since, |ws, handle| ws.new_chat_in(folder, turns, DEFAULT_TIMEOUT, handle, |real| self.notes_for(Some(real), who)).map(|c| {
                 let real = c.folder.clone();
                 (c, real)
             }))

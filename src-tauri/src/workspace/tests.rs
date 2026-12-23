@@ -1604,3 +1604,50 @@ fn s30_a_thoth_row_sent_by_codex_is_dropped_and_only_the_row_thoth_made_is_shown
     assert_eq!(rows[0].item, "c1");
     assert!(!rows[0].detail.to_string().contains("forged"));
 }
+
+// ---- I84: the owner's MCP servers are for Default's folder chats only ----
+
+fn turns_of(who: &crate::bots::Who) -> Arc<Turns> {
+    let turns = Arc::<Turns>::default();
+    turns.who_cell().set(who.clone());
+    turns
+}
+
+#[test]
+fn i84_only_defaults_folder_process_keeps_the_owners_mcp_servers() {
+    use crate::bots::Who;
+    for who in [Who::Default, Who::Bot("0123456789abcdef".into()), Who::NoBot] {
+        let (root, fake) = (Root::new(), FolderFake::new("mcp"));
+        let ws = root.workspace(&fake);
+        let check = |way: &str| {
+            let (args, var) = (fake.args(), fake.env().contains(&"CARGO_MANIFEST_DIR".to_owned()));
+            if who == Who::Default {
+                // C6: Default's command line is what it was, to the letter
+                assert_eq!(args, folder_args(ws.guard().deny(), &forced()).join(" "), "{way}");
+                assert!(var, "{way}: the variable its server declares");
+            } else {
+                assert!(args.contains("-c mcp_servers.demo.enabled=false") && !args.contains("approval_mode"), "{way} {who:?}: {args}");
+                assert!(!var, "{way} {who:?}: no variable of a server that is off");
+            }
+        };
+        let chat = ws.new_chat_in(&root.project(), turns_of(&who), SHORT, &StartHandle::default(), |_| String::new()).unwrap();
+        check("new chat");
+        let id = chat.conversation.thread_id().to_owned();
+        drop(chat);
+        let (chat, _) = ws.open_chat(&id, turns_of(&who), SHORT, &StartHandle::default()).unwrap();
+        check("reopened");
+        drop(chat);
+        fake.assert_none_running();
+    }
+}
+
+#[test]
+fn i84_a_bots_folder_chat_does_not_start_while_a_server_stays_on() {
+    let (root, fake) = (Root::new(), FolderFake::new("mcp_stays_on"));
+    let ws = root.workspace(&fake);
+    let who = crate::bots::Who::Bot("0123456789abcdef".into());
+    let started = ws.new_chat_in(&root.project(), turns_of(&who), SHORT, &StartHandle::default(), |_| String::new());
+    assert!(matches!(started, Err(CodexError::Unsafe(_))));
+    assert!(fake.requests("thread/start").is_empty());
+    fake.assert_none_running();
+}

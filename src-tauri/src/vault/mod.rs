@@ -1009,6 +1009,11 @@ impl Vault {
         Ok(note)
     }
 
+    /// The id [`Vault::restore`] of `id` will give; `None` when it has nothing to put back
+    pub fn restore_id(&self, id: &str) -> Option<String> {
+        self.gone.lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|g| g.id == id).map(|g| g.next.clone())
+    }
+
     /// The Undo of the delete of `id`: the same bytes in the same folder, under a new id (shared with nobody). The text is
     /// not checked again: it was on disk already, and nothing from the screen is written. What looks like a secret is
     /// marked again, so no bot is given it. Neither a cap nor a cut index stops it: this puts back the one note that was

@@ -198,6 +198,9 @@ impl NoteSource for Source {
     fn access(&self) -> Access {
         self.notes.access()
     }
+    fn refused(&self) -> bool {
+        self.notes.access_unsafe
+    }
     fn title(&self, id: &str) -> Option<String> {
         self.vault.owner_summary(id).ok().map(|s| s.title)
     }
@@ -322,9 +325,24 @@ impl Notes {
         Ok(note)
     }
 
-    /// The Undo of [`Notes::delete`] (`Vault::restore`): a new id, so no rule or share of the old one comes back
+    /// The Undo of [`Notes::delete`] (`Vault::restore`): a new id, so no rule or share of the old one comes back. The engine
+    /// ceiling does, and is saved for the new id before the file is back: no copy without it can be there, and a failed
+    /// save leaves the Undo to press again.
     pub fn restore(&self, id: &str) -> Result<Summary, NotesError> {
-        Ok(self.v()?.restore(id)?)
+        let v = self.v()?;
+        if let Some(next) = v.restore_id(id) {
+            let mut access = self.access.lock().unwrap_or_else(|e| e.into_inner());
+            // a file refused at the start may have been put right since; while it is not, nobody can say what the ceiling was
+            let mut file = if self.access_unsafe { Access::load(&self.data).map_err(|_| NotesError::AccessUnsafe)? } else { access.clone() };
+            if let Some(ceiling) = file.engines.get(id).cloned() {
+                file.engines.insert(next, ceiling);
+                file.save(&self.data)?;
+                if !self.access_unsafe {
+                    *access = file;
+                }
+            }
+        }
+        Ok(v.restore(id)?)
     }
 
     pub fn search(&self, query: &str) -> Result<Vec<Hit>, NotesError> {

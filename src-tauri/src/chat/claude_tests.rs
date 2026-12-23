@@ -2417,6 +2417,53 @@ fn a_deleted_note_still_holds_its_chat_to_the_engines_it_was_limited_to() {
     }
 }
 
+/// `access.json` refused at the start: nobody can say what a gone note was limited to, so it holds its chat until the
+/// file is right again
+#[test]
+fn a_refused_access_file_holds_a_chat_that_was_sent_a_note_that_is_gone() {
+    use crate::notes::Notes;
+    for limited in [true, false] {
+        let data = new_data_dir("switch-refused");
+        let _clean = DirCleanup(data.clone());
+        let fake = HubFake::new("ok", (1, 0), &[]);
+        let log = Arc::new(SpawnLog::default());
+        let notes = Notes::at(&data);
+        let note = notes.create("", "Pasta plan", &[], "pasta pasta pasta").unwrap();
+        let mut access = notes.access();
+        if limited {
+            access.engines.insert(note.id.clone(), vec!["codex".into()]);
+        }
+        access.save(&data).unwrap();
+        let start = || {
+            let notes = Arc::new(Notes::at(&data));
+            let chats = Arc::new(Chats::new(&fake.program(), data.join("codex-chats")).with_notes(notes.source().unwrap()));
+            chats.set_claude_test(ClaudeStatus::Ready, Duration::from_secs(60), log.spawner());
+            (notes, chats)
+        };
+        let (notes, chats) = start();
+        let (home, _) = open_tracked_codex_chat(&chats);
+        chats.index.remember_notes(&home, std::slice::from_ref(&note.id)).unwrap();
+        notes.delete(&note.id).unwrap();
+        chats.close();
+        drop((notes, chats));
+        let file = data.join("access.json");
+        let good = std::fs::read(&file).unwrap();
+        std::fs::write(&file, "{").unwrap();
+        let (notes, chats) = start();
+        chats.open(&home, chats.epoch()).unwrap();
+        let refused = chats.switch_to_claude(&home, chats.epoch(), HAIKU).unwrap_err();
+        assert_eq!((refused.kind, refused.note.as_deref()), ("engine_not_allowed", Some("a note that was deleted")), "limited: {limited}");
+        assert!(log.last().is_none(), "a held chat starts no Claude process");
+        chats.close();
+        drop((notes, chats));
+        std::fs::write(&file, good).unwrap();
+        let (_notes, chats) = start();
+        chats.open(&home, chats.epoch()).unwrap();
+        assert_eq!(chats.switch_to_claude(&home, chats.epoch(), HAIKU).is_ok(), !limited, "the file is right again, limited: {limited}");
+        chats.close();
+    }
+}
+
 #[test]
 fn a_chat_sent_a_note_the_cut_index_left_out_cannot_move_and_the_note_is_not_called_deleted() {
     let data = new_data_dir("switch-cut-index");

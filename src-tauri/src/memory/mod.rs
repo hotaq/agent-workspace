@@ -20,6 +20,7 @@
 
 pub mod prompt_file;
 pub mod suggest;
+pub mod swap;
 pub mod tools;
 
 use crate::workspace::plain;
@@ -462,7 +463,7 @@ pub fn file_for_claude(file: &OwnerFile) -> Option<&str> {
     (!looks_secret(text)).then_some(text)
 }
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
@@ -950,7 +951,7 @@ impl Memory {
     }
 
     /// 16 hex digits, not used in `notes` yet
-    fn new_id(notes: &[Note]) -> String {
+    pub(crate) fn new_id(notes: &[Note]) -> String {
         use std::sync::atomic::{AtomicU64, Ordering};
         static N: AtomicU64 = AtomicU64::new(0);
         loop {

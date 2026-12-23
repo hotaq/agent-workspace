@@ -1009,29 +1009,57 @@ impl Vault {
         Ok(note)
     }
 
+    /// The id [`Vault::restore`] of `id` will give; `None` when it has nothing to put back
+    pub fn restore_id(&self, id: &str) -> Option<String> {
+        self.gone.lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|g| g.id == id).map(|g| g.next.clone())
+    }
+
     /// The Undo of the delete of `id`: the same bytes in the same folder, under a new id (shared with nobody). The text is
     /// not checked again: it was on disk already, and nothing from the screen is written. What looks like a secret is
     /// marked again, so no bot is given it. Neither a cap nor a cut index stops it: this puts back the one note that was
     /// just there, so the vault goes over by that note at most (the next read then cuts the index). A failed try keeps the
     /// bytes for the next.
     pub fn restore(&self, id: &str) -> Result<Summary, VaultError> {
+        self.put_back(id, false)
+    }
+
+    /// [`Vault::restore`] under the old id, for a delete that left everything said about that id in place. A file with that
+    /// id that is not this note, in any folder the list has seen, refuses it: nothing is written over.
+    pub fn restore_as_before(&self, id: &str) -> Result<Summary, VaultError> {
+        self.refresh(); // a file put back by hand since the last read
+        self.put_back(id, true)
+    }
+
+    fn put_back(&self, id: &str, as_before: bool) -> Result<Summary, VaultError> {
         let (mut index, _lock) = self.hold()?;
         let mut gone = self.gone.lock().unwrap_or_else(|e| e.into_inner());
         let g = gone.as_ref().filter(|g| g.id == id).ok_or(VaultError::NotFound)?;
-        // an earlier try wrote the file and then failed, and a reindex has since read it
-        if let Some(found) = index.notes.get(&g.next) {
+        let back = if as_before { &g.id } else { &g.next };
+        // an earlier try wrote the file and then failed, and a reindex has since read it (a new id is nobody else's)
+        if !as_before && let Some(found) = index.notes.get(back) {
             let summary = found.summary.clone();
             *gone = None;
             return Ok(summary);
         }
         let parts: Vec<String> = g.dirs.iter().map(|d| nfc(d)).collect();
         let (dir, disk) = make_dirs(self, &parts).map_err(|_| VaultError::Unsafe)?;
-        let e = entry(&g.next, disk, &g.bytes).ok_or(VaultError::Io)?;
-        write_at(&dir, &format!("{}.md", g.next), &g.bytes).map_err(|_| VaultError::Io)?;
+        let e = entry(back, disk.clone(), &g.bytes).ok_or(VaultError::Io)?;
+        // under the old id a file may be there already: only one with these very bytes (an earlier try's) is taken
+        let written = as_before
+            && match self.read_bytes(&disk, back) {
+                Ok(there) if there == g.bytes && !index.skipped.contains(back) => true,
+                Err(VaultError::NotFound) if !index.notes.contains_key(back) && !index.skipped.contains(back) => false,
+                _ => return Err(VaultError::Conflict),
+            };
+        if !written {
+            write_at(&dir, &format!("{back}.md"), &g.bytes).map_err(|_| VaultError::Io)?;
+        }
         let summary = e.summary.clone();
+        if let Some(old) = index.notes.insert(back.clone(), Arc::new(e)) {
+            index.total = index.total.saturating_sub(old.summary.size);
+        }
         index.total += summary.size;
         index.epoch += 1;
-        index.notes.insert(g.next.clone(), Arc::new(e));
         *gone = None;
         Ok(summary)
     }

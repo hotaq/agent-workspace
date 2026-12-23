@@ -15,6 +15,10 @@ pub trait NoteSource: Send + Sync {
     fn vault(&self) -> Arc<Vault>;
     /// The rules as they are now
     fn access(&self) -> Access;
+    /// `access.json` was refused: [`NoteSource::access`] then gives no rules at all, not the owner's
+    fn refused(&self) -> bool {
+        false
+    }
     /// The owner's own title of a note (`None`: no such note, or no way to say)
     fn title(&self, _id: &str) -> Option<String> {
         None
@@ -78,9 +82,10 @@ impl Chats {
         let sent = row.note_ids().ok_or_else(unknown_history)?;
         if sent.is_empty() { return Ok(()); }
         let notes = self.notes_from.as_ref().ok_or_else(unknown_history)?;
+        // B11: a refused `access.json` cannot say what a note that is gone was limited to
         let hidden = match self.notes_agent(chat) {
-            Some(agent) => notes.vault().first_hidden(&notes.access(), &Bot { agent: &agent, engine: engine.as_str(), chat }, &sent),
-            None => sent.first().cloned(), // no bot right: every note it was sent is one it may not see
+            Some(agent) if !notes.refused() => notes.vault().first_hidden(&notes.access(), &Bot { agent: &agent, engine: engine.as_str(), chat }, &sent),
+            _ => sent.first().cloned(), // no bot right, or no rules to read: every note it was sent is one it may not see
         };
         if let Some(id) = hidden {
             let refused = claude::error("engine_not_allowed", "Claude may not see a note this chat used");

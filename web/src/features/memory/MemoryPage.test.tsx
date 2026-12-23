@@ -243,6 +243,24 @@ describe("the one list", () => {
     });
   }
 
+  test("Cancel on a memory that was already deleted: focus never falls to the page", async () => {
+    let there = true;
+    await mount({
+      own: { all: [note("a1", "Use metric units.")] },
+      on: {
+        memory_model_list: (a) => ({ notes: a.bot && there ? [byBot("m1", "Window seat.")] : [], bytes: 0, limit: 8192 }),
+        memory_model_edit: () => { there = false; throw { kind: "memory_not_found", message: "" }; },
+      },
+    }, { bots: [bot("trip", "Trip planner")] });
+    await press(row("Window seat."));
+    await type("Aisle seat.");
+    await press(button("Save"));
+    button("Cancel")!.focus();
+    await press(button("Cancel"));
+    expect(row("Window seat.")).toBeUndefined();
+    expect(document.activeElement).toBe(row("Use metric units."));
+  });
+
   test("a bot Rust refuses but that stays listed says it couldn't load, never \"Nothing yet\" (I91)", async () => {
     let back!: () => void;
     let refused = true;

@@ -186,7 +186,8 @@ export function MemoryPage({ api, folder, chat, bot, fromSettings, bots, botsFai
   const field = useRef<HTMLTextAreaElement>(null);
   const keyed = useRef(false); // the last press came from the keyboard
   const failed = useRef(false); // a write just failed
-  const retried = useRef<{ button: HTMLElement; showRing: boolean } | null>(null); // Try again on the whole page
+  const retried = useRef<{ button: HTMLElement; showRing: boolean; back: boolean } | null>(null); // Try again on the whole page
+  const held = useRef<Element | null>(null); // what had focus last inside the page
 
   const el = (id: string) => document.getElementById(`${uid}-${id}`);
   const rowKey = (key: string, store: Store, id: string) => `${key}|${store}|${id}`;
@@ -444,6 +445,8 @@ export function MemoryPage({ api, folder, chat, bot, fromSettings, bots, botsFai
     setFolders(f);
   });
   const retryAll = (button: HTMLElement, showRing: boolean) => {
+    const again = { button, showRing, back: false as boolean };
+    retried.current = again;
     // what left the page is forgotten, so it is asked again if it comes back
     for (const k of asked.current) if (!keys.includes(k)) asked.current.delete(k);
     setLists((all) => Object.fromEntries(Object.entries(all).filter(([k]) => keys.includes(k))));
@@ -451,7 +454,7 @@ export function MemoryPage({ api, folder, chat, bot, fromSettings, bots, botsFai
       .then(() => Promise.all([readFolders(), Promise.all(keys.map(readPair))]))
       .then(([f, pairs]) => {
         if (!alive.current) return;
-        retried.current = { button, showRing };
+        again.back = true;
         setWriteUnsafe(undefined);
         setFolders(f);
         // added to what is there: a bot that came back while this ran has its own answer already
@@ -491,7 +494,7 @@ export function MemoryPage({ api, folder, chat, bot, fromSettings, bots, botsFai
     if (!again) return;
     const at = document.activeElement;
     if (at !== document.body && at !== close.current && at !== again.button) retried.current = null; // the owner moved on
-    else if (keys.every((k) => lists[k])) {
+    else if (again.back && keys.every((k) => lists[k])) {
       retried.current = null;
       after(again.button, again.showRing, () => main.current?.querySelector<HTMLElement>("li[data-row] button"));
     } else if (at === document.body && close.current) focusWithDeferredRing(close.current, { showRing: again.showRing });
@@ -514,6 +517,14 @@ export function MemoryPage({ api, folder, chat, bot, fromSettings, bots, botsFai
     const at = document.activeElement;
     if (at !== document.body && !at?.matches(":disabled")) return;
     const next = main.current?.querySelector<HTMLElement>("[data-panel] select") ?? el("cancel") ?? main.current?.querySelector<HTMLElement>(".mem-retry");
+    if (next) focusWithDeferredRing(next, { preventScroll: false, showRing: keyed.current });
+  });
+
+  // what had focus left the page (a gone memory after the next read): focus never falls to the page
+  useLayoutEffect(() => {
+    if (!held.current || held.current.isConnected || document.activeElement !== document.body) return;
+    held.current = null;
+    const next = main.current?.querySelector<HTMLElement>("li[data-row] button") ?? el("add") ?? close.current;
     if (next) focusWithDeferredRing(next, { preventScroll: false, showRing: keyed.current });
   });
 
@@ -627,7 +638,7 @@ export function MemoryPage({ api, folder, chat, bot, fromSettings, bots, botsFai
   const addButton = <button type="button" className="act quiet add" id={`${uid}-add`} onClick={click(openAdd)}>{L.add}</button>;
   const current = bot && (bots?.find((b) => b.id === bot.id)?.name ?? bot.name);
 
-  return <section className="pane mem" inert={behind || undefined} aria-label="Memory" onKeyDown={(event) => {
+  return <section className="pane mem" inert={behind || undefined} aria-label="Memory" onFocusCapture={(event) => { held.current = event.target; }} onKeyDown={(event) => {
     if (event.key !== "Escape" || event.nativeEvent.isComposing || event.keyCode === 229) return;
     event.stopPropagation();
     if (!panel || !ready) onClose(true);

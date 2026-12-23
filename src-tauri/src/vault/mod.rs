@@ -1237,6 +1237,12 @@ impl Vault {
         })
     }
 
+    /// When the indexed file of note `id` last changed, to read the newest first (S34)
+    pub(crate) fn changed(&self, id: &str) -> (i64, i64) {
+        let index = self.index.lock().unwrap_or_else(|e| e.into_inner());
+        index.notes.get(id).map_or((0, 0), |e| (e.stamp.mtime, e.stamp.nsec))
+    }
+
     /// The notes `bot` may see. A bot that may see none gets an empty list.
     pub fn list(&self, access: &Access, bot: &Bot) -> Vec<Summary> {
         self.refresh();

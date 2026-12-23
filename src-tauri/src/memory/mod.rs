@@ -893,26 +893,42 @@ impl Memory {
         Ok(())
     }
 
-    /// The folders that have a memory in this store (a folder's file is named by a hash, so the folder is read from the
-    /// file). A file [`Memory::read`] refuses is left out; a store that can't be trusted is an error. Makes nothing.
-    pub fn folders(&self) -> Result<Vec<PathBuf>, MemoryError> {
+    /// The folders that have a memory in this store, and how many of its folder files can't be read. No folder notes yet:
+    /// nothing is made.
+    pub fn folders(&self) -> Result<(Vec<PathBuf>, usize), MemoryError> {
         let dir = self.dir.join("folders");
         match std::fs::symlink_metadata(&dir) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((vec![], 0)),
             Err(_) => return Err(Self::unsafe_at(&dir)),
             Ok(_) => {}
         }
-        let _l = self.hold(&Scope::Folder(PathBuf::new()))?; // checks `folders/` itself too
-        let entries = std::fs::read_dir(&dir).map_err(|_| Self::unsafe_at(&dir))?;
-        let folder_of = |file: PathBuf| {
-            // only to learn which folder it is; `read` below does every check of the file
-            std::fs::symlink_metadata(&file).ok().filter(|m| m.is_file() && m.len() <= FILE_BYTES)?;
-            let doc: Value = serde_json::from_str(&std::fs::read_to_string(&file).ok()?).ok()?;
-            let folder = PathBuf::from(doc["scope"]["folder"].as_str()?);
-            let scope = Scope::Folder(folder.clone());
-            (self.file(&scope) == file && !self.read(&scope).ok()?.is_empty()).then_some(folder)
-        };
-        Ok(entries.flatten().filter_map(|e| folder_of(e.path())).collect())
+        // no lock: a write renames a whole file into place
+        self.ready(&Scope::Folder(PathBuf::new()))?; // the store and `folders/` are private
+        let (mut folders, mut unreadable) = (Vec::new(), 0);
+        for entry in std::fs::read_dir(&dir).map_err(|_| Self::unsafe_at(&dir))? {
+            let file = entry.map_err(|_| Self::unsafe_at(&dir))?.path();
+            if file.extension().is_some_and(|e| e == "json") {
+                match self.folder_in(&file) {
+                    Ok(found) => folders.extend(found),
+                    Err(_) => unreadable += 1,
+                }
+            }
+        }
+        Ok((folders, unreadable))
+    }
+
+    /// The folder of one folder file, if it has a memory. The file is named by a hash, so the folder is read from the file:
+    /// the name must be that folder's, and [`Memory::read`] then checks the file like any read.
+    fn folder_in(&self, file: &Path) -> Result<Option<PathBuf>, MemoryError> {
+        let bad = || Self::unsafe_at(file);
+        std::fs::symlink_metadata(file).ok().filter(|m| m.is_file() && m.len() <= FILE_BYTES).ok_or_else(bad)?;
+        let doc: Value = std::fs::read_to_string(file).ok().and_then(|t| serde_json::from_str(&t).ok()).ok_or_else(bad)?;
+        let folder = PathBuf::from(doc["scope"]["folder"].as_str().ok_or_else(bad)?);
+        let scope = Scope::Folder(folder.clone());
+        if self.file(&scope) != file {
+            return Err(bad());
+        }
+        Ok((!self.read(&scope)?.is_empty()).then_some(folder))
     }
 
     /// The notes part for a new chat: all chats, plus `folder`'s in a folder chat. A store that can't be read adds
@@ -1077,7 +1093,7 @@ fn dev_claude_home(var: Option<std::ffi::OsString>, real: impl FnOnce() -> Optio
 //   `folder_refused`) and names its real path's notes
 // - `memory_add { folder?, text }`, `memory_edit { folder?, id, text }`, `memory_restore { folder?, text, at }`
 //   → [`Note`]; `memory_delete { folder?, id }`. Kinds: `memory_empty`, `memory_too_long`, `secret_detected`,
-//   `memory_full`, `memory_store_full`, `memory_not_found`, `memory_unsafe` (with `path`)
+//   `memory_full`, `memory_store_full`, `memory_not_found`, `memory_unsafe` (with `path`, the file's name only)
 // - `memory_preview { folder? }` → [`Preview`]: the notes a new chat there is told (the same function `thread/start` and
 //   a new Claude chat use) and each engine's own instruction file with its state (read-only)
 
@@ -1086,8 +1102,9 @@ use crate::bots::{DEFAULT_ID, Who};
 use std::sync::Arc;
 
 pub(crate) fn payload(e: &MemoryError) -> ErrorPayload {
+    // the file's name only, never where it is on this Mac (as `bots::payload`, I9)
     let path = match e {
-        MemoryError::Unsafe(p) => Some(p.to_string_lossy().into_owned()),
+        MemoryError::Unsafe(p) => p.file_name().map(|n| n.to_string_lossy().into_owned()),
         _ => None,
     };
     ErrorPayload { kind: e.kind(), message: e.message().into(), turn: None, chat: None, path, why: None, note: None }
@@ -1144,19 +1161,34 @@ pub async fn memory_delete(state: tauri::State<'_, Arc<Chats>>, folder: Option<S
     on_store(state.inner().clone(), folder, bot, move |m, scope| m.delete(scope, &id)).await
 }
 
+/// The most folders [`memory_folders`] names
+/// ponytail: a fixed cap, the rest are not listed; page it if anyone works in more
+const FOLDERS_MAX: usize = 100;
+
+#[derive(Debug, Serialize)]
+pub struct Folders {
+    /// Work folders (never a file of the store), sorted, each once
+    pub folders: Vec<PathBuf>,
+    /// Folder files of either store that can't be read, so whose folder is not known
+    pub unreadable: usize,
+}
+
 /// The folders the Memory page lists beside All chats and the bots: those with a memory (the owner's or the model's) that a
-/// chat may still work in. Work folders only, never a file of the store (a refused store is an error with no path). The notes
-/// themselves are read per scope with `memory_list`, so one broken scope never hides another. Not a model tool.
+/// chat may still work in. The notes are read per scope with `memory_list`, so one broken scope never hides another. It takes
+/// nothing from the screen and is not a model tool.
 #[tauri::command]
-pub async fn memory_folders(state: tauri::State<'_, Arc<Chats>>) -> Result<Vec<PathBuf>, ErrorPayload> {
+pub async fn memory_folders(state: tauri::State<'_, Arc<Chats>>) -> Result<Folders, ErrorPayload> {
     let chats = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let mut all = std::collections::BTreeSet::new();
+        let (mut all, mut unreadable) = (std::collections::BTreeSet::new(), 0);
         for store in [chats.memory(), chats.model_memory()].into_iter().flatten() {
-            all.extend(store.folders().map_err(|e| ErrorPayload { path: None, ..payload(&e) })?);
+            let (found, bad) = store.folders().map_err(|e| payload(&e))?;
+            all.extend(found);
+            unreadable += bad;
         }
-        all.retain(|f| matches!(f.to_str().map(|s| chats.memory_scope(Some(s), None)), Some(Ok(Scope::Folder(real))) if real == *f));
-        Ok(all.into_iter().collect())
+        // only a folder the guard passes, and as itself (not one that now leads somewhere else)
+        let allowed = |f: &PathBuf| matches!(f.to_str().map(|s| chats.memory_scope(Some(s), None)), Some(Ok(Scope::Folder(real))) if real == *f);
+        Ok(Folders { folders: all.into_iter().filter(allowed).take(FOLDERS_MAX).collect(), unreadable })
     })
     .await
     .map_err(|_| unavailable())?

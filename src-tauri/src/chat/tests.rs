@@ -1836,20 +1836,22 @@ fn memory_folders_are_the_folders_that_have_a_memory() {
     use crate::memory::Scope;
     let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));
     let t = TestApp::build(|data| {
-        for dir in ["project", "mine", "theirs", "empty", "gone", "broken"] {
+        for dir in ["project", "mine", "theirs", "empty", "gone", "broken", "linked", "moved"] {
             std::fs::create_dir_all(data.join(dir)).unwrap();
         }
         let ws = Workspace::for_tests(&folder.program(), data);
         let chats = Chats::with_workspace(&hub.program(), data.join("chats"), Some(ws)).with_memory(Memory::at(data)).with_model_memory(Memory::model_at(data));
         crate::app_with(mock_builder(), chats)
     });
-    let folders = || t.call("memory_folders", json!({})).map(|v| v.as_array().unwrap().iter().map(|f| PathBuf::from(f.as_str().unwrap())).collect::<Vec<_>>());
-    assert_eq!(folders().unwrap(), Vec::<PathBuf>::new(), "no store yet");
+    let folders = || t.call("memory_folders", json!({})).map(|v| (serde_json::from_value::<Vec<PathBuf>>(v["folders"].clone()).unwrap(), v["unreadable"].as_u64().unwrap()));
+    assert_eq!(folders().unwrap(), (vec![], 0));
+    assert!(!t.data.join("memory").exists() && !t.data.join("memory-model").exists(), "listing makes nothing");
     let at = |name: &str| std::fs::canonicalize(t.data.join(name)).unwrap();
     let (mine, theirs, empty, gone, broken) = (at("mine"), at("theirs"), at("empty"), at("gone"), at("broken"));
+    let (linked, moved) = (at("linked"), at("moved"));
     let (owner, model) = (Memory::at(&t.data), Memory::model_at(&t.data));
     owner.add(&Scope::All, "for every chat").unwrap();
-    for f in [&mine, &gone, &broken] {
+    for f in [&mine, &gone, &broken, &linked, &moved] {
         owner.add(&Scope::Folder(f.clone()), "a note").unwrap();
     }
     for f in [&mine, &theirs] {
@@ -1857,17 +1859,27 @@ fn memory_folders_are_the_folders_that_have_a_memory() {
     }
     let note = owner.add(&Scope::Folder(empty.clone()), "soon deleted").unwrap();
     owner.delete(&Scope::Folder(empty.clone()), &note.id).unwrap();
+    // refused by the guard: a folder that is gone, and one that is now a link to another
     std::fs::remove_dir(&gone).unwrap();
+    std::fs::remove_dir(&moved).unwrap();
+    std::os::unix::fs::symlink(&mine, &moved).unwrap();
+    // three files that are not believed: not JSON, a link, and a name that is not its folder's
     let files = t.data.join("memory").join("folders");
-    let file = std::fs::read_dir(&files).unwrap().map(|e| e.unwrap().path()).find(|p| std::fs::read_to_string(p).unwrap().contains("/broken\"")).unwrap();
-    std::fs::write(&file, "not json").unwrap();
-    // one folder once, sorted; not the emptied one, the removed one or the one whose file is broken
-    assert_eq!(folders().unwrap(), vec![mine.clone(), theirs.clone()]);
+    let of = |name: &str| std::fs::read_dir(&files).unwrap().map(|e| e.unwrap().path()).find(|p| std::fs::read_to_string(p).unwrap().contains(&format!("/{name}\""))).unwrap();
+    std::fs::copy(of("mine"), files.join(format!("{}.json", "0".repeat(64)))).unwrap();
+    let link = of("linked");
+    std::fs::rename(&link, t.data.join("elsewhere.json")).unwrap();
+    std::os::unix::fs::symlink(t.data.join("elsewhere.json"), &link).unwrap();
+    std::fs::write(of("broken"), "not json").unwrap();
+    // one folder once, sorted
+    assert_eq!(folders().unwrap(), (vec![mine.clone(), theirs.clone()], 3));
 
-    // a store that can't be trusted is told, with no path of the app's own files
+    // a store that can't be trusted is told by name, never where it is
     std::fs::set_permissions(&files, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let err = folders().unwrap_err();
-    assert_eq!((err["kind"].as_str(), err.get("path").filter(|p| !p.is_null())), (Some("memory_unsafe"), None));
+    assert_eq!((err["kind"].as_str(), err["path"].as_str()), (Some("memory_unsafe"), Some("folders")));
+    let err = t.call("memory_list", json!({ "folder": mine })).unwrap_err();
+    assert_eq!((err["kind"].as_str(), err["path"].as_str()), (Some("memory_unsafe"), Some("folders")));
 }
 
 /// S26 PR 3: one preview for every engine: the notes both are told, and each engine's own file with its state. A file the

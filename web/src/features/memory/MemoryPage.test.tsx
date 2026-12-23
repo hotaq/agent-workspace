@@ -220,6 +220,42 @@ describe("the one list", () => {
     expect(group("bot:trip")?.textContent).toContain("Window seat.");
   });
 
+  test("the sidebar's Try again: the page reads again what the refused file held back (I90)", async () => {
+    let broken = true;
+    const m = await mount({
+      model: { "bot:trip": [byBot("m1", "Window seat.")] },
+      on: { memory_list: () => {
+        if (broken) throw { kind: "bot_unsafe", path: "/sample/home/bots.json" };
+        return { notes: [], bytes: 0, limit: 8192 };
+      } },
+    }, { unsafe: "/sample/home/bots.json", bots: [] });
+    expect(host().textContent).toContain("The file is bots.json.");
+    broken = false;
+    // the sidebar read the bots again: only the props change, the page's own button was not pressed
+    await m.rerender({ unsafe: undefined, bots: [bot("trip", "Trip planner")] });
+    expect(host().textContent).not.toContain("The file is bots.json.");
+    expect(group("bot:trip")?.textContent).toContain("Window seat.");
+  });
+
+  for (const closer of ["Cancel", "Save", "Delete"]) {
+    test(`a double click on ${closer}, which closes the panel, keeps the focus where the first click put it`, async () => {
+      await mount({ own: { all: [note("a1", "Use metric units."), note("a2", "Reply in Thai.")] } });
+      await press(row("Use metric units."));
+      if (closer === "Save") await type("Use metres.");
+      await act(async () => { button(closer)!.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 })); });
+      expect(q("[data-panel]")).toBeNull();
+      // the second press lands on whatever is there now
+      const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true, detail: 2 });
+      await act(async () => { q(".col")!.dispatchEvent(down); });
+      expect(down.defaultPrevented).toBe(true);
+      // and a later double click on plain text selects it as usual
+      await act(async () => { q(".mem-head h2")!.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 })); });
+      const later = new MouseEvent("mousedown", { bubbles: true, cancelable: true, detail: 2 });
+      await act(async () => { q(".col")!.dispatchEvent(later); });
+      expect(later.defaultPrevented).toBe(false);
+    });
+  }
+
   // the button is gone before the lists are, and the bots' lists can be the last to answer
   for (const [name, props, cleared] of [
     ["an unreadable file", { unsafe: "/sample/home/bots.json", bots: [] }, { unsafe: undefined }],

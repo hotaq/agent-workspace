@@ -20,7 +20,7 @@ const BOT = { agent: "default", label: "Default" };
 
 function backend(initial = seed()) {
   const calls: [string, Record<string, unknown>][] = [];
-  const st = { notes: initial, rules: [] as { agent: string; kind: string; target: string; level: string }[], fail: new Map<string, unknown>(), unsafe: false, truncated: false, unread: false, next: 100, gone: null as N | null };
+  const st = { notes: initial, rules: [] as { agent: string; kind: string; target: string; level: string }[], fail: new Map<string, unknown>(), unsafe: false, truncated: false, unread: false, linked: false, next: 100, gone: null as N | null };
   const summary = (n: N) => ({ id: n.id, folder: n.folder, title: n.title, tags: n.tags, size: n.body.length, rev: String(n.rev) });
   const level = (n: N) => st.rules.find((r) => r.kind === "folder" && r.target === n.folder)?.level;
   const item = (n: N) => ({ ...summary(n), shared: n.shared, flagged: false, seenBy: n.shared && level(n) ? [{ agent: "default", level: level(n) }] : [] });
@@ -31,7 +31,7 @@ function backend(initial = seed()) {
       if (st.fail.has(cmd)) throw st.fail.get(cmd);
       const find = () => st.notes.find((n) => n.id === args.id)!;
       switch (cmd) {
-        case "note_list": return { notes: st.notes.map(item), bots: [BOT], bytes: 1, limit: 1000, truncated: st.truncated, unread: st.unread, accessUnsafe: st.unsafe } as T;
+        case "note_list": return { notes: st.notes.map(item), bots: [BOT], bytes: 1, limit: 1000, truncated: st.truncated, unread: st.unread, linked: st.linked, accessUnsafe: st.unsafe } as T;
         case "access_get": return { bots: [BOT], rules: st.rules, accessUnsafe: st.unsafe } as T;
         case "note_get": return { ...item(find()), body: find().body } as T;
         case "note_backlinks": return { linked: [], mentions: [] } as T;
@@ -1373,7 +1373,7 @@ describe("levels, an unread folder, and the way back", () => {
     b.st.fail.set("note_get", { kind: "note_unsafe", message: "x" });
     await open("Reply style");
     const banner = () => $(".notes-pane > .note-banner.bad");
-    expect(banner()!.querySelector("p")!.textContent).toBe("The Notes folder can’t be read right now.");
+    expect(banner()!.querySelector("p")!.textContent).toBe("This note can’t be read right now.");
     b.st.fail.delete("note_get");
     b.st.unread = false;
     b.st.notes = all;
@@ -1476,5 +1476,75 @@ describe("levels, an unread folder, and the way back", () => {
     await click(btn("Try again"));
     await flush();
     expect(document.activeElement).toBe($(".nl input"));
+  });
+});
+
+describe("an open or a list that comes late, and links", () => {
+  /** `cmd` answers only once the gate is opened */
+  const slow = (b: ReturnType<typeof backend>, cmd: string) => {
+    const gate = Promise.withResolvers<void>();
+    const orig = b.api.invoke;
+    b.api.invoke = async <T,>(c: string, a?: Record<string, unknown>) => { if (c === cmd) await gate.promise; return orig<T>(c, a); };
+    return gate;
+  };
+  const row = (title: string) => $$(".nrow").find((b) => b.querySelector(".t")?.textContent === title)!;
+
+  test("a failed open shows the focus ring when the row was pressed by keyboard, not by mouse", async () => {
+    const b = backend();
+    await mount(b.api);
+    b.st.fail.set("note_get", { kind: "note_unsafe", message: "x" });
+    await act(async () => { row("Reply style").dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 })); });
+    await flush();
+    expect((document.activeElement as HTMLElement).dataset.ring).toBe("off");
+    await act(async () => { row("Test commands").click(); }); // detail 0: Enter or Space
+    await flush();
+    expect(document.activeElement?.textContent).toBe("Try again");
+    expect((document.activeElement as HTMLElement).dataset.ring).toBe("on");
+  });
+
+  test("a slow open that fails leaves the focus in the search box being typed in", async () => {
+    const b = backend();
+    await mount(b.api);
+    const gate = slow(b, "note_get");
+    b.st.fail.set("note_get", { kind: "note_unsafe", message: "x" });
+    await open("Reply style");
+    $<HTMLInputElement>(".nl input")!.focus();
+    await act(async () => gate.resolve());
+    await flush();
+    expect($(".notes-pane > .note-banner.bad")).not.toBeNull();
+    expect(document.activeElement).toBe($(".nl input"));
+  });
+
+  test("a list that comes back late leaves the focus in the box being typed in", async () => {
+    const b = backend();
+    const all = b.st.notes;
+    b.st.unread = true;
+    b.st.notes = [];
+    await mount(b.api);
+    const gate = slow(b, "note_list");
+    await click(btn("Try again"));
+    await click(btn("New note"));
+    expect(document.activeElement).toBe($(".ed-title"));
+    b.st.unread = false;
+    b.st.notes = all;
+    await act(async () => gate.resolve());
+    await flush();
+    expect(document.activeElement).toBe($(".ed-title"));
+  });
+
+  test("notes that are links are said in a quiet line, with notes listed and with none", async () => {
+    const words = "Some notes are links. Thoth doesn’t open links.";
+    const b = backend();
+    b.st.linked = true;
+    await mount(b.api);
+    expect($(".nl [role=status]")!.textContent).toBe(words);
+    expect(btn("Try again")).toBeNull();
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    b.st.notes = [];
+    await mount(b.api);
+    expect($(".notes-empty [role=status]")!.textContent).toBe(words);
+    expect($("[role=alert]")).toBeNull();
+    expect(btn("Try again")).toBeNull();
   });
 });

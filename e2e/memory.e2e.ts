@@ -242,3 +242,35 @@ for (const width of [420, 1200]) {
     }
   });
 }
+
+// a refused leave from the chat list: the reason is on the page behind it
+test("420 px: words not saved keep Memory, and the chat list closes so \"Save or cancel\" is seen", async ({ page }) => {
+  await start(page, 420);
+  await openMemory(page, 420, { own: { all: [note("a", "Reply in Thai.")] } });
+  await page.locator(".mem-row").click();
+  const field = page.getByRole("textbox", { name: "Memory" });
+  await field.fill("Reply in English.");
+  await drawer(page, 420);
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.waitForTimeout(400); // the drawer's way out, for the picture
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/memory-refused-420.png` });
+  await expect(page.locator("nav.chats")).toHaveCount(0);
+  await expect(page.getByText("Save or cancel this one first.")).toBeVisible();
+  await expect(field).toBeFocused();
+  await expect(field).toHaveValue("Reply in English.");
+});
+
+test("420 px: a refused name keeps the bot's settings, and the chat list closes onto that field", async ({ page }) => {
+  await start(page, 420);
+  await drawer(page, 420);
+  await page.locator(".bot-row[data-bot=rev]").hover();
+  await page.getByRole("button", { name: "More for Review" }).click();
+  await page.getByRole("menuitem", { name: "Bot settings" }).click();
+  const name = page.locator("[data-field=name] input");
+  await name.fill("Default");
+  await page.keyboard.press("Meta+Backslash");
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await settle(page, "bot_save", false, { kind: "bot_name_taken" });
+  await expect(page.locator("nav.chats")).toHaveCount(0);
+  await expect(name).toBeFocused();
+});

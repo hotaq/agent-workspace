@@ -185,6 +185,7 @@ export function MemoryPage({ api, folder, chat, bot, fromSettings, bots, botsFai
   const main = useRef<HTMLElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
   const keyed = useRef(false); // the last press came from the keyboard
+  const fromPanel = useRef(false); // the last click was on a button that may take its panel away
   const failed = useRef(false); // a write just failed
   const retried = useRef<{ button: HTMLElement; showRing: boolean; back: boolean } | null>(null); // Try again on the whole page
   const held = useRef<Element | null>(null); // what had focus last inside the page
@@ -299,6 +300,8 @@ export function MemoryPage({ api, folder, chat, bot, fromSettings, bots, botsFai
     if (kind === "memory_not_allowed") void reload();
   };
 
+  const switchWords = (kind: string) => kind === "memory_unsafe" ? L.switchUnreadable : L.switchFailed;
+
   /** Another panel: an unchanged one closes, a changed one stays and says why */
   const open = (next: Panel, showRing: boolean) => {
     if (inFlight.current) return;
@@ -372,7 +375,7 @@ export function MemoryPage({ api, folder, chat, bot, fromSettings, bots, botsFai
       }
       move(rowId(p.key, p.store, note.id), showRing);
       setPanel(null);
-    }, (kind) => failPanel(kind, saved ? L.pinFailed : newText ? L.saveFailed : L.switchFailed));
+    }, (kind) => failPanel(kind, saved ? L.pinFailed : newText ? L.saveFailed : switchWords(kind)));
   };
   const save = (showRing: boolean) => {
     if (!panel || error?.dead) return;
@@ -429,7 +432,7 @@ export function MemoryPage({ api, folder, chat, bot, fromSettings, bots, botsFai
     const next = await api.invoke<Note>("memory_set_pinned", { ...scopeArgs(p.key), id: p.note.id, pinned: false });
     replace(p.key, p.store, p.note, next);
     setPanel({ ...p, note: next, pinned: false });
-  }, (kind) => failPanel(kind, L.switchFailed));
+  }, (kind) => failPanel(kind, switchWords(kind)));
 
   /** Try again: the button keeps focus while it runs; gone, focus goes to the first row it brought back */
   const after = (button: HTMLElement, showRing: boolean, first: () => HTMLElement | null | undefined) =>
@@ -444,22 +447,29 @@ export function MemoryPage({ api, folder, chat, bot, fromSettings, bots, botsFai
     after(button, showRing, () => main.current?.querySelector<HTMLElement>('[data-scope^="folder:"] li button'));
     setFolders(f);
   });
+  /** The folders and every list, read again */
+  const readAll = (back?: () => void) => Promise.all([readFolders(), Promise.all(keys.map(readPair))]).then(([f, pairs]) => {
+    if (!alive.current) return;
+    back?.();
+    setWriteUnsafe(undefined);
+    setFolders(f);
+    // added to what is there: a bot that came back while this ran has its own answer already
+    setLists((all) => ({ ...all, ...Object.fromEntries(keys.map((k, i) => [k, pairs[i]!])) }));
+  });
+  // the sidebar's Try again read the bot file: what this page was refused for it is asked again (I90)
+  const refused = useRef(unsafe);
+  useEffect(() => {
+    const before = refused.current;
+    refused.current = unsafe;
+    if (before !== undefined && unsafe === undefined) void readAll();
+  }, [unsafe]); // eslint-disable-line react-hooks/exhaustive-deps
   const retryAll = (button: HTMLElement, showRing: boolean) => {
     const again = { button, showRing, back: false as boolean };
     retried.current = again;
     // what left the page is forgotten, so it is asked again if it comes back
     for (const k of asked.current) if (!keys.includes(k)) asked.current.delete(k);
     setLists((all) => Object.fromEntries(Object.entries(all).filter(([k]) => keys.includes(k))));
-    void reload()
-      .then(() => Promise.all([readFolders(), Promise.all(keys.map(readPair))]))
-      .then(([f, pairs]) => {
-        if (!alive.current) return;
-        again.back = true;
-        setWriteUnsafe(undefined);
-        setFolders(f);
-        // added to what is there: a bot that came back while this ran has its own answer already
-        setLists((all) => ({ ...all, ...Object.fromEntries(keys.map((k, i) => [k, pairs[i]!])) }));
-      });
+    void reload().then(() => readAll(() => { again.back = true; }));
   };
 
   useEffect(() => {
@@ -500,7 +510,7 @@ export function MemoryPage({ api, folder, chat, bot, fromSettings, bots, botsFai
     } else if (at === document.body && close.current) focusWithDeferredRing(close.current, { showRing: again.showRing });
   });
   useLayoutEffect(() => {
-    if (!focus.current) return;
+    if (!focus.current || behind) return; // an inert page takes no focus: it waits for the chat list to close
     const { find, showRing } = focus.current;
     focus.current = null;
     // never the page itself
@@ -655,7 +665,7 @@ export function MemoryPage({ api, folder, chat, bot, fromSettings, bots, botsFai
     <main ref={main} onMouseDownCapture={(event) => {
       // the second press of a double click often lands on a blank part: focus stays in the panel
       const inPanel = document.activeElement?.closest("[data-panel]");
-      if (event.detail > 1 && inPanel && !(event.target as Element).closest("textarea,select")) event.preventDefault();
+      if (event.detail > 1 && (inPanel || fromPanel.current) && !(event.target as Element).closest("textarea,select")) event.preventDefault();
     }} onKeyDownCapture={(event) => {
       keyed.current = true;
       if (event.key === "Enter" && event.repeat) { event.preventDefault(); event.stopPropagation(); }
@@ -663,6 +673,7 @@ export function MemoryPage({ api, folder, chat, bot, fromSettings, bots, botsFai
       const at = event.target as Element;
       if (event.detail > 1 && at.closest("li,[data-panel]")) { event.preventDefault(); event.stopPropagation(); return; }
       keyed.current = event.detail === 0;
+      fromPanel.current = !!(event.detail && at.closest("[data-panel] button, .mem-gone button"));
       // WebKit leaves a clicked button unfocused, and Esc only works from inside the page
       const pressed = event.detail && at.closest<HTMLElement>("[data-panel] button");
       if (pressed) focusWithDeferredRing(pressed);

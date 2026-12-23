@@ -133,6 +133,8 @@ pub struct Listing {
     pub truncated: bool,
     /// The last index could not see into something (a link, a folder or file that would not open): notes may be missing
     pub unread: bool,
+    /// Some notes are links, which are never opened (I85)
+    pub linked: bool,
     /// `access.json` was refused (see [`NotesError::AccessUnsafe`])
     pub access_unsafe: bool,
 }
@@ -281,7 +283,7 @@ impl Notes {
         let (access, secret, bots) = (self.access(), v.secret_ids(), self.bots());
         let notes: Vec<NoteItem> = v.owner_list().into_iter().map(|s| Self::item(&access, &bots, &secret, s)).collect();
         let bytes = notes.iter().map(|n| n.summary.size).sum();
-        Ok(Listing { notes, bots, bytes, limit: crate::vault::VAULT_BYTES, truncated: v.truncated(), unread: v.unread(), access_unsafe: self.access_unsafe })
+        Ok(Listing { notes, bots, bytes, limit: crate::vault::VAULT_BYTES, truncated: v.truncated(), unread: v.unread(), linked: v.linked(), access_unsafe: self.access_unsafe })
     }
 
     pub fn get(&self, id: &str) -> Result<NoteFull, NotesError> {

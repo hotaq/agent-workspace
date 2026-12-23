@@ -47,6 +47,21 @@ describe("the \"Read this first\" switch", () => {
     expect(host().textContent).not.toContain("ignored");
     expect(q("textarea")).not.toBeNull();
   });
+
+  test("when the memory file can't be read, it says so, for the switch of the panel and of a memory to check", async () => {
+    const unreadable = () => { throw { kind: "memory_unsafe", message: "ignored" }; };
+    const words = "The memory file can’t be read right now. Nothing was changed.";
+    await mount({ model: { all: [byBot("m1", "Window seat."), { ...web, pinned: true }] }, on: { memory_set_pinned: unreadable } });
+    await press(row("Window seat."));
+    await press(sw());
+    await press(button("Save"));
+    expect(q(".mem-panel")!.textContent).toContain(words);
+    await press(button("Cancel"));
+    await press(row("Run pnpm seed"));
+    await press(sw());
+    expect(q(".mem-panel")!.textContent).toContain(words);
+    expect(sw()!.getAttribute("aria-checked")).toBe("true");
+  });
 });
 
 describe("a memory that waits for a check", () => {

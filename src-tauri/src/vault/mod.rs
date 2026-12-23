@@ -194,6 +194,8 @@ struct Index {
     skipped: HashSet<String>,
     /// one of them is more than a link to a plain file (which hides no note), so the list lacks a note that is there
     lacks: bool,
+    /// one of them is only a link to a plain file: never opened, so the owner is told (I85)
+    linked: bool,
     /// a folder could not be opened or listed to its end, or is a link (never followed), or an entry's kind could not be
     /// told, so which ids are there is not known
     unopened: bool,
@@ -745,6 +747,7 @@ impl Vault {
             }
             // collected anew, so a full list does not keep room for every id it saw
             next.lacks = walk.real.iter().any(|id| !next.notes.contains_key(id));
+            next.linked = walk.seen.iter().any(|id| !walk.real.contains(id) && !next.notes.contains_key(id));
             next.skipped = walk.seen.into_iter().filter(|id| !next.notes.contains_key(id)).collect();
             *index = next;
             self.ready.store(true, Ordering::Release);
@@ -1064,6 +1067,11 @@ impl Vault {
     pub fn unread(&self) -> bool {
         let index = self.index.lock().unwrap_or_else(|e| e.into_inner());
         index.unopened || index.lacks
+    }
+
+    /// Whether the last read saw a note that is only a link, which is never opened
+    pub fn linked(&self) -> bool {
+        self.index.lock().unwrap_or_else(|e| e.into_inner()).linked
     }
 
     /// Whether a note is not in the list though its file may be there, so who may see it cannot be checked

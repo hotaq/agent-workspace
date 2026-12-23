@@ -77,9 +77,10 @@ So the promise is "nothing it can call can act", not "no tool is offered". PR 2 
 - **v1 changes memory only.** A note on a card has "Open note", no delete and no merge (decision 1).
 - The model reads every item in one request, so **any `draft` may hold text from any item sent in that run**.
 - Merge: two memories in the same scope. One click keeps one of the two texts, the one the owner picks, unchanged in its own store with
-  its own tag, and deletes the other (pinned if either was). Conflict "Keep A" deletes the other memory. Stale: delete or edit the memory.
+  its own tag, and deletes the other. The deleted one's pin moves over only to an untagged memory: pinning a tagged one asks first (`S32-pin-memory.md`). Conflict "Keep A" deletes the other memory. Stale: delete or edit the memory.
 - One click saves a `draft` only when everyone who would read the new memory can already read **every item sent in the run**, on
   either engine (a bot can change engine later). A run that sent a note with an engine limit offers no such click.
+  Readers of All chats include every chat in `chat_narrow` (`vault/access.rs:124`).
   Otherwise the card has "Edit…" only: the owner picks the scope, starting at the narrowest, and sees the full text before saving.
 - A `draft` the owner did not change goes to the model store (`add_model`, chat id `links`), also when saved from "Edit…", and gets
   the "from file or web" tag if the run sent any note or tagged memory. It is the owner's only once the owner changes the text, and the
@@ -111,7 +112,7 @@ Memory has no revision number, so Thoth compares the whole record.
 - [ ] L1 A test with seeded data shows the prompt holds no unshared note, no other-engine bot memory, no work-folder memory and no secret-like text.
 - [ ] L2 Two bots' memories are never on one card.
 - [ ] L3 A run changes no file under the app data folder (compare before and after).
-- [ ] L4 Codex and Claude run with the flags above; a fake engine that offers a tool, emits a tool item or reports a second model request makes the run fail with nothing shown.
+- [ ] L4 Codex and Claude run with the flags above; a fake engine that emits a tool item or reports a second model request (for Claude also: offers a tool) makes the run fail with nothing shown.
 - [ ] L5 Unknown ref, unknown type, too long text, secret-like draft, non-JSON and oversized replies are refused as above.
 - [ ] L6 Apply on a changed source writes nothing. Undo after an edit elsewhere writes nothing and says why. A merge is never half undone.
 - [ ] L7 No one-click save puts a `draft` where a bot or engine cannot read every item sent in the run. Test: a `draft` holding a
@@ -150,7 +151,7 @@ Built app, sample home, fake `codex` and `claude` that record what they receive.
 ## Real calls (at most 3, none before PR 2)
 Each uses the owner's usage limit; the team lead says go before each. Sample data only.
 
-1. Codex, PR 2: reply fits the schema, no tool item, input tokens recorded.
+1. Codex, PR 2: reply fits the schema, no tool item, input tokens recorded, one usage report for the one reply.
 2. Claude, PR 2: init lists empty, reply parses, no session file left.
 3. PR 4, built app, one full run with a change and an Undo. Also the spare for a fix.
 
@@ -172,6 +173,7 @@ Each uses the owner's usage limit; the team lead says go before each. Sample dat
 | Reviewer | Result | Commit | Link |
 |---|---|---|---|
 | Security | changes asked: draft scope, draft store, Codex's own `AGENTS.md` | 3f6e3b8 | internal report |
+| Security | pass | 70f61d9 | internal report |
 
 ## Log
 - 2026-12-23: created (draft). Tool list checked with a fake model, see question b.

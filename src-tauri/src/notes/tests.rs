@@ -283,8 +283,16 @@ fn an_undo_under_the_old_id_never_writes_over_a_file() {
     assert_eq!(n.restore(&a.id).unwrap_err(), NotesError::Vault(VaultError::Conflict));
     assert!(fs::symlink_metadata(&here).unwrap().is_symlink());
     fs::remove_file(&here).unwrap();
+    // the very same bytes there and in another folder too: an id on two files is not taken, and both stay
+    let other = d.0.join(format!("notes/{}.md", a.id));
+    for p in [&here, &other] {
+        fs::write(p, &bytes).unwrap();
+        fs::set_permissions(p, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    assert_eq!(n.restore(&a.id).unwrap_err(), NotesError::Vault(VaultError::Conflict));
+    assert_eq!((fs::read(&here).unwrap(), fs::read(&other).unwrap()), (bytes.clone(), bytes.clone()));
+    fs::remove_file(&other).unwrap();
     // the very same bytes there, as after a try that wrote the file and then failed: the note is back
-    fs::write(&here, &bytes).unwrap();
     assert_eq!(n.restore(&a.id).unwrap().id, a.id);
     assert_eq!(fs::read(&here).unwrap(), bytes);
     assert_eq!(n.list(true).unwrap().notes.len(), 1);

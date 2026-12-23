@@ -114,7 +114,10 @@ pub(super) fn safe_args(user_mcp: &[String]) -> Vec<String> {
     for setting in [
         "sandbox_mode=\"read-only\"", "approval_policy=\"never\"", "web_search=\"disabled\"", "notify=[]", "hooks={}",
         "allow_login_shell=false", "history.persistence=\"none\"", "check_for_update_on_startup=false",
-    ] {
+    ]
+    .into_iter()
+    .chain(NO_SUB_AGENTS)
+    {
         args.extend(["-c".into(), setting.into()]);
     }
     for name in user_mcp {
@@ -123,13 +126,13 @@ pub(super) fn safe_args(user_mcp: &[String]) -> Vec<String> {
     args
 }
 
-/// Checks a `config/read` result: every feature in [`FEATURES_OFF`] is off, and returns the MCP servers
-/// that are still on. Anything not shaped as expected stops the call.
+/// Checks a `config/read` result: every feature in [`FEATURES_OFF`] is off and [`NO_SUB_AGENTS`] holds, and returns
+/// the MCP servers that are still on. Anything not shaped as expected stops the call.
 /// (`features` and `mcp_servers` are extra keys of `Config` in the 0.169.0 schema; the version check keeps this honest.)
 pub(super) fn check_config(read: &Value) -> Result<Vec<String>, CodexError> {
     let config = read["config"].as_object().ok_or(CodexError::Protocol("config/read without a config object"))?;
     let features = config.get("features").and_then(Value::as_object).ok_or(CodexError::Protocol("config without features"))?;
-    if FEATURES_OFF.iter().any(|f| features.get(*f) != Some(&json!(false))) {
+    if !FEATURES_OFF.iter().all(|f| feature_off(features, f)) || !no_sub_agents(&read["config"]) {
         return Err(CodexError::Unsafe("a Codex feature (hooks or a tool) could not be turned off"));
     }
     let servers = match config.get("mcp_servers") {

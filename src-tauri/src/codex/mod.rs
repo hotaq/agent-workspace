@@ -7,9 +7,9 @@
 //! Safety: Codex runs in a private empty folder with a read-only sandbox and approval policy `never`: a new temp
 //! folder for [`Conversation::start`], and the app's one chats folder for a [`Hub`] (S8, checked by [`app_folder`]).
 //! Its hooks and its shell, exec, code-mode, shell-snapshot, browser, computer-use, image, plugin,
-//! app and web-search tools are off, and every MCP server from the user's Codex config is turned
-//! off; the effective config is read back and checked before a thread starts. Any approval request
-//! that still arrives is declined. The sign-in stays with Codex: this module never reads or writes
+//! app, web-search and view-image tools are off, a chat cannot start a sub-agent, and every MCP server from
+//! the user's Codex config is turned off; the effective config is read back and checked before a thread starts.
+//! Any approval request that still arrives is declined. The sign-in stays with Codex: this module never reads or writes
 //! its auth files, never reads its stderr, and never puts text from Codex into an error.
 
 #[cfg(any(target_os = "macos", test))]
@@ -64,14 +64,33 @@ const STEER_ID_WAIT: Duration = Duration::from_secs(2);
 pub const STEER_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Codex features we turn off; `config/read` must report each one as `false` before a thread starts.
-const FEATURES_OFF: [&str; 15] = [
+const FEATURES_OFF: [&str; 18] = [
     "hooks", // hooks run commands, and Codex also loads them from hooks.json
     "shell_tool", "unified_exec", "code_mode_host",
     "shell_snapshot", // starts the user's login shell to copy its environment
     "browser_use", "browser_use_external", "computer_use", "in_app_browser", "image_generation",
     "plugins", "remote_plugin", "apps", "tool_suggest",
     "memories",
+    "view_image", // a text chat has no files to look at
+    "multi_agent", "multi_agent_v2",
 ];
+
+/// Codex offers its sub-agent tools to some models whatever the `multi_agent` features say. `agents.enabled=false`
+/// takes the tools away, and room for one thread (the chat itself) refuses a spawn if they are offered anyway.
+/// Text and folder chats both pass these.
+pub(crate) const NO_SUB_AGENTS: [&str; 2] = ["agents.enabled=false", "features.multi_agent_v2.max_concurrent_threads_per_session=1"];
+
+/// `config/read` shows that [`NO_SUB_AGENTS`] was taken
+pub(crate) fn no_sub_agents(config: &Value) -> bool {
+    config["agents"]["enabled"] == false && config["features"]["multi_agent_v2"]["max_concurrent_threads_per_session"] == 1
+}
+
+/// `config/read` shows the feature off. `multi_agent_v2` reads back as a table, because it also carries the limit.
+pub(crate) fn feature_off(features: &serde_json::Map<String, Value>, name: &str) -> bool {
+    let value = features.get(name);
+    let value = if name == "multi_agent_v2" { value.and_then(|v| v.get("enabled")) } else { value };
+    value == Some(&json!(false))
+}
 
 /// Errors never carry text from Codex (it could hold account details): only our own words,
 /// a JSON-RPC error code, or a short error code checked to be plain letters.

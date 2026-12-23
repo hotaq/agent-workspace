@@ -74,6 +74,8 @@ fn the_folder_process_turns_codexs_own_barrier_on() {
     }
     assert!(!args.contains("--disable request_permissions_tool") && !args.contains("--disable shell_tool") && !args.contains("--disable code_mode_host "));
     assert!(args.contains("-c features.request_permissions_tool=true"));
+    assert!(args.contains("-c agents.enabled=false") && args.contains("-c features.multi_agent_v2.max_concurrent_threads_per_session=1"));
+    assert!(!args.contains("view_image"), "a folder chat opens pictures, inside the profile's limits");
     assert!(args.contains("approval_policy={granular={sandbox_approval=false, rules=false, skill_approval=false, request_permissions=true, mcp_elicitations=true}}"));
     assert!(args.contains("default_permissions=\"aw_folder\""));
     assert!(args.contains(r#""/Users/a/.ssh"="deny""#) && args.contains(r#""/Users/a/we\"ird"="deny""#));
@@ -330,6 +332,7 @@ fn good_config() -> Value {
         features.insert(f.into(), json!(false));
     }
     features.insert(FEATURE_ON.into(), json!(true));
+    features.insert("multi_agent_v2".into(), json!({ "enabled": false, "max_concurrent_threads_per_session": 1 }));
     json!({
         "config": {
             "approval_policy": granular(), "approvals_reviewer": "user", "web_search": "cached", "project_doc_max_bytes": 0,
@@ -338,7 +341,7 @@ fn good_config() -> Value {
             "history": { "persistence": "none", "max_bytes": null },
             "permissions": { PROFILE: { "description": null, "extends": ":workspace", "workspace_roots": null, "filesystem": fs, "network": network } },
             "sandbox_workspace_write": { "network_access": false, "writable_roots": [], "exclude_slash_tmp": true, "exclude_tmpdir_env_var": true },
-            "features": features,
+            "features": features, "agents": { "enabled": false },
             "mcp_servers": { "demo": { "command": "demo-mcp", "enabled": true, "default_tools_approval_mode": "prompt", "env_vars": ["DEMO_TOKEN"],
                                        "tools": { "echo": { "approval_mode": "prompt" } } } },
         },
@@ -379,6 +382,10 @@ fn the_config_check_fails_closed() {
         ("network in the legacy keys", Box::new(|c| c["config"]["sandbox_workspace_write"]["network_access"] = json!(true))),
         ("a feature on", Box::new(|c| c["config"]["features"]["exec_permission_approvals"] = json!(true))),
         ("a feature missing", Box::new(|c| { c["config"]["features"].as_object_mut().unwrap().remove("goals"); })),
+        ("sub-agents on", Box::new(|c| c["config"]["features"]["multi_agent_v2"]["enabled"] = json!(true))),
+        ("room for a sub-agent", Box::new(|c| c["config"]["features"]["multi_agent_v2"]["max_concurrent_threads_per_session"] = json!(2))),
+        ("no thread limit", Box::new(|c| c["config"]["features"]["multi_agent_v2"] = json!(false))),
+        ("sub-agent tools on", Box::new(|c| c["config"]["agents"]["enabled"] = json!(true))),
         ("the permission tool off", Box::new(|c| c["config"]["features"][FEATURE_ON] = json!(false))),
         ("a project layer in use", Box::new(|c| c["layers"][1]["disabledReason"] = Value::Null)),
         ("no layers", Box::new(|c| c["layers"] = Value::Null)),
@@ -1860,4 +1867,106 @@ fn i84_a_bots_folder_chat_does_not_start_while_a_server_stays_on() {
     assert!(matches!(started, Err(CodexError::Unsafe(_))));
     assert!(fake.requests("thread/start").is_empty());
     fake.assert_none_running();
+}
+
+// ---- the real Codex with a model on loopback: no sign-in, no real call ----
+
+/// Answers each chat's first request with `calls` and the next with plain text; returns the port and every request body.
+fn fake_model(calls: Value) -> (u16, Arc<Mutex<Vec<String>>>) {
+    use std::io::{BufRead, Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let seen = Arc::<Mutex<Vec<String>>>::default();
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut r = std::io::BufReader::new(stream);
+            let (mut first, mut line, mut len) = (String::new(), String::new(), 0);
+            let _ = r.read_line(&mut first);
+            while r.read_line(&mut line).is_ok_and(|n| n > 0) && line != "\r\n" {
+                if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    len = v.trim().parse().unwrap_or(0);
+                }
+                line.clear();
+            }
+            let mut body = vec![0; len];
+            let _ = r.read_exact(&mut body);
+            let body = String::from_utf8_lossy(&body).into_owned();
+            let mut events = String::new();
+            let status = if first.starts_with("POST /v1/responses") {
+                let items = if body.contains("function_call_output") {
+                    json!([{ "type": "message", "role": "assistant", "id": "msg", "content": [{ "type": "output_text", "text": "done" }] }])
+                } else {
+                    calls.clone()
+                };
+                let usage = json!({ "input_tokens": 1, "output_tokens": 1, "total_tokens": 2, "input_tokens_details": { "cached_tokens": 0 }, "output_tokens_details": { "reasoning_tokens": 0 } });
+                let mut all = vec![json!({ "type": "response.created", "response": { "id": "r" } })];
+                all.extend(items.as_array().unwrap().iter().map(|item| json!({ "type": "response.output_item.done", "item": item })));
+                all.push(json!({ "type": "response.completed", "response": { "id": "r", "usage": usage } }));
+                for e in all {
+                    events += &format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap());
+                }
+                log.lock().unwrap().push(body);
+                "200 OK"
+            } else {
+                "404 Not Found"
+            };
+            let _ = write!(r.get_mut(), "HTTP/1.1 {status}\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{events}", events.len());
+        }
+    });
+    (port, seen)
+}
+
+/// The real Codex 0.169.0 refuses a sub-agent in both kinds of chat, and view-image in a text chat, even when the
+/// user's own config turns everything on. Its home is a temporary folder, its model is on loopback and its proxy
+/// is a closed port. Run by hand: `cargo test real_codex_refuses -- --ignored`.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "needs the real codex 0.169.0"]
+fn real_codex_refuses_the_unused_tools() {
+    let root = Root::new();
+    let (home, codex_home) = (root.0.join("home"), root.0.join("codex-home"));
+    std::fs::create_dir_all(&codex_home).unwrap();
+    let picture = home.join(".ssh/picture.png");
+    std::fs::write(&picture, b"\x89PNG\r\n\x1a\n").unwrap();
+    let call = |id: &str, name: &str, args: Value| json!({ "type": "function_call", "id": format!("fc_{id}"), "call_id": id, "name": name, "arguments": args.to_string() });
+    let mut spawn = call("spawn", "spawn_agent", json!({ "message": "hi", "task_name": "sub" }));
+    spawn["namespace"] = json!("collaboration");
+    let (port, seen) = fake_model(json!([call("image", "view_image", json!({ "path": picture })), spawn]));
+    let config = format!(
+        "model = \"gpt-5.6-sol\"\nmodel_provider = \"fake\"\n\
+         [features]\nview_image = true\nmulti_agent = true\n\
+         [features.multi_agent_v2]\nenabled = true\nmax_concurrent_threads_per_session = 6\n[agents]\nenabled = true\n\
+         [model_providers.fake]\nname = \"fake\"\nbase_url = \"http://127.0.0.1:{port}/v1\"\nwire_api = \"responses\"\nrequires_openai_auth = false\n"
+    );
+    std::fs::write(codex_home.join("config.toml"), config).unwrap();
+    let program = root.0.join("codex-offline");
+    let script = format!(
+        "#!/bin/sh\nexport HOME='{}' CODEX_HOME='{}' HTTP_PROXY=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9 ALL_PROXY=http://127.0.0.1:9 NO_PROXY=127.0.0.1,localhost\nexec codex \"$@\"\n",
+        home.display(),
+        codex_home.display()
+    );
+    std::fs::write(&program, script).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let program = program.to_str().unwrap();
+    let time = Duration::from_secs(60);
+    // what the model was told about its two calls
+    let results = || {
+        let requests = std::mem::take(&mut *seen.lock().unwrap());
+        assert_eq!(requests.len(), 2, "a sub-agent would ask the model too");
+        requests[1].clone()
+    };
+
+    let text = crate::codex::Conversation::start(program, time).expect("a text chat");
+    assert_eq!(text.send("go", time, |_| {}).expect("a text turn"), "done");
+    let told = results();
+    assert!(told.contains("unsupported call: view_image") && told.contains("unsupported call: collaborationspawn_agent"), "{told}");
+    drop(text);
+
+    let ws = Workspace::with(program, root.guard(), FolderRecord::at(&root.0.join("data")));
+    let chat = ws.new_chat(&root.project(), time, &StartHandle::default(), |_| String::new()).expect("a folder chat");
+    assert_eq!(chat.conversation.send("go", time, |_| {}).expect("a folder turn"), "done");
+    let told = results();
+    // view-image stays for a folder chat, and the profile still closes the denied places to it
+    assert!(told.contains("unsupported call: collaborationspawn_agent") && told.contains("Operation not permitted"), "{told}");
 }

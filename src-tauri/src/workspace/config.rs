@@ -1,6 +1,7 @@
 //! The folder process's settings: the permission profile, the features turned off, the arguments and environment, and the checks of what Codex reads back.
 
 use super::*;
+use crate::codex::{feature_off, no_sub_agents, NO_SUB_AGENTS};
 
 /// The permission profile every folder chat runs with
 pub const PROFILE: &str = "aw_folder";
@@ -147,6 +148,7 @@ pub(super) fn folder_args(deny: &[PathBuf], mcp: &Mcp) -> Vec<String> {
     .map(String::from)
     .to_vec();
     settings.push(format!("features.{FEATURE_ON}=true"));
+    settings.extend(NO_SUB_AGENTS.map(String::from));
     settings.push(format!("default_permissions=\"{PROFILE}\""));
     settings.push(profile_toml(deny));
     settings.extend(mcp.names.iter().map(|name| format!("mcp_servers.{name}.default_tools_approval_mode=\"prompt\"")));
@@ -239,7 +241,7 @@ pub(super) fn check_folder_config(read: &Value, deny: &[PathBuf], forced: Option
         return Err(CodexError::Unsafe("Codex did not take the folder chat settings"));
     }
     let features = get("features").as_object().ok_or(CodexError::Protocol("config without features"))?;
-    if FEATURES_OFF.iter().any(|f| features.get(*f) != Some(&json!(false))) || features.get(FEATURE_ON) != Some(&json!(true)) {
+    if !FEATURES_OFF.iter().all(|f| feature_off(features, f)) || !no_sub_agents(&read["config"]) || features.get(FEATURE_ON) != Some(&json!(true)) {
         return Err(CodexError::Unsafe("a Codex feature could not be set for folder chats"));
     }
     for layer in read["layers"].as_array().ok_or(CodexError::Protocol("config/read without layers"))? {

@@ -430,11 +430,16 @@ fn dirs_at(root: &OwnedFd, parts: &[String], create: bool) -> io::Result<OwnedFd
 }
 
 /// [`dirs_at`] with `create`, for a new note: a folder that exists with the same name in NFC and any case (APFS does not
-/// tell them apart) is used under its name on disk, so the index and a rule see the same name before and after a reindex
-fn make_dirs(root: &OwnedFd, parts: &[String]) -> io::Result<(OwnedFd, Vec<String>)> {
-    let (mut cur, mut disk) = (root.try_clone()?, vec![]);
+/// tell them apart) is used under its name on disk, so the index and a rule see the same name before and after a reindex.
+/// No folder is made after a listing that broke off.
+fn make_dirs(v: &Vault, parts: &[String]) -> io::Result<(OwnedFd, Vec<String>)> {
+    let (mut cur, mut disk) = (v.root.try_clone()?, vec![]);
     for part in parts {
-        let same = names(&cur)?.0.into_iter().filter(|(n, k)| matches!(*k, libc::DT_DIR | libc::DT_UNKNOWN) && fold(n) == fold(part)).map(|(n, _)| n);
+        let (list, whole) = v.listed(&cur)?;
+        if !whole {
+            return Err(io::Error::other("the listing broke off")); // the folder may be there under another spelling
+        }
+        let same = list.into_iter().filter(|(n, k)| matches!(*k, libc::DT_DIR | libc::DT_UNKNOWN) && fold(n) == fold(part)).map(|(n, _)| n);
         let name = same.min_by_key(|n| nfc(n) != *part).unwrap_or_else(|| part.clone());
         cur = dirs_at(&cur, std::slice::from_ref(&name), true)?;
         disk.push(name);
@@ -766,9 +771,8 @@ impl Vault {
         }
     }
 
-    /// Folders and files in name order, so what a cap leaves out is the same every time. Hidden names, links, other
-    /// owners, files with more than one link and files that are not `<id>.md` are skipped.
-    fn walk(&self, dir: &OwnedFd, parts: &mut Vec<String>, w: &mut Walk, cache: &HashMap<String, Arc<Entry>>) -> io::Result<()> {
+    /// [`names`], with the tests' switches
+    fn listed(&self, dir: &OwnedFd) -> io::Result<(Vec<(String, u8)>, bool)> {
         #[allow(unused_mut)]
         let (mut list, mut whole) = names(dir)?;
         #[cfg(test)]
@@ -780,6 +784,13 @@ impl Vault {
                 list.iter_mut().for_each(|e| e.1 = libc::DT_UNKNOWN);
             }
         }
+        Ok((list, whole))
+    }
+
+    /// Folders and files in name order, so what a cap leaves out is the same every time. Hidden names, links, other
+    /// owners, files with more than one link and files that are not `<id>.md` are skipped.
+    fn walk(&self, dir: &OwnedFd, parts: &mut Vec<String>, w: &mut Walk, cache: &HashMap<String, Arc<Entry>>) -> io::Result<()> {
+        let (list, whole) = self.listed(dir)?;
         w.unopened |= !whole;
         for (name, kind) in list {
             if name.starts_with('.') {
@@ -930,7 +941,7 @@ impl Vault {
         let (title, text) = (title.trim(), compose(title.trim(), tags, body));
         self.check(&index, None, title, tags, body, text.len() as u64)?;
         let id = format!("n_{}", crate::workspace::approvals::nonce().ok_or(VaultError::Io)?);
-        let (dir, parts) = make_dirs(&self.root, &parts).map_err(|_| VaultError::Unsafe)?;
+        let (dir, parts) = make_dirs(self, &parts).map_err(|_| VaultError::Unsafe)?;
         write_at(&dir, &format!("{id}.md"), text.as_bytes()).map_err(|_| VaultError::Io)?;
         let e = entry(&id, parts, text.as_bytes()).ok_or(VaultError::Io)?;
         let summary = e.summary.clone();
@@ -1011,7 +1022,7 @@ impl Vault {
             return Ok(summary);
         }
         let parts: Vec<String> = g.dirs.iter().map(|d| nfc(d)).collect();
-        let (dir, disk) = make_dirs(&self.root, &parts).map_err(|_| VaultError::Unsafe)?;
+        let (dir, disk) = make_dirs(self, &parts).map_err(|_| VaultError::Unsafe)?;
         let e = entry(&g.next, disk, &g.bytes).ok_or(VaultError::Io)?;
         write_at(&dir, &format!("{}.md", g.next), &g.bytes).map_err(|_| VaultError::Io)?;
         let summary = e.summary.clone();

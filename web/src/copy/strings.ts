@@ -303,7 +303,7 @@ export const T = {
       title: "Work folder: Default’s own, in ~/Thoth/Bots",
       sub: "In ~/Thoth/Bots. Made when you send the first message.",
       place: "Default’s own folder in ~/Thoth/Bots",
-      mcp: "It can also use the MCP servers you added, and asks you before it uses a tool.",
+      mcp: "It can also use the MCP servers from your Codex setup, and asks you before it uses a tool.",
       later: "The folder is made when you send the first message.",
       /** The line when the bot's own folder could not be made or used; `why`: one of the sentences below */
       skipped: (bot: string, why: string) => `Couldn’t use ${bot}’s folder, so this chat has no folder. ${why}`,

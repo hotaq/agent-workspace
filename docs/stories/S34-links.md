@@ -5,8 +5,8 @@ Status: draft · Owner: Dev · PR: — · Plan step: after S33
 The owner can press one button, see which memories and notes say the same thing, disagree or are out of date,
 and fix a memory or a note with changes that can be undone. The model only suggests. The owner decides.
 
-Design: direction B (cards with a small map), `docs/design/S34-graph/spec.md` on `uxui/s34-graph-mocks` @ b89d523f.
-That spec predates the rules below for notes and for a suggested text; where they differ, this story wins until the spec is updated.
+Design: direction B (cards with a small map), `docs/design/S34-graph/spec.md` on `uxui/s34-graph-mocks` @ 485c6054.
+Where they differ, this story wins on what is written and who can read it.
 Code references below are to `src-tauri/src/` on main @ 7e38dbc5.
 
 ## What the run reads (question a)
@@ -72,20 +72,23 @@ So the promise is "nothing it can call can act", not "no tool is offered". PR 2 
   they are never proof of where a `draft` came from.
 - Shown as plain text only. No HTML, Markdown or clickable links. No text in logs.
 - Kept in the app's memory only (no new file holding copies of private text), so it is gone when the app quits.
-  A card whose item changed, was deleted or is no longer shared is not shown.
+  A card whose item changed, was deleted or is no longer shared before the owner presses anything is not shown. If the change is
+  found after a press, the card stays with the reason and nothing is written.
 
 ## What a click may change
 - v1 changes memory and notes (decision 1). This section is memory; notes have more rules, in the next one.
 - The model reads every item in one request, so **any `draft` may hold text from any item sent in that run**.
 - Merge: two memories in the same scope. One click keeps one of the two texts, the one the owner picks, unchanged in its own store with
-  its own tag, and deletes the other. The deleted one's pin moves over only to an untagged memory: pinning a tagged one asks first (`S32-pin-memory.md`). Conflict "Keep A" deletes the other memory. Stale: delete or edit the memory.
+  its own tag, and deletes the other. The deleted one's pin moves over only to an untagged memory: pinning a tagged one asks first (`S32-pin-memory.md`). The button is "Keep this one", for a conflict too. Stale: delete or edit the memory.
 - One click saves a `draft` only when everyone who would read the new memory can already read **every item sent in the run**, on
   either engine (a bot can change engine later). A run that sent a note with an engine limit offers no such click.
   Readers of All chats include every chat in `chat_narrow` (`vault/access.rs:124`).
   Otherwise the card has "Edit…" only: the owner picks the scope, starting at the narrowest, and sees the full text before saving.
+  For two All chats memories nothing is preselected in "Who reads it", and Save is off until the owner picks.
 - A `draft` the owner did not change goes to the model store (`add_model`, chat id `links`), also when saved from "Edit…", and gets
   the "from file or web" tag if the run sent any note or tagged memory. It is the owner's only once the owner changes the text, and the
   screen says so.
+- × dismisses a card and keeps both items. There is no "Keep both" button; the accessible name of × says it ("Dismiss duplicate, keep both").
 - Caps stay: 20 model memories and 10 tagged per scope (`memory/tools.rs:40`), 8 KiB per scope (`memory/mod.rs:34`), 5 pins.
 
 ## Changing notes
@@ -93,17 +96,19 @@ The model saw at most the first 1,000 characters of a note, so no note is delete
 
 | Pair on the card | Offered |
 |---|---|
-| note and note, conflict | Keep A, Keep B (each deletes the other note) |
-| note and note, duplicate | Merge…, Keep both |
+| note and note, conflict | Keep this one… on each (deletes the other note) |
+| note and note, duplicate | Keep this one… on each, and Edit… |
 | memory and note | Open note, delete or edit the memory. Never a note delete, never a merge across the two |
 | stale | the old item is always a memory, as above |
 | idea | a suggested memory, as above. No note is made from it |
 
-- **Confirm first.** Keep A, Keep B and Merge… open a view with the **full current text** of the note that goes away (read from disk then),
-  its category, who sees it, how many notes link to it and what happens to the kept note. Only a second press there deletes.
-  The view says the card was made from the start of each note.
-- **Merge** keeps one of the two texts unchanged, the one the owner picks. A combined text goes through "Edit…" only: both full texts
-  on screen and one field that starts with the kept note's full text. Saving asks the same confirm.
+- **Confirm first.** "Keep this one…" and a saved "Edit…" open a view with the **full current text** of the note that goes away (read
+  from disk then), its category, who sees it, how many notes link to it and what happens to the kept note. Only a second press there
+  deletes. The view says the card was made from the start of each note.
+- **Keep this one** changes nothing in the kept note: its text and access stay as they are, so no bot or engine reads anything new.
+  It is the same step for a conflict and a duplicate.
+- **Edit…** (duplicate only) is the one way to a combined text: both full texts on screen and one field that starts with the kept
+  note's full text. The kept note is the one fewer bots see; if equal, the one changed last. Saving asks the same confirm.
 - **No suggested text for two notes**, on the card or in "Edit…". A `draft` may hold text of a third, restricted note, and the owner
   could copy it into a note more bots read.
 - **Write nothing if anything changed.** Right before writing, both notes must still be what the run read: the revision of the whole
@@ -113,13 +118,11 @@ The model saw at most the first 1,000 characters of a note, so no note is delete
   On a mismatch the file is moved back, never over another: if a new file has taken its name, both are kept and the owner is told.
   A file left aside by a crash is brought back at the next start, "Not shared".
 - A note with an unsaved edit on the Notes page is not changed from Links: save or discard it first.
-- **A merge never widens** (one click or "Edit…"). The kept note keeps its access only if every bot and engine that can read it can also
-  read the other one, at the same level or higher. Otherwise Thoth sets it to "Not shared" (and removes rules that name it), and the
-  confirm view says so; the owner shares it again with "Who sees it". In "Edit…" the owner may instead keep its present access:
-  "Not shared" is preselected, and the bots that would newly read the other note's text are listed. Engine limits combine to what both
-  allow. A chat narrowed to some notes keeps the kept one only if it had both. Narrow first, then write the text, then remove the
-  other: stopping half way never widens and never loses.
-- Keep A and Keep B merge nothing: the kept note's text and access stay as they are.
+- **"Edit…" never widens.** The kept note keeps its access only if every bot and engine that can read it can also read the other one,
+  at the same level or higher. Otherwise "Not shared" is preselected: Thoth then sets the note to "Not shared" (and removes rules that
+  name it), and the owner shares it again with "Who sees it". The owner may instead keep its present access, with the bots that would
+  newly read the other note's text listed. Engine limits combine to what both allow. A chat narrowed to some notes keeps the kept one
+  only if it had both. Narrow first, then write the text, then remove the other: stopping half way never widens and never loses.
 - "Not shared" rather than the lower level of each bot: the Notes screen sets access per category only. Rules on one note would let
   bots read it while the screen says "No bot sees this note yet".
 - **Links** (`[[title]]`) in other notes are not rewritten. Links to a removed title point to no note until the owner edits them or
@@ -184,10 +187,11 @@ again safely (#348).
 - [ ] L11 An unchanged `draft` is never saved as the owner's and never loses the outside tag. Undo gives back the old tag and pin.
 - [ ] L12 No card button deletes or rewrites a note by itself: the confirm view shows the full text of the note that goes away.
 - [ ] L13 A note changed after the run (also past its first 1,000 characters), moved or re-shared: nothing is written.
-- [ ] L14 No merge lets a bot or engine read text it could not read before, unless the owner chose it in "Edit…" with those bots
+- [ ] L14 "Keep this one" leaves the kept note's text and access as they were. "Edit…" lets no bot or engine read text it could not
+      read before, unless the owner chose it there with those bots
       listed. The Notes page shows the kept note's real access. A `draft` holding a restricted third note's marker never shows for notes.
 - [ ] L15 Undo of a note change gives back the same bytes, id, category and access, and writes nothing over an edit made elsewhere.
-      Failing it at each step leaves no bot reading more than before the merge and no text lost.
+      Failing it at each step leaves no bot reading more than before the change and no text lost.
 - [ ] L16 A note with an unsaved edit on the Notes page cannot be deleted or rewritten from Links.
 - [ ] L17 Stopped while a file is aside, a mismatch, and a new file under the old name: no note disappears and none is overwritten.
 
@@ -199,8 +203,8 @@ again safely (#348).
 |---|---|---|---|
 | 1 | Rust, data | collect items, parse the reply, memory check-and-write with exact restore (tests: tag and pin come back; no code takes the two locks in the other order); no engine, no screen | Security |
 | 2 | engine run | one-shot Codex and Claude, gates, time limit, Cancel, fake engine tests, probe file | Security |
-| 3 | screen | sidebar button, page, run bar, filters, cards, map, states, 420; Dismiss and Keep both | Tester, UX/UI |
-| 4 | memory changes and Undo | Keep, Merge, Delete, Add, Edit, undo line | Tester, UX/UI, Security |
+| 3 | screen | sidebar button, page, run bar, filters, cards, map, states, 420; Dismiss | Tester, UX/UI |
+| 4 | memory changes and Undo | Keep this one, Delete, Add, Edit…, undo line | Tester, UX/UI, Security |
 | 5 | Rust, notes | delete and rewrite with revision check, narrowing, note history and restore | Security |
 | 6 | note screens and Undo | confirm view, "Edit…" with both texts, unsaved edit guard | Tester, UX/UI, Security |
 
@@ -218,9 +222,10 @@ Built app, sample home, fake `codex` and `claude` that record what they receive.
 5. Merge, delete and add. Undo all three, step by step.
 6. Merge again, edit that memory on the Memory page, Undo: nothing changes and the reason shows.
 7. Make the fake engine fail and reply with nonsense: the last cards stay, nothing changes.
-8. Two long notes that differ only near the end, in two categories: Default reads both, bot B also reads one. Merge and keep that
-   one: it becomes "Not shared". Undo: both are back with their text and access. Repeat with a pair whose engine limits differ
-   (set in the sample home's access file): the kept one gets only what both allow.
+8. Two long notes that differ only near the end, in two categories: Default and bot B read one; Default and bot C read the other,
+   changed last. "Edit…": the field starts with that note's text and "Not shared" is preselected. Save and confirm: it is "Not
+   shared". Undo: both are back with their text and access. "Keep this one…" instead: the kept note's text and access do not change.
+   Repeat "Edit…" with a pair whose engine limits differ (set in the sample home's access file): only what both allow remains.
 9. Open the confirm view, edit that note in another editor, press Delete: nothing changes.
 10. Repeat at 420 wide with the keyboard only.
 
@@ -255,3 +260,4 @@ Each uses the owner's usage limit; the team lead says go before each. Sample dat
 - 2026-12-23: created (draft). Tool list checked with a fake model, see question b.
 - 2026-12-23: after Security's review, a suggested text is treated as coming from everything sent in the run.
 - 2026-12-23: owner decided the five questions; notes can be deleted and merged, with the rules in "Changing notes".
+- 2026-12-23: four points settled with the design: × replaces "Keep both", keeping one note leaves its access, changed cards, what "Edit…" keeps.

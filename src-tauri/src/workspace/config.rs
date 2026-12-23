@@ -29,8 +29,8 @@ pub const FEATURES_OFF: [&str; 53] = [
 pub const FEATURE_ON: &str = "request_permissions_tool";
 
 /// Denied in the profile and never granted, under the account's home folder (rules 1 and 9)
-pub const HOME_DENY: [&str; 18] = [
-    ".ssh", ".codex", ".aws", ".gnupg", ".kube", ".config", "Library", ".docker", ".npmrc", ".netrc", ".pypirc",
+pub const HOME_DENY: [&str; 19] = [
+    ".claude.json", ".ssh", ".codex", ".aws", ".gnupg", ".kube", ".config", "Library", ".docker", ".npmrc", ".netrc", ".pypirc",
     ".git-credentials", ".claude", ".gemini", ".agents", ".password-store", ".1password", ".local",
 ];
 
@@ -80,19 +80,28 @@ fn any_case(name: &str) -> String {
         .collect()
 }
 
-/// The profile's `:workspace_roots` table: the chat's folder writable, `.env` files denied, [`HIDDEN`] denied and
-/// [`READ_ONLY`] protected. The exact `HIDDEN` entries make Codex follow a link of that name at the top.
+/// The profile's `:workspace_roots` table: the chat's folder writable, `.env` files denied, [`HIDDEN`] denied,
+/// [`READ_ONLY`] protected, `.git` below the top denied (at the top `:workspace` keeps it read-only). The exact
+/// `HIDDEN` entries make Codex follow a link of that name at the top.
+///
+/// A name below the top is `**[.-0]<name>`, never `**/<name>`: with a `/` after `**`, Codex 0.169.0 forbids removing
+/// or renaming every folder the glob can pass through, so no subfolder could be removed or moved. `[.-0]` is `.`, `/`
+/// or `0`, so a few more names are kept (`my.AGENTS.md`). This relies on how Codex turns `**` into its sandbox rules:
+/// see [`CODEX_VERSION`](crate::codex::CODEX_VERSION).
 fn workspace_rules() -> Vec<(String, &'static str)> {
-    let mut rules: Vec<(String, &str)> = [(".", "write"), ("**/*.env", "deny"), ("**/*.env.*", "deny")].map(|(p, a)| (p.to_owned(), a)).to_vec();
+    let mut rules: Vec<(String, &str)> = [(".", "write"), ("**.env", "deny"), ("**.env.*", "deny")].map(|(p, a)| (p.to_owned(), a)).to_vec();
     let both = |at: &str, name: &str| [format!("{at}{}", any_case(name)), format!("{at}{}/**", any_case(name))].map(|p| (p, "deny"));
+    let below = "**[.-0]";
     for name in HIDDEN {
         rules.push((name.to_owned(), "deny"));
-        rules.extend(both("**/", name));
+        rules.extend(both("", name));
+        rules.extend(both(below, name));
     }
     for name in READ_ONLY {
         rules.push((name.to_owned(), "read"));
-        rules.extend(both("*/**/", name));
+        rules.extend(both(below, name));
     }
+    rules.extend(both(below, ".git"));
     rules
 }
 

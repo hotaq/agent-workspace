@@ -53,11 +53,11 @@ pub(crate) fn banned_name(name: &str) -> bool {
     [".git", ".codex", ".agents", ".aws"].contains(&n.as_str()) || n == ".env" || n.ends_with(".env") || n.contains(".env.")
 }
 
-/// `path` is, or lies under, `.claude` or a file `.mcp.json`. Not `.claude/worktrees`: Claude Code keeps checkouts
+/// `path` is, or lies under, `.claude`, a file `.mcp.json` or Claude Code's `.claude.json` and its backups. Not `.claude/worktrees`: Claude Code keeps checkouts
 /// there, and a chat's folder may be one.
 fn claude_settings(path: &Path) -> bool {
     let names: Vec<String> = path.components().map(|c| fold(&c.as_os_str().to_string_lossy())).collect();
-    names.iter().enumerate().any(|(i, n)| n == ".mcp.json" || (n == ".claude" && names.get(i + 1).is_none_or(|next| next != "worktrees")))
+    names.iter().enumerate().any(|(i, n)| n == ".mcp.json" || n.starts_with(".claude.json") || (n == ".claude" && names.get(i + 1).is_none_or(|next| next != "worktrees")))
 }
 
 /// `path` is `base` or lies under it, compared folded
@@ -125,6 +125,7 @@ impl Guard {
     pub(super) fn with(check: Checker, home: &Path, app_data: &Path) -> Self {
         let mut deny: Vec<PathBuf> = HOME_DENY.iter().map(|d| real_path(&home.join(d))).collect();
         deny.push(real_path(app_data));
+        deny.push(real_path(home).join(".claude.json.*")); // a glob: the backups Claude Code keeps beside it
         let mut seen = HashSet::new();
         deny.retain(|p| seen.insert(p.clone())); // a key twice would make the profile's TOML invalid
         Self { check, deny }

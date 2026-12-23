@@ -123,8 +123,7 @@ pub(super) fn folder_profile(
     let account = std::fs::canonicalize(account)?;
     let binary = std::fs::canonicalize(binary)?;
     refuse_case_sensitive(&real, &account, &binary, super::folder_paths::case_sensitive)?;
-    let mut denied = vec![home.join(".claude.json")];
-    denied.extend(crate::workspace::HOME_DENY.iter().map(|name| home.join(name)));
+    let mut denied: Vec<PathBuf> = crate::workspace::HOME_DENY.iter().map(|name| home.join(name)).collect();
     for path in denied.clone() {
         denied.push(resolved(&path)?);
     }
@@ -279,8 +278,7 @@ fn command_profile_with(home: &Path, data: &Path, account: &Path, tmp: &Path, fo
         return Err(invalid("folder, account or temp is on a case-sensitive volume"));
     }
     let runtime = data.join("runtime");
-    let mut denied = vec![home.join(".claude.json")];
-    denied.extend(crate::workspace::HOME_DENY.iter().map(|name| home.join(name)));
+    let mut denied: Vec<PathBuf> = crate::workspace::HOME_DENY.iter().map(|name| home.join(name)).collect();
     for path in denied.clone() {
         denied.push(resolved(&path)?);
     }
@@ -429,10 +427,7 @@ pub(super) fn profile(
         }
     }
     let library = resolved(&home.join("Library"))?;
-    for name in crate::workspace::HOME_DENY
-        .iter()
-        .chain(std::iter::once(&".claude.json"))
-    {
+    for name in crate::workspace::HOME_DENY {
         let raw = home.join(name);
         protected.push(raw.clone());
         let real = resolved(&raw)?;

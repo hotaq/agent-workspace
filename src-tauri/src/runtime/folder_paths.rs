@@ -160,11 +160,11 @@ pub(super) fn tool_path_inside(folder: &Path, raw: &str) -> Option<PathBuf> {
     resolve(folder, raw).filter(|real| real.starts_with(folder))
 }
 
-/// What a tool never reaches, whatever the card says: the account dir, the data dir, `.claude.json` and every
+/// What a tool never reaches, whatever the card says: the account dir, the data dir and every
 /// `HOME_DENY` path, as written and as resolved
 pub(crate) fn deny_list(home: &Path, data: &Path, account: &Path) -> io::Result<Vec<PathBuf>> {
     let home = std::fs::canonicalize(home)?;
-    let mut list = vec![std::fs::canonicalize(data)?, std::fs::canonicalize(account)?, home.join(".claude.json")];
+    let mut list = vec![std::fs::canonicalize(data)?, std::fs::canonicalize(account)?];
     list.extend(HOME_DENY.iter().map(|name| home.join(name)));
     for path in list.clone() {
         list.push(resolved(&path)?);

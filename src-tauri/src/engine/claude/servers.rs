@@ -344,7 +344,7 @@ fn install_dir(command: &Path) -> Option<PathBuf> {
 /// A path a server may read is none of: the home or a folder above it, the app's data (the account is inside it), or a protected name of
 /// the home (the same list the Claude sandbox refuses), the chat's work folder, nor inside or above any of them
 fn overlaps_protected(path: &Path, plan: &Plan) -> bool {
-    let mut protected = vec![plan.data.clone(), plan.folder.clone(), plan.home.join(".claude.json")];
+    let mut protected = vec![plan.data.clone(), plan.folder.clone()];
     protected.extend(crate::workspace::HOME_DENY.iter().map(|n| plan.home.join(n)));
     let real: Vec<PathBuf> = protected.iter().filter_map(|p| std::fs::canonicalize(p).ok()).collect();
     protected.extend(real);

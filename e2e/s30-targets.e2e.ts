@@ -64,5 +64,14 @@ test("a memory row needs no hover, and its panel's buttons are 32 px mouse targe
     }
     // Delete is never the prominent button: no fill of its own.
     await expect(page.getByRole("button", { name: "Delete", exact: true })).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    // a clicked switch keeps focus, so Esc closes the panel
+    const read = page.getByRole("switch");
+    await read.click();
+    await expect(read).toBeFocused();
+    await read.click(); // back as it was: a changed draft stays
+    await page.keyboard.press("Escape");
+    await expect(page.locator("[data-panel]")).toHaveCount(0);
+    await page.getByRole("button", { name: "Add a memory" }).click();
+    expect((await page.getByRole("combobox").boundingBox())!.height).toBeGreaterThanOrEqual(high === 44 ? 44 : 32);
   }
 });

@@ -583,8 +583,12 @@ pre.diff .d-at { color: var(--ink-2); }
 .mem-switch { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); min-height: var(--control); margin-top: var(--s2); }
 .mem-switch small { display: block; font-size: var(--text-small); line-height: var(--lh-small); color: var(--ink-2); }
 .mem-panel .bar { display: flex; align-items: center; justify-content: flex-end; gap: var(--s2); margin-top: var(--s3); }
-.mem-panel .bar > :is(.flat, select) { margin-right: auto; }
-.mem .mem-panel select.field { width: auto; min-width: 0; flex: 0 1 auto; min-height: var(--control); text-overflow: ellipsis; }
+.mem-panel .bar > :is(.flat, .bot-select) { margin-right: auto; }
+/* who uses it: words and a chevron, lined up with the label; the edge shows only for keyboard focus */
+.mem .mem-panel .bot-select { min-width: 0; flex: 0 1 auto; margin-left: calc(-1 * var(--s3)); }
+.mem .mem-panel .bot-select > .chev { top: 50%; translate: 0 -50%; }
+.mem .mem-panel select.field { min-height: var(--control); padding-right: var(--s5); }
+.mem .mem-panel select.field:not(:focus-visible) { box-shadow: none; }
 .mem :is(.mem-head, .mem-panel, .mem-empty) .act, .mem .mem-retry { min-height: var(--control); }
 .mem-panel .act.quiet:not(.flat, [aria-disabled="true"]) { background: var(--soft); }
 .mem .act.quiet.flat:not([aria-disabled="true"]) { background: transparent; color: var(--ink-2); }

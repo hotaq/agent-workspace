@@ -213,6 +213,13 @@ describe("the one list", () => {
     expect(group("bot:trip")?.textContent).toContain("Window seat.");
   });
 
+  test("Try again after the bot list failed shows the bots' memories, not an endless wait (I90)", async () => {
+    const m = await mount({ model: { "bot:trip": [byBot("m1", "Window seat.")] } }, { bots: null, botsFailed: true });
+    await press(button("Try again"));
+    await m.rerender({ bots: [bot("trip", "Trip planner")], botsFailed: false });
+    expect(group("bot:trip")?.textContent).toContain("Window seat.");
+  });
+
   test("a bot Rust refuses but that stays listed says it couldn't load, never \"Nothing yet\" (I91)", async () => {
     let back!: () => void;
     let refused = true;
@@ -231,6 +238,44 @@ describe("the one list", () => {
     await press(button("Try again"));
     expect(group("bot:trip")?.textContent).toContain("Window seat.");
     expect(group("bot:trip")?.textContent).not.toContain("Couldn’t load");
+  });
+
+  const gone = () => { throw { kind: "memory_not_found", message: "" }; };
+  const refused = () => { throw { kind: "bot_unsafe", path: "/sample/home/bots.json" }; };
+  for (const [name, fake, text, act_, lands] of [
+    ["Save", { own: { all: [note("n1", "Uses pnpm")] }, on: { memory_edit: gone } }, "Uses pnpm", "Save", "Cancel"],
+    ["Delete", { own: { all: [note("n1", "Uses pnpm")] }, on: { memory_delete: gone } }, "Uses pnpm", "Delete", "Cancel"],
+    ["Trust it", { model: { all: [byBot("m1", "Run seed.", { outside: true })] }, on: { memory_keep_as_mine: gone } }, "Run seed.", "Trust it", "Cancel"],
+    ["Trust it on a refused file", { model: { all: [byBot("m1", "Run seed.", { outside: true })] }, on: { memory_keep_as_mine: refused } }, "Run seed.", "Trust it", "Try again"],
+  ] as [string, Fake, string, string, string][]) {
+    test(`focus never falls to the page when ${name} fails and its button goes`, async () => {
+      await mount(fake);
+      await press(row(text));
+      if (act_ === "Save") await type("Uses bun");
+      button(act_)!.focus();
+      await press(button(act_));
+      expect(document.activeElement).toBe(button(lands));
+    });
+  }
+
+  test("a bot's memory gone at Delete: only Cancel is left, it has focus and closes the panel", async () => {
+    await mount({ model: { all: [byBot("m1", "Run seed.")] }, on: { memory_model_delete: gone } });
+    await press(row("Run seed."));
+    await press(button("Delete"));
+    button("Delete")!.focus();
+    await press(button("Delete"));
+    expect(button("Delete")).toBeNull();
+    expect(document.activeElement).toBe(button("Cancel"));
+    await press(button("Cancel"));
+    expect(q("[data-panel]")).toBeNull();
+  });
+
+  test("a mouse click in a panel leaves focus on the button, so Esc still works (WebKit focuses none)", async () => {
+    await mount({ own: { all: [note("n1", "Uses pnpm")] } });
+    await press(row("Uses pnpm"));
+    const sw = q<HTMLButtonElement>('[role="switch"]')!;
+    await act(async () => { sw.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 })); });
+    expect(document.activeElement).toBe(sw);
   });
 
   test("a failed save keeps the words, and Save again works", async () => {
@@ -356,6 +401,7 @@ describe("the one list", () => {
       await press(button("Add a memory"));
       await choose(gone);
       await type("Keep me.");
+      button("Save")!.focus();
       await press(button("Save"));
       expect(host().textContent).toContain(line);
       expect(q<HTMLTextAreaElement>("textarea")!.value).toBe("Keep me.");
@@ -364,6 +410,7 @@ describe("the one list", () => {
       await key("Enter", {}, q("textarea")!);
       expect(m.calls("memory_add")).toHaveLength(1);
       expect(m.reload).toHaveBeenCalled();
+      expect(document.activeElement).toBe(q("select"));
     });
   }
 

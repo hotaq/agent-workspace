@@ -184,6 +184,8 @@ export function MemoryPage({ api, folder, chat, bot, fromSettings, bots, botsFai
   const close = useRef<HTMLButtonElement>(null);
   const main = useRef<HTMLElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
+  const keyed = useRef(false); // the last press came from the keyboard
+  const failed = useRef(false); // a write just failed
 
   const el = (id: string) => document.getElementById(`${uid}-${id}`);
   const rowKey = (key: string, store: Store, id: string) => `${key}|${store}|${id}`;
@@ -281,6 +283,7 @@ export function MemoryPage({ api, folder, chat, bot, fromSettings, bots, botsFai
     } catch (e) {
       const { kind = "internal", path } = (e ?? {}) as Partial<ErrorPayload>;
       if (kind === "bot_unsafe") setWriteUnsafe(path ?? "bots.json");
+      failed.current = true;
       fail(kind);
     } finally {
       inFlight.current = false;
@@ -492,6 +495,16 @@ export function MemoryPage({ api, folder, chat, bot, fromSettings, bots, botsFai
     if (target instanceof HTMLTextAreaElement) target.setSelectionRange(target.value.length, target.value.length);
   });
 
+  // after a failed write the pressed button may be gone or off: focus never falls to the page
+  useLayoutEffect(() => {
+    if (!failed.current || busy !== null) return;
+    failed.current = false;
+    const at = document.activeElement;
+    if (at !== document.body && !at?.matches(":disabled")) return;
+    const next = main.current?.querySelector<HTMLElement>("[data-panel] select") ?? el("cancel") ?? main.current?.querySelector<HTMLElement>(".mem-retry");
+    if (next) focusWithDeferredRing(next, { preventScroll: false, showRing: keyed.current });
+  });
+
   const source = (n: Note) => n.engine === undefined
     ? L.byYou(when(n.updatedAt))
     : L.bySaver(n.engine === "claude" ? T.engine.claude : T.engine.codex, (n.chatId !== undefined && titleOf?.(n.chatId)) || null, when(n.createdAt ?? n.updatedAt));
@@ -528,10 +541,13 @@ export function MemoryPage({ api, folder, chat, bot, fromSettings, bots, botsFai
       {line}
       {lost && <p className="field-err" role="alert">{p.who.startsWith("bot:") ? L.botGone : L.folderGone(names.get(p.who.slice(7)) ?? L.folder(baseName(p.who.slice(7)), []))}</p>}
       <div className="bar">
-        <select className="field" aria-label={L.who} value={lost ? "" : p.who} onChange={(e) => { setPanel({ ...p, who: e.target.value }); setError(null); }}>
-          {lost && <option value="" disabled>{L.chooseWho}</option>}
-          {choices.map((c) => <option key={c.key} value={c.key}>{c.label}</option>)}
-        </select>
+        <span className="bot-select">
+          <select className="field" aria-label={L.who} value={lost ? "" : p.who} onChange={(e) => { setPanel({ ...p, who: e.target.value }); setError(null); }}>
+            {lost && <option value="" disabled>{L.chooseWho}</option>}
+            {choices.map((c) => <option key={c.key} value={c.key}>{c.label}</option>)}
+          </select>
+          <Chevron to="down" />
+        </span>
         {cancelButton(cancel)}
         {saveButton(p, lost)}
       </div>
@@ -545,8 +561,8 @@ export function MemoryPage({ api, folder, chat, bot, fromSettings, bots, botsFai
         <p className="src" id={`${uid}-src`}>{L.ask}</p>
         {line}
         <div className="bar">
-          {cancelButton(unask)}
-          <button type="button" className="act danger" aria-disabled={busy === "delete" || undefined} onClick={click(remove)}>{L.delete}</button>
+          {cancelButton(error?.dead ? cancel : unask)}
+          {!error?.dead && <button type="button" className="act danger" aria-disabled={busy === "delete" || undefined} onClick={click(remove)}>{L.delete}</button>}
         </div>
       </div>;
     }
@@ -603,7 +619,7 @@ export function MemoryPage({ api, folder, chat, bot, fromSettings, bots, botsFai
     if (event.key !== "Escape" || event.nativeEvent.isComposing || event.keyCode === 229) return;
     event.stopPropagation();
     if (!panel || !ready) onClose(true);
-    else if (panel.kind !== "add" && panel.ask) unask(true);
+    else if (panel.kind !== "add" && panel.ask && !error?.dead) unask(true);
     else cancel(true);
   }}>
     <header {...DRAG}>
@@ -614,9 +630,15 @@ export function MemoryPage({ api, folder, chat, bot, fromSettings, bots, botsFai
     </header>
     {/* a key still held, or a second click, presses nothing that the first press put under it */}
     <main ref={main} onKeyDownCapture={(event) => {
+      keyed.current = true;
       if (event.key === "Enter" && event.repeat) { event.preventDefault(); event.stopPropagation(); }
     }} onClickCapture={(event) => {
-      if (event.detail > 1 && (event.target as Element).closest("li,[data-panel]")) { event.preventDefault(); event.stopPropagation(); }
+      const at = event.target as Element;
+      if (event.detail > 1 && at.closest("li,[data-panel]")) { event.preventDefault(); event.stopPropagation(); return; }
+      keyed.current = event.detail === 0;
+      // WebKit leaves a clicked button unfocused, and Esc only works from inside the page
+      const pressed = event.detail && at.closest<HTMLElement>("[data-panel] button");
+      if (pressed) focusWithDeferredRing(pressed);
     }}>
       <div className="col">
         <div className="mem-head">

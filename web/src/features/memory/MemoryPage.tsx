@@ -206,9 +206,9 @@ export function MemoryPage({ api, folder, chat, bot, fromSettings, bots, botsFai
     (notes): List => notes,
     (e): List => (e as ErrorPayload | null) ?? { kind: "internal", message: "" },
   );
-  const readPair = (key: string) => Promise.all([read("memory_list", key), read("memory_model_list", key)]).then(([own, model]): Pair => {
-    // the bot is gone: ask who the bots are again
-    if (alive.current && [own, model].some((l) => !listed(l) && l.kind === "memory_not_allowed")) void reload();
+  const readPair = (key: string) => Promise.all([read("memory_list", key), read("memory_model_list", key)]).then(async ([own, model]): Promise<Pair> => {
+    // the bot may be gone: ask who the bots are again first, so a deleted one never shows as a failure
+    if (alive.current && [own, model].some((l) => !listed(l) && l.kind === "memory_not_allowed")) await reload();
     return { own, model };
   });
   const refresh = (key: string) => readPair(key).then((pair) => { if (alive.current) setLists((all) => ({ ...all, [key]: pair })); });
@@ -257,7 +257,6 @@ export function MemoryPage({ api, folder, chat, bot, fromSettings, bots, botsFai
       panel && panel.kind !== "add" && panel.key === key && panel.store === store && panel.note.id === note.id ? panel.rank : rankOf(store, note);
     items.sort((a, b) => rank(a) - rank(b));
     const open = panel !== null && panel.kind !== "add" && panel.key === key;
-    if (failure?.kind === "memory_not_allowed" && !open) return [];
     if (!items.length && !failure && !open && !(fromSettings && key === botKey)) return [];
     return [{ key, pair, items, failure }];
   });
@@ -440,15 +439,21 @@ export function MemoryPage({ api, folder, chat, bot, fromSettings, bots, botsFai
     after(button, showRing, () => main.current?.querySelector<HTMLElement>('[data-scope^="folder:"] li button'));
     setFolders(f);
   });
-  const retryAll = (button: HTMLElement, showRing: boolean) => void reload()
-    .then(() => Promise.all([readFolders(), Promise.all(keys.map(readPair))]))
-    .then(([f, pairs]) => {
-      if (!alive.current) return;
-      after(button, showRing, () => main.current?.querySelector<HTMLElement>("li[data-row] button"));
-      setWriteUnsafe(undefined);
-      setFolders(f);
-      setLists(Object.fromEntries(keys.map((k, i) => [k, pairs[i]!])));
-    });
+  const retryAll = (button: HTMLElement, showRing: boolean) => {
+    // what left the page is forgotten, so it is asked again if it comes back
+    for (const k of asked.current) if (!keys.includes(k)) asked.current.delete(k);
+    setLists((all) => Object.fromEntries(Object.entries(all).filter(([k]) => keys.includes(k))));
+    void reload()
+      .then(() => Promise.all([readFolders(), Promise.all(keys.map(readPair))]))
+      .then(([f, pairs]) => {
+        if (!alive.current) return;
+        after(button, showRing, () => main.current?.querySelector<HTMLElement>("li[data-row] button"));
+        setWriteUnsafe(undefined);
+        setFolders(f);
+        // added to what is there: a bot that came back while this ran has its own answer already
+        setLists((all) => ({ ...all, ...Object.fromEntries(keys.map((k, i) => [k, pairs[i]!])) }));
+      });
+  };
 
   useEffect(() => {
     guard.current = () => {

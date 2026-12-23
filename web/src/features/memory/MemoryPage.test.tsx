@@ -179,6 +179,60 @@ describe("the one list", () => {
     });
   }
 
+  test("Try again keeps the lists of the bots that came back while it ran (I90)", async () => {
+    let back!: () => void;
+    let folders: (() => void) | null = null;
+    let slow = false;
+    const answer = { folders: [], unreadable: 0, hidden: 0, failed: [] };
+    const m = await mount({
+      model: { "bot:trip": [byBot("m1", "Window seat.")] },
+      on: { memory_folders: () => slow ? new Promise((done) => { folders = () => done(answer); }) : answer },
+    }, { unsafe: "/sample/home/bots.json", reload: () => new Promise<void>((done) => { back = done; }) });
+    slow = true;
+    await press(button("Try again"));
+    await m.rerender({ unsafe: undefined, bots: [bot("trip", "Trip planner")] });
+    await act(async () => back());
+    await act(async () => folders!());
+    expect(group("bot:trip")?.textContent).toContain("Window seat.");
+    expect(q(".col")!.textContent).not.toContain("Nothing yet");
+  });
+
+  test("Try again also reads again a bot that had left with the refused file (I90)", async () => {
+    let broken = true;
+    const m = await mount({
+      model: { "bot:trip": [byBot("m1", "Window seat.")] },
+      on: { memory_list: () => {
+        if (broken) throw { kind: "bot_unsafe", path: "/sample/home/bots.json" };
+        return { notes: [], bytes: 0, limit: 8192 };
+      } },
+    }, { bots: [bot("trip", "Trip planner")] });
+    await m.rerender({ bots: [] });
+    broken = false;
+    await press(button("Try again"));
+    await m.rerender({ bots: [bot("trip", "Trip planner")] });
+    expect(group("bot:trip")?.textContent).toContain("Window seat.");
+  });
+
+  test("a bot Rust refuses but that stays listed says it couldn't load, never \"Nothing yet\" (I91)", async () => {
+    let back!: () => void;
+    let refused = true;
+    await mount({
+      model: { "bot:trip": [byBot("m1", "Window seat.")] },
+      on: { memory_list: (a) => {
+        if (a.bot && refused) throw { kind: "memory_not_allowed", message: "" };
+        return { notes: [], bytes: 0, limit: 8192 };
+      } },
+    }, { bots: [bot("trip", "Trip planner")], reload: () => new Promise<void>((done) => { back = done; }) });
+    // while the bots are being asked again
+    expect(q(".col")!.textContent).not.toContain("Nothing yet");
+    await act(async () => back());
+    expect(group("bot:trip")?.textContent).toContain("Couldn’t load everything here.");
+    refused = false;
+    await press(button("Try again"));
+    expect(group("bot:trip")?.textContent).toContain("Window seat.");
+    expect(group("bot:trip")?.textContent).not.toContain("Couldn’t load");
+  });
+
   test("a failed save keeps the words, and Save again works", async () => {
     let fail = true;
     const m = await mount({ on: { memory_add: (a) => { if (fail) throw { kind: "internal" }; return note("new", a.text!); } } });

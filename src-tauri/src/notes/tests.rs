@@ -225,26 +225,69 @@ fn an_undo_whose_ceiling_cannot_be_saved_puts_nothing_back_and_can_be_tried_agai
     assert_eq!(Access::load(&d.0).unwrap().engines[&back.id], ["codex"]);
 }
 
-/// `access.json` refused at the start: the ceiling cannot be read, so the Undo waits until the file is right again
+/// `access.json` refused at the start: the delete writes nothing there, so the Undo puts the note back under its old id and
+/// leaves the file alone; once the file is right again everything about the note is as before the delete
 #[test]
-fn an_undo_waits_while_the_access_file_is_refused() {
+fn an_undo_with_a_refused_access_file_puts_the_note_back_as_it_was() {
+    for (ceiling, repaired_early) in [(vec!["codex".to_owned()], false), (vec![], false), (vec!["codex".to_owned()], true), (vec![], true)] {
+        let d = Data::new();
+        let n = Notes::at(&d.0);
+        let a = add(&n, "work", "Plan", "the text");
+        n.share(&a.id, true).unwrap();
+        n.access_set("default", SetKind::Note, &a.id, Setting::Always).unwrap();
+        let mut acc = n.access();
+        acc.engines.insert(a.id.clone(), ceiling.clone());
+        acc.chat_narrow.insert("c".into(), vec![a.id.clone()]);
+        acc.save(&d.0).unwrap();
+        let file = d.0.join("access.json");
+        let good = fs::read(&file).unwrap();
+        fs::write(&file, "{").unwrap();
+        let n = Notes::at(&d.0);
+        n.delete(&a.id).unwrap();
+        if repaired_early {
+            fs::write(&file, &good).unwrap();
+        }
+        let left = fs::read(&file).unwrap();
+        assert_eq!(n.restore(&a.id).unwrap().id, a.id);
+        assert_eq!(fs::read(&file).unwrap(), left, "the file is not written");
+        let item = n.get(&a.id).unwrap().item;
+        assert!(!item.shared && item.seen_by.is_empty(), "no bot until the next start");
+        fs::write(&file, &good).unwrap();
+        let n = Notes::at(&d.0);
+        assert_eq!(n.access(), acc);
+        let sees = |engine| n.access().visible(&crate::vault::access::Bot { agent: "default", engine, chat: "c" }, &NoteRef { id: &a.id, folder: "work" });
+        assert_eq!((sees("claude"), sees("codex")), (false, !ceiling.is_empty()), "{ceiling:?}");
+        assert_eq!(n.get(&a.id).unwrap().body.trim(), "the text");
+    }
+}
+
+/// The old id may be on a file again by the time of that Undo: it is refused and the file stays as it is
+#[test]
+fn an_undo_under_the_old_id_never_writes_over_a_file() {
     let d = Data::new();
     let n = Notes::at(&d.0);
     let a = add(&n, "work", "Plan", "the text");
-    let mut acc = n.access();
-    acc.engines.insert(a.id.clone(), vec!["codex".into()]);
-    acc.save(&d.0).unwrap();
-    let file = d.0.join("access.json");
-    let good = fs::read(&file).unwrap();
-    fs::write(&file, "{").unwrap();
+    let here = d.0.join(format!("notes/work/{}.md", a.id));
+    let bytes = fs::read(&here).unwrap();
+    fs::write(d.0.join("access.json"), "{").unwrap();
+    fs::set_permissions(d.0.join("access.json"), fs::Permissions::from_mode(0o600)).unwrap();
     let n = Notes::at(&d.0);
     n.delete(&a.id).unwrap();
-    assert_eq!(n.restore(&a.id).unwrap_err(), NotesError::AccessUnsafe);
-    assert!(n.list(true).unwrap().notes.is_empty(), "no copy");
-    assert_eq!(fs::read(&file).unwrap(), b"{", "a refused file is left as it is");
-    fs::write(&file, good).unwrap();
-    let back = n.restore(&a.id).unwrap();
-    assert_eq!(Access::load(&d.0).unwrap().engines[&back.id], ["codex"]);
+    for there in [here.clone(), d.0.join(format!("notes/{}.md", a.id))] {
+        fs::write(&there, "# Mine\n\nput back by hand").unwrap();
+        assert_eq!(n.restore(&a.id).unwrap_err(), NotesError::Vault(VaultError::Conflict));
+        assert_eq!(fs::read_to_string(&there).unwrap(), "# Mine\n\nput back by hand");
+        fs::remove_file(&there).unwrap();
+    }
+    std::os::unix::fs::symlink(d.0.join("nowhere"), &here).unwrap();
+    assert_eq!(n.restore(&a.id).unwrap_err(), NotesError::Vault(VaultError::Conflict));
+    assert!(fs::symlink_metadata(&here).unwrap().is_symlink());
+    fs::remove_file(&here).unwrap();
+    // the very same bytes there, as after a try that wrote the file and then failed: the note is back
+    fs::write(&here, &bytes).unwrap();
+    assert_eq!(n.restore(&a.id).unwrap().id, a.id);
+    assert_eq!(fs::read(&here).unwrap(), bytes);
+    assert_eq!(n.list(true).unwrap().notes.len(), 1);
 }
 
 /// S33 N1: the owner gives a bot rules by its id; Default's are not the bot's, and an id that is not a listed bot takes none

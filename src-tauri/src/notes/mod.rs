@@ -327,19 +327,20 @@ impl Notes {
 
     /// The Undo of [`Notes::delete`] (`Vault::restore`): a new id, so no rule or share of the old one comes back. The engine
     /// ceiling does, and is saved for the new id before the file is back: no copy without it can be there, and a failed
-    /// save leaves the Undo to press again.
+    /// save leaves the Undo to press again. With a refused `access.json` the note comes back under its old id instead: the
+    /// delete wrote nothing there, so what the file says of that id is still all of it, and nothing is read or written.
     pub fn restore(&self, id: &str) -> Result<Summary, NotesError> {
         let v = self.v()?;
-        if let Some(next) = v.restore_id(id) {
+        // the same answer `delete` went by: set at the start, whatever the file is like now
+        if self.access_unsafe {
+            return Ok(v.restore_as_before(id)?);
+        }
+        if let Some(new) = v.restore_id(id) {
             let mut access = self.access.lock().unwrap_or_else(|e| e.into_inner());
-            // a file refused at the start may have been put right since; while it is not, nobody can say what the ceiling was
-            let mut file = if self.access_unsafe { Access::load(&self.data).map_err(|_| NotesError::AccessUnsafe)? } else { access.clone() };
-            if let Some(ceiling) = file.engines.get(id).cloned() {
-                file.engines.insert(next, ceiling);
-                file.save(&self.data)?;
-                if !self.access_unsafe {
-                    *access = file;
-                }
+            if let Some(ceiling) = access.engines.get(id).cloned() {
+                let mut next = access.clone();
+                next.engines.insert(new, ceiling);
+                self.put(&mut access, next)?;
             }
         }
         Ok(v.restore(id)?)

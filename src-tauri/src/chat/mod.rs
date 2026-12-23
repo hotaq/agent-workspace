@@ -855,8 +855,9 @@ impl Chats {
     /// may have run since the folder was last checked. Claude has its own check.
     fn codex_folder_still(&self, entry: &Entry) -> Result<(), CodexError> {
         let (EngineId::Codex, Some((folder, _)), Some(ws)) = (entry.engine, &entry.folder, &self.workspace) else { return Ok(()) };
+        // another real folder under the same path (a parent became a link) is said the same way: the screen names the folder
         if ws.guard().folder(folder).map_err(CodexError::FolderRefused)? != *folder {
-            return Err(CodexError::Unsafe("the chat's folder is not the same folder any more"));
+            return Err(CodexError::FolderRefused(crate::workspace::folder::FolderRefusal::CannotCheck));
         }
         Ok(())
     }

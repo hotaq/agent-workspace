@@ -136,6 +136,8 @@ export const T = {
     unsafe: "Codex refused this app’s safe settings for this chat.",
     /** S10: a saved folder chat whose folder no longer passes (moved, now a link, …): the folder first, then why (UX/UI) */
     folderRefused: (why: string, path: string) => `This chat’s work folder ${path} can’t be used now. ${why} Fix the folder, then click Try again.`,
+    folderGoneTitle: "This chat’s folder can’t be used",
+    folderGone: (why: string) => `Your message was not sent. ${why} Fix the folder, then send again.`,
   },
 
   // the chat list (S8)

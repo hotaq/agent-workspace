@@ -835,6 +835,20 @@ fn count(folder: &Path) -> usize {
     std::fs::read_dir(folder).map(|d| d.count()).unwrap_or(0)
 }
 
+/// A home reached through a link is taken as where it leads; no link from `Thoth` down is followed all the same
+#[test]
+fn s35_a_home_reached_through_a_link_still_gets_bot_folders() {
+    let t = Tmp::new();
+    std::fs::create_dir_all(t.0.join("real")).unwrap();
+    std::os::unix::fs::symlink(t.0.join("real"), t.0.join("me")).unwrap();
+    let b = t.bots().with_home(Some(t.0.join("me")));
+    let real = std::fs::canonicalize(t.0.join("real")).unwrap();
+    assert_eq!(b.home_folder(DEFAULT_ID).unwrap().as_deref(), real.join("Thoth/Bots/Default").to_str());
+    std::fs::rename(real.join("Thoth"), real.join("kept")).unwrap();
+    std::os::unix::fs::symlink(real.join("kept"), real.join("Thoth")).unwrap();
+    assert_eq!(b.home_folder(DEFAULT_ID).unwrap_err().why, Some("parent"));
+}
+
 /// I94: `Thoth/Bots` is matched as macOS matches names (`\u{17f}`, long s, is `s`)
 #[test]
 fn i94_a_bots_folder_is_known_however_macos_would_take_its_name() {

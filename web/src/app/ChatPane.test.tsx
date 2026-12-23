@@ -1381,6 +1381,15 @@ describe("S7 queue and steer while Codex answers (option B, docs/design/S7-queue
     expect(tauri.count("chat_send")).toBe(1);
   });
 
+  test("a steer refused for the chat's folder says it is the folder; the message is back in the box", async () => {
+    await working();
+    await sendText("shorter please");
+    await tauri.reject("chat_steer", "folder_refused");
+    expect(steers()).toHaveLength(0);
+    expect(box().value).toBe("shorter please");
+    expect($(".hint")!.textContent).toBe("Not added: this chat’s folder can’t be used. Your message is back in the box.");
+  });
+
   test("copy under the answer copies Codex's text only, not your steer", async () => {
     const writes: string[] = [];
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (t: string) => void writes.push(t) } });

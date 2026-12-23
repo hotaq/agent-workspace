@@ -203,6 +203,7 @@ describe("cards (folder.ts)", () => {
     expect(refusedText("/x[1]", { kind: "folder_refused", why: "pattern_name" })).toBe("x[1] (/x[1]). Codex can’t work in a folder whose path has [ ] * ? { } or \\. Rename it, or choose another folder.");
     expect(refusedText("/x", { kind: "folder_refused", why: "system" }, "codex", "/Users/x/old")).toBe(`x (/x). ${T.folder.why.system} ${T.folder.still("old")}`); // the chip stays on the old folder
     expect(refusedText("/x", { kind: "timeout" })).toBe(`x (/x). ${T.folder.why.other}`);
+    expect(refusedText("/x", { kind: "folder_refused", why: "missing" })).toBe("x (/x). This folder can’t be found.");
   });
 });
 

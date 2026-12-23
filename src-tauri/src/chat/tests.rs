@@ -3486,6 +3486,11 @@ fn i104_a_bots_own_folder_refused_for_a_name_says_which_reason() {
         });
         let made = t.call("chat_new", json!({ "bot": s35_bot(&t, None) })).unwrap();
         assert_eq!((made.get("folder"), made["folderSkipped"]["kind"].as_str(), made["folderSkipped"]["why"].as_str()), (None, Some("folder_refused"), Some(why)), "{made}");
+        // both reasons are Codex's own: a Claude chat of such a bot has its folder, so it never shows Codex's words
+        let log = Arc::new(claude_tests::SpawnLog::default());
+        t.app.state::<Arc<Chats>>().set_claude_test(ClaudeStatus::Ready, Duration::from_secs(60), log.spawner());
+        let made = t.call("chat_new", json!({ "bot": s35_bot(&t, None), "engine": "claude", "model": crate::engine::claude::protocol::MODELS[1] })).unwrap();
+        assert_eq!((made["folder"].is_string(), made.get("folderSkipped")), (true, None), "{made}");
         t.app.state::<Arc<Chats>>().close();
     }
 }

@@ -220,6 +220,29 @@ describe("the one list", () => {
     expect(group("bot:trip")?.textContent).toContain("Window seat.");
   });
 
+  // the button is gone before the lists are, and the bots' lists can be the last to answer
+  for (const [name, props, cleared] of [
+    ["an unreadable file", { unsafe: "/sample/home/bots.json", bots: [] }, { unsafe: undefined }],
+    ["memories that didn't load", { bots: null, botsFailed: true }, { botsFailed: false }],
+  ] as const) {
+    test(`Try again after ${name}: focus goes to the first row, never the page`, async () => {
+      let answer!: () => void;
+      let back!: () => void;
+      const slow = new Promise<void>((done) => { answer = done; });
+      const m = await mount({ on: { memory_model_list: async (a) => {
+        if (a.bot) await slow;
+        return { notes: a.bot ? [byBot("m1", "Window seat.")] : [], bytes: 0, limit: 8192 };
+      } } }, { ...props, bots: props.bots && [], reload: () => new Promise<void>((done) => { back = done; }) });
+      button("Try again")!.focus();
+      await press(button("Try again"));
+      await m.rerender({ ...cleared, bots: [bot("trip", "Trip planner")] });
+      await act(async () => back());
+      expect(document.activeElement).not.toBe(document.body);
+      await act(async () => answer());
+      expect(document.activeElement).toBe(row("Window seat."));
+    });
+  }
+
   test("a bot Rust refuses but that stays listed says it couldn't load, never \"Nothing yet\" (I91)", async () => {
     let back!: () => void;
     let refused = true;

@@ -227,3 +227,18 @@ for (const width of [420, 1200, 1600]) {
     await check("botsettings", "h2");
   });
 }
+
+for (const width of [420, 1200]) {
+  test(`${width} px: a double click on Add or a row leaves focus in the panel`, async ({ page }) => {
+    await start(page, width);
+    await openMemory(page, width, { own: { all: [note("a1", "Use metric units.")] } });
+    const inPanel = () => page.evaluate(() => !!document.activeElement?.closest("[data-panel]"));
+    for (const opener of [page.getByRole("button", { name: "Add a memory" }), page.locator(".mem-row")]) {
+      await opener.dblclick();
+      await expect(page.locator(".mem-panel")).toBeVisible();
+      expect(await inPanel()).toBe(true);
+      await page.keyboard.press("Escape");
+      await expect(page.locator(".mem-panel")).toHaveCount(0);
+    }
+  });
+}

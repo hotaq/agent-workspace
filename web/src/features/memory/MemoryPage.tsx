@@ -186,6 +186,7 @@ export function MemoryPage({ api, folder, chat, bot, fromSettings, bots, botsFai
   const field = useRef<HTMLTextAreaElement>(null);
   const keyed = useRef(false); // the last press came from the keyboard
   const failed = useRef(false); // a write just failed
+  const retried = useRef<{ button: HTMLElement; showRing: boolean } | null>(null); // Try again on the whole page
 
   const el = (id: string) => document.getElementById(`${uid}-${id}`);
   const rowKey = (key: string, store: Store, id: string) => `${key}|${store}|${id}`;
@@ -450,7 +451,7 @@ export function MemoryPage({ api, folder, chat, bot, fromSettings, bots, botsFai
       .then(() => Promise.all([readFolders(), Promise.all(keys.map(readPair))]))
       .then(([f, pairs]) => {
         if (!alive.current) return;
-        after(button, showRing, () => main.current?.querySelector<HTMLElement>("li[data-row] button"));
+        retried.current = { button, showRing };
         setWriteUnsafe(undefined);
         setFolders(f);
         // added to what is there: a bot that came back while this ran has its own answer already
@@ -483,6 +484,17 @@ export function MemoryPage({ api, folder, chat, bot, fromSettings, bots, botsFai
     if (!box) return;
     box.style.height = "auto";
     box.style.height = `${box.scrollHeight}px`;
+  });
+  // the whole page tried again: its button goes before the lists are all back, so the first row is waited for
+  useLayoutEffect(() => {
+    const again = retried.current;
+    if (!again) return;
+    const at = document.activeElement;
+    if (at !== document.body && at !== close.current && at !== again.button) retried.current = null; // the owner moved on
+    else if (keys.every((k) => lists[k])) {
+      retried.current = null;
+      after(again.button, again.showRing, () => main.current?.querySelector<HTMLElement>("li[data-row] button"));
+    } else if (at === document.body && close.current) focusWithDeferredRing(close.current, { showRing: again.showRing });
   });
   useLayoutEffect(() => {
     if (!focus.current) return;
@@ -629,7 +641,11 @@ export function MemoryPage({ api, folder, chat, bot, fromSettings, bots, botsFai
         onClick={(e) => onClose(e.detail === 0)}>{CloseIcon}</button>
     </header>
     {/* a key still held, or a second click, presses nothing that the first press put under it */}
-    <main ref={main} onKeyDownCapture={(event) => {
+    <main ref={main} onMouseDownCapture={(event) => {
+      // the second press of a double click often lands on a blank part: focus stays in the panel
+      const inPanel = document.activeElement?.closest("[data-panel]");
+      if (event.detail > 1 && inPanel && !(event.target as Element).closest("textarea,select")) event.preventDefault();
+    }} onKeyDownCapture={(event) => {
       keyed.current = true;
       if (event.key === "Enter" && event.repeat) { event.preventDefault(); event.stopPropagation(); }
     }} onClickCapture={(event) => {

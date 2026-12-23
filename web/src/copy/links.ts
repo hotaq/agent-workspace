@@ -31,6 +31,12 @@ export const L = {
   kept: "Nothing was changed. The suggestions below are from the last run.",
   unchanged: "Nothing was changed.",
   tryAgain: "Try again",
+  unread: "Couldn’t read your memories and notes.",
+  /** why a run or a read failed, by the error's kind */
+  reasons: { links_timeout: "The request timed out after 2 minutes.", links_failed: "The reply could not be used.", links_busy: "Another run has not ended yet." } as Record<string, string | undefined>,
+  reason: "Something went wrong.",
+  noCategory: "No category",
+  unknownBot: "Unknown bot",
   fromLast: (when: string) => `From the last run, ${when}`,
 
   bot: "Bot",

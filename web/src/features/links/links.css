@@ -98,8 +98,9 @@
 .lk .lk-why { margin-top: var(--s2); overflow-wrap: anywhere; }
 
 /* the map: lines in SVG, dots are buttons */
-.lk-map { position: relative; height: 360px; border-radius: var(--r-box); background: rgb(255 255 255 / .015); box-shadow: inset 0 0 0 1px var(--rule); overflow: hidden; }
-.lk-map > svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.lk-map { position: relative; max-height: max(360px, 100vh - 220px); border-radius: var(--r-box); background: rgb(255 255 255 / .015); box-shadow: inset 0 0 0 1px var(--rule); overflow: hidden auto; }
+.lk-plot { position: relative; min-height: 360px; }
+.lk-plot > svg { position: absolute; inset: 0; width: 100%; height: 100%; }
 /* the dot sits on its spot, so lines end in dots; the words hang below */
 .lk-node { --hit: var(--control); position: absolute; transform: translate(-50%, calc(var(--hit) / -2)); width: max-content; min-width: var(--hit); min-height: var(--hit); display: flex; flex-direction: column; align-items: center; gap: 4px; padding: calc(var(--hit) / 2 - 6px) var(--s1) var(--s1); border-radius: var(--r-action); background: none; color: var(--ink); font: var(--w-regular) var(--text-small) / 1.25 var(--font-ui); text-align: center; }
 .lk-node:hover { background: var(--soft); }
@@ -111,6 +112,7 @@
 .lk-map[data-by] :is(.lk-node, line):not([data-lit]) { opacity: .35; }
 .lk-map[data-by] .lk-node:not([data-lit]):is(:hover, :focus-visible) { opacity: 1; }
 .lk-map:not([data-by]) .lk-node > span, .lk-map[data-by] .lk-node:not([data-lit]) > span { display: none; }
+.lk-map[data-running] .lk-node { min-height: 0; }
 
 .lk-group { position: absolute; transform: translate(-50%, -50%); width: var(--d); height: var(--d); display: grid; place-content: center; gap: 2px; padding: var(--s2); border-radius: 50%; background: var(--surface); box-shadow: inset 0 0 0 1px var(--rule); color: var(--ink); font: var(--w-regular) var(--text-ui) / 1.2 var(--font-ui); text-align: center; overflow-wrap: anywhere; }
 button.lk-group:hover { background: var(--soft); }
@@ -130,12 +132,13 @@ button.lk-group:hover { background: var(--soft); }
   .lk-views { display: flex; margin-bottom: var(--s3); }
   .lk-two[data-view="list"] > .lk-side, .lk-two[data-view="map"] > .lk-list, .lk-side-head:not(:has(.lk-all)), .lk-sep { display: none; }
   .lk-side { position: static; }
-  .lk-map { height: 640px; }
-  .lk-groups { height: 420px; }
+  .lk-map { max-height: none; }
+  .lk-plot { min-height: 640px; }
+  .lk-groups .lk-plot { min-height: 420px; }
   .lk-group { width: calc(.8 * var(--d)); height: calc(.8 * var(--d)); min-width: 72px; min-height: 72px; padding: var(--s1); }
   .lk-map:not([data-by="node"]) :is(.lk-node, line):not([data-lit]) { opacity: 1; }
   .lk-map:not([data-by="node"]) line[data-type="related"]:not([data-lit]) { opacity: .55; }
-  .lk-map:not([data-by="node"]) .lk-node:not([data-lit]) > span { display: -webkit-box; }
+  .lk-map:not([data-by="node"], [data-running]) .lk-node:not([data-lit]) > span { display: -webkit-box; }
  }
 @container links (max-width: 559px) {
   .lk-items { grid-template-columns: minmax(0, 1fr); }

@@ -48,6 +48,8 @@ export interface LinksLookProps {
   /** suggestions dismissed since the last run */
   dismissed?: number;
   spots?: Spots;
+  /** px the dots or groups need; the map scrolls when it is shorter */
+  mapHeight?: number;
   /** items without a link, not on the map */
   unlinked?: number;
   /** a big set: the map shows these until one is open (`group`) */
@@ -151,14 +153,20 @@ function Card({ link, items, engine, picked, onPick, onDismiss, onOpenNote }: {
 }
 
 /** The dots and lines. `lit`: the ids to show at full strength with their words; the rest go dim. `by`: what lit them. */
-function LinkMap({ items, links, spots, lit, by, onNode }: { items: Record<string, LinkItem>; links: ItemLink[]; spots: Spots; lit: Set<string>; by?: "card" | "node"; onNode: (id: string) => void }) {
-  // the words, below the dot, stay inside the edge
-  const x = (id: string) => `${Math.min(84, Math.max(16, spots[id][0]))}%`;
-  const y = (id: string) => `${Math.min(80, Math.max(7, spots[id][1]))}%`;
+function LinkMap({ items, links, spots, height, running, lit, by, onNode }: { items: Record<string, LinkItem>; links: ItemLink[]; spots: Spots; height?: number; running: boolean; lit: Set<string>; by?: "card" | "node"; onNode: (id: string) => void }) {
+  const box = useRef<HTMLDivElement>(null);
+  const x = (id: string) => `${spots[id][0]}%`;
+  const y = (id: string) => `${spots[id][1]}%`;
+  // a map taller than its box scrolls to what was picked; only the map moves, never the page
+  const first = [...lit][0];
+  useEffect(() => {
+    const map = box.current!, node = map.querySelector<HTMLElement>(".lk-node[data-lit]");
+    if (node && (node.offsetTop < map.scrollTop || node.offsetTop + 60 > map.scrollTop + map.clientHeight)) map.scrollTop = node.offsetTop - 48;
+  }, [first]);
   const lines = links.flatMap((l) => (l.kind === "idea" ? l.refs.map((i) => [i, l.id]) : [l.refs]).map(([a, b]) => ({ id: l.id, a, b, type: l.kind }))).filter(({ a, b }) => spots[a] && spots[b]);
   const drafts = new Map(links.filter((l) => l.kind === "idea").map((l) => [l.id, l.draft ?? ""]));
   return (
-    <div className="lk-map" role="group" aria-label={L.mapName} data-by={by}>
+    <div ref={box} className="lk-map" role="group" aria-label={L.mapName} data-by={by} data-running={running || undefined}><div className="lk-plot" style={{ height }}>
       <svg aria-hidden="true">{lines.map((l) => <line key={`${l.id} ${l.a}`} data-type={l.type} data-lit={(lit.has(l.a) && lit.has(l.b)) || undefined} x1={x(l.a)} y1={y(l.a)} x2={x(l.b)} y2={y(l.b)} />)}</svg>
       {Object.keys(spots).map((id) => {
         const item = items[id];
@@ -172,22 +180,21 @@ function LinkMap({ items, links, spots, lit, by, onNode }: { items: Record<strin
           </button>
         );
       })}
-    </div>
+    </div></div>
   );
 }
 
-function Groups({ groups, links, unlinked = 0, onGroup }: { groups: LinkGroup[]; links: [string, string][]; unlinked?: number; onGroup?: (id: string) => void }) {
+function Groups({ groups, links, height, unlinked = 0, onGroup }: { groups: LinkGroup[]; links: [string, string][]; height?: number; unlinked?: number; onGroup?: (id: string) => void }) {
   const at = Object.fromEntries(groups.map((g) => [g.id, g.at]));
   return (
-    <div className="lk-map lk-groups" role="group" aria-label={L.groupsName}>
+    <div className="lk-map lk-groups" role="group" aria-label={L.groupsName}><div className="lk-plot" style={{ height }}>
       <svg aria-hidden="true">{links.map(([a, b]) => at[a] && at[b] && <line key={`${a} ${b}`} data-type="related" x1={`${at[a][0]}%`} y1={`${at[a][1]}%`} x2={`${at[b][0]}%`} y2={`${at[b][1]}%`} />)}</svg>
       {groups.map((g) => {
         const look = { className: "lk-group", style: { left: `${g.at[0]}%`, top: `${g.at[1]}%`, "--d": `${Math.round(Math.min(144, Math.max(80, 18.5 * Math.sqrt(g.count))))}px` } as React.CSSProperties };
         const words = <><b>{g.name}</b><small>{L.items(g.count)}</small></>;
         return onGroup ? <button key={g.id} type="button" {...look} data-group={g.id} aria-label={L.openGroup(g.name, g.count)} onClick={() => onGroup(g.id)}>{words}</button> : <div key={g.id} {...look}>{words}</div>;
       })}
-      {unlinked > 0 && <span className="lk-hidden">{L.hidden(unlinked)}</span>}
-    </div>
+    </div>{unlinked > 0 && <span className="lk-hidden">{L.hidden(unlinked)}</span>}</div>
   );
 }
 
@@ -222,7 +229,20 @@ export function LinksLook(p: LinksLookProps) {
   }, [group]);
 
   const title = <><h2>{L.page}</h2><p className="lk-lead">{L.lead(engine)}</p></>;
-  if (!counts) return <div className="lk" ref={root}>{title}</div>;
+  // the counts could not be read: say so, with a way to try once more
+  if (!counts) {
+    return (
+      <div className="lk" ref={root}>
+        {title}
+        {error && (
+          <div className="lk-err" role="alert">
+            <p><b>{L.unread}</b> {error.reason}</p>
+            {p.onRetry && <button type="button" className="act quiet" onClick={p.onRetry}>{L.tryAgain}</button>}
+          </div>
+        )}
+      </div>
+    );
+  }
 
   const total = counts.memories + counts.notes;
   const few = total < MIN_ITEMS;
@@ -340,9 +360,9 @@ export function LinksLook(p: LinksLookProps) {
                 {group !== null && onGroup && <button type="button" className="lk-more lk-all" onClick={() => onGroup(null)}>{L.allGroups}</button>}
               </div>
               {overview
-                ? <Groups groups={groups} links={p.groupLinks ?? []} unlinked={p.unlinked} onGroup={onGroup} />
-                : <LinkMap items={items} links={running ? [] : links} spots={spots} lit={lit} by={node !== null ? "node" : lit.size > 0 ? "card" : undefined} onNode={onNode} />}
-              {overview ? <div className="lk-legend"><span>{L.groups(total, groups.length, !!onGroup)}</span></div> : !running && <Legend engine={engine} />}
+                ? <Groups groups={groups} links={p.groupLinks ?? []} height={p.mapHeight} unlinked={p.unlinked} onGroup={onGroup} />
+                : <LinkMap items={items} links={running ? [] : links} spots={spots} height={p.mapHeight} running={running} lit={lit} by={node !== null ? "node" : lit.size > 0 ? "card" : undefined} onNode={onNode} />}
+              {overview ? <div className="lk-legend"><span>{L.groups(groups.reduce((n, g) => n + g.count, 0), groups.length, !!onGroup)}</span></div> : !running && <Legend engine={engine} />}
               {!overview && !running && (p.unlinked ?? 0) > 0 && <p className="lk-legend">{L.hidden(p.unlinked!)}</p>}
             </div>
           </div>

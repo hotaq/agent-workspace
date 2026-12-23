@@ -1,5 +1,5 @@
 // S34: the Links page (docs/stories/S34-links.md), a lazy chunk. The look is LinksLook.tsx; reading the memories and
-// notes, and the run, come with the next PRs and go in through the same props.
+// notes, and the run, are LinksScreen.tsx.
 import { type ReactNode, useEffect, useRef } from "react";
 import { DRAG } from "../../app/titlebar.ts";
 import { L } from "../../copy/links.ts";

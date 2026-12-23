@@ -10,6 +10,7 @@ import type { BotColour } from "../features/bots/BotAvatar.tsx";
 import { BotCreate, CLAUDE_DEFAULT } from "../features/bots/BotCreate.tsx";
 import { BotHead, BotList, type BotRowData, BotsTop, ChatOwner, type BotTab } from "../features/bots/BotsLook.tsx";
 import type { Folder, FolderEdit } from "../features/bots/BotFolders.tsx";
+import type { LinksShelf } from "../features/links/LinksScreen.tsx";
 import { type Bot, type BotListing, type Deletion, DEFAULT_BOT, botChats, botOf, botRows, refusedFile, shownBots } from "../features/bots/listing.ts";
 import { B } from "../copy/bots.ts";
 import { ChatPane, type Phase } from "./ChatPane.tsx";
@@ -29,7 +30,7 @@ import { FAILED_NOTE, LOADING_NOTE, type Paging, fieldKey, noMatchNote, searchKe
 /** The Notes page is its own chunk (S18 L3): the window loads it when the Notes button is first pressed */
 const NotesPage = lazy(() => import("../features/notes/NotesPage.tsx").then((m) => ({ default: m.NotesPage })));
 /** The Links page (S34) is a chunk of its own too, loaded when the Links button is first pressed */
-const LinksPage = lazy(() => import("../features/links/LinksPage.tsx").then((m) => ({ default: m.LinksPage })));
+const LinksScreen = lazy(() => import("../features/links/LinksScreen.tsx").then((m) => ({ default: m.LinksScreen })));
 /** The Settings page (S27 PR 2) is a chunk of its own too, loaded when the Settings button is first pressed */
 const SettingsPage = lazy(() => import("../features/settings/SettingsPage.tsx").then((m) => ({ default: m.SettingsPage })));
 
@@ -354,6 +355,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
   const notesReturn = useRef<boolean | null>(null);
   /** S34: the Links page, in the same place */
   const [linksOpen, setLinksOpen] = useState(false);
+  const [linksShelf] = useState<LinksShelf>(() => ({ data: null, running: false, asked: 0, dismissed: new Set() }));
   const linksButton = useRef<HTMLButtonElement>(null);
   const linksReturn = useRef<boolean | null>(null);
   /** S27 PR 2: the Settings page (MCP servers), the third page beside Memory and Notes (one at a time) */
@@ -1500,7 +1502,8 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
       )}
       {linksOpen && (
         <Suspense fallback={null}>
-          <LinksPage toolbar={toolbar} narrow={narrow} behind={narrow && listShown} onClose={closeLinks} />
+          <LinksScreen api={api} shelf={linksShelf} bots={listing?.bots ?? []} toolbar={toolbar} narrow={narrow} behind={narrow && listShown} onClose={closeLinks}
+            onOpenNote={(id) => leaving(() => { noteShelf.open = null; noteShelf.show = id; openNotes(); })} />
         </Suspense>
       )}
       {creating && <BotCreate api={api} used={ownBots(listing).map((b) => b.color as BotColour)} count={ownBots(listing).length} narrow={narrow}

@@ -117,20 +117,22 @@ impl Chats {
         Some(pick)
     }
 
-    /// An archived chat's pick waits here for the chat to be opened again
+    /// An archived chat's pick, and a bot's level still waiting for its model (S33), wait here for the chat to be opened again
     pub(super) fn park_pick(&self, key: &str, entry: &Entry) {
-        if let Some(pick) = entry.pick.lock().unwrap().clone() {
+        let waiting = (entry.pick.lock().unwrap().clone(), entry.level.lock().unwrap().clone());
+        if waiting != (None, None) {
             let mut parked = self.parked_picks.lock().unwrap();
             if parked.len() < PARKED_PICKS {
-                parked.insert(key.to_owned(), pick);
+                parked.insert(key.to_owned(), waiting);
             }
         }
     }
 
-    /// A chat opened again takes back the pick it had when it was archived
+    /// A chat opened again takes back what it had when it was archived
     pub(super) fn restore_pick(&self, key: &str, entry: &Entry) {
-        if let Some(pick) = self.parked_picks.lock().unwrap().remove(key) {
-            *entry.pick.lock().unwrap() = Some(pick);
+        if let Some((pick, level)) = self.parked_picks.lock().unwrap().remove(key) {
+            *entry.pick.lock().unwrap() = pick;
+            *entry.level.lock().unwrap() = level;
         }
     }
 

@@ -66,7 +66,7 @@ pub struct Bot {
     pub folder: Option<String>,
     /// Names from the owner's MCP server list, never a command (P1)
     pub mcp: Vec<String>,
-    /// A delete began and has not ended: the bot has no rights (DL3, a later PR sets it)
+    /// A delete began and has not ended: the bot has no rights (DL3)
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub deleting: bool,
 }
@@ -219,53 +219,59 @@ fn chat_id_ok(s: &str) -> bool {
 }
 
 /// Every check the app makes on a bot, on save and on read: what is returned is what the app keeps. The id is not checked here.
-fn cleaned(bot: &Bot) -> Result<Bot, BotsError> {
+/// A refusal names the field it is about.
+fn cleaned(bot: &Bot) -> Result<Bot, (BotsError, &'static str)> {
+    let of = |field| move |e| (e, field);
     if !(1..=8).contains(&bot.color) {
-        return Err(BotsError::BadValue);
+        return Err((BotsError::BadValue, "color"));
     }
+    let name = line(&bot.name, NAME_CHARS).map_err(of("name"))?;
+    let role = line(&bot.role, ROLE_CHARS).map_err(of("role"))?;
+    let instructions = block(&bot.instructions).map_err(of("instructions"))?;
     let engine = match bot.engine.as_deref() {
         None => None,
         Some(e @ ("codex" | "claude")) => Some(e.to_owned()),
-        Some(_) => return Err(BotsError::BadValue),
+        Some(_) => return Err((BotsError::BadValue, "engine")),
     };
+    let model = bot.model.as_deref().map(|m| token(m, 64)).transpose().map_err(of("model"))?;
+    let effort = bot.effort.as_deref().map(|m| token(m, 64)).transpose().map_err(of("effort"))?;
     let folder = match bot.folder.as_deref() {
         None => None,
         Some(f) => {
             // a path as text only (4,096 bytes, absolute, no control character); the folder guard decides at use
             if f.len() > 4096 || !f.starts_with('/') || f.chars().any(char::is_control) {
-                return Err(BotsError::BadValue);
+                return Err((BotsError::BadValue, "folder"));
             }
             if path_looks_secret(f) {
-                return Err(BotsError::SecretDetected);
+                return Err((BotsError::SecretDetected, "folder"));
             }
             Some(f.to_owned())
         }
     };
     if bot.mcp.len() > MAX_MCP {
-        return Err(BotsError::TooMany);
+        return Err((BotsError::TooMany, "mcp"));
     }
     let mut seen = HashSet::new();
     let mut mcp = vec![];
     for name in &bot.mcp {
-        let name = token(name, MCP_NAME_CHARS)?;
+        let name = token(name, MCP_NAME_CHARS).map_err(of("mcp"))?;
         if !seen.insert(name.clone()) {
-            return Err(BotsError::BadValue);
+            return Err((BotsError::BadValue, "mcp"));
         }
         mcp.push(name);
     }
-    Ok(Bot {
-        id: bot.id.clone(),
-        name: line(&bot.name, NAME_CHARS)?,
-        role: line(&bot.role, ROLE_CHARS)?,
-        color: bot.color,
-        instructions: block(&bot.instructions)?,
-        engine,
-        model: bot.model.as_deref().map(|m| token(m, 64)).transpose()?,
-        effort: bot.effort.as_deref().map(|m| token(m, 64)).transpose()?,
-        folder,
-        mcp,
-        deleting: bot.deleting,
-    })
+    Ok(Bot { id: bot.id.clone(), name, role, color: bot.color, instructions, engine, model, effort, folder, mcp, deleting: bot.deleting })
+}
+
+/// What the owner's settings page may save: colour 8 is Default's, and an empty role is General
+pub(crate) fn owners(bot: &mut Bot) -> Result<(), (BotsError, Option<&'static str>)> {
+    if !(1..=7).contains(&bot.color) {
+        return Err((BotsError::BadValue, Some("color")));
+    }
+    if matches!(line(&bot.role, ROLE_CHARS), Err(BotsError::Empty)) {
+        bot.role = "General".into();
+    }
+    cleaned(bot).map(drop).map_err(|(e, field)| (e, Some(field)))
 }
 
 /// The keys of `obj` are among `required` and `optional`, and all of `required` are there
@@ -714,25 +720,127 @@ impl Bots {
         self.write("assign.json", &json!({ "version": VERSION, "chats": assign }), CHATS_BYTES)
     }
 
-    /// `bot_create`, the owner's New bot page: the one writer of instructions the app has (I3: no tool of a model
-    /// reaches it). An empty role is General; colour 8 is Default's. A refusal names the field it is about.
+    /// `bot_create`, the owner's New bot page. With [`Bots::save`], the only writers of instructions the app has (I3: no
+    /// tool of a model reaches them). A refusal names the field it is about.
     pub(crate) fn create(&self, mut bot: Bot) -> Result<Bot, (BotsError, Option<&'static str>)> {
-        if !(1..=7).contains(&bot.color) {
-            return Err((BotsError::BadValue, Some("color")));
-        }
-        line(&bot.name, NAME_CHARS).map_err(|e| (e, Some("name")))?;
-        match line(&bot.role, ROLE_CHARS) {
-            Err(BotsError::Empty) => bot.role = "General".into(),
-            role => drop(role.map_err(|e| (e, Some("role")))?),
-        }
-        block(&bot.instructions).map_err(|e| (e, Some("instructions")))?;
+        owners(&mut bot)?;
         self.check().and_then(|()| self.add(&bot)).map_err(|e| (e, None))
+    }
+
+    /// `bot_save`, the owner's settings page: every field of bot `id` is replaced by `bot`'s. A bot being deleted is not
+    /// edited.
+    pub(crate) fn save(&self, id: &str, mut bot: Bot) -> Result<Bot, (BotsError, Option<&'static str>)> {
+        owners(&mut bot)?;
+        self.check().map_err(|e| (e, None))?;
+        let bot = Bot { id: id.to_owned(), deleting: false, ..cleaned(&bot).map_err(|(e, field)| (e, Some(field)))? };
+        self.change_bot(id, |slot| {
+            if slot.deleting {
+                return Err(BotsError::Deleting);
+            }
+            *slot = bot.clone();
+            Ok(())
+        })
+        .map_err(|e| (e, None))?;
+        Ok(bot)
+    }
+
+    /// Changes one bot of `bots.json` under the lock; nothing is written when `change` leaves it as it was
+    fn change_bot(&self, id: &str, change: impl FnOnce(&mut Bot) -> Result<(), BotsError>) -> Result<(), BotsError> {
+        if !Self::dir_state(&self.dir)? {
+            return Err(BotsError::NotFound);
+        }
+        let _l = self.hold()?;
+        let mut bots = self.read_bots()?;
+        let slot = bots.iter_mut().find(|b| b.id == id).ok_or(BotsError::NotFound)?;
+        let old = slot.clone();
+        change(slot)?;
+        if *slot != old {
+            self.write("bots.json", &json!({ "version": VERSION, "bots": bots }), BOTS_BYTES)?;
+        }
+        Ok(())
+    }
+
+    /// S33 DL3: from here on bot `id` has no rights, until [`Bots::remove`] takes it out. Safe to repeat.
+    pub(crate) fn mark_deleting(&self, id: &str) -> Result<(), BotsError> {
+        self.change_bot(id, |bot| {
+            bot.deleting = true;
+            Ok(())
+        })
+    }
+
+    /// Is `chat` of a bot that is being deleted? Nothing is sent in such a chat (DL3).
+    pub(crate) fn deleting_chat(&self, chat: &str) -> bool {
+        let (Ok(bots), Ok(assign)) = (self.read_bots(), self.read_assign()) else { return false };
+        assign.get(chat).is_some_and(|id| bots.iter().any(|b| b.id == *id && b.deleting))
+    }
+
+    /// The chats `assign.json` gives bot `id`: the only list a delete goes by (DL2)
+    pub(crate) fn chats_of(&self, id: &str) -> Result<Vec<String>, BotsError> {
+        Ok(self.read_assign()?.into_iter().filter_map(|(chat, bot)| (bot == id).then_some(chat)).collect())
+    }
+
+    /// I25: a deleted chat's `mcp.json` entry goes with it
+    pub(crate) fn drop_chat_mcp(&self, chats: &[String]) -> Result<(), BotsError> {
+        if !Self::dir_state(&self.dir)? {
+            return Ok(());
+        }
+        let _l = self.hold()?;
+        let mut all = self.read_chat_mcp()?;
+        let before = all.len();
+        all.retain(|chat, _| !chats.contains(chat));
+        if all.len() != before {
+            self.write("mcp.json", &json!({ "version": VERSION, "chats": all }), CHATS_BYTES)?;
+        }
+        Ok(())
+    }
+
+    /// S33 DL2: takes the `mcp.json`, `seen.json`, `layout.json` and then `assign.json` entries of bot `id`, whose chats
+    /// `chats` are all deleted. `assign.json` goes last: until it does, a retry still knows the chats. A chat that got an
+    /// entry since `chats` was read (not deleted) stops it.
+    pub(crate) fn forget_entries(&self, id: &str, chats: &[String]) -> Result<(), BotsError> {
+        self.drop_chat_mcp(chats)?;
+        let _l = self.hold()?;
+        let mut seen = self.seen()?;
+        let before = seen.len();
+        seen.retain(|chat, _| !chats.contains(chat));
+        if seen.len() != before {
+            self.write("seen.json", &json!({ "version": VERSION, "chats": seen }), CHATS_BYTES)?;
+        }
+        let mut layout = self.layout()?;
+        let old = layout.clone();
+        layout.pins.retain(|p| p != id);
+        layout.folders.iter_mut().for_each(|f| f.bots.retain(|b| b != id));
+        if layout != old {
+            self.write("layout.json", &json!({ "version": VERSION, "pins": layout.pins, "folders": layout.folders }), LAYOUT_BYTES)?;
+        }
+        let mut assign = self.read_assign()?;
+        if assign.iter().any(|(chat, bot)| bot == id && !chats.contains(chat)) {
+            return Err(BotsError::Deleting);
+        }
+        let before = assign.len();
+        assign.retain(|_, bot| bot != id);
+        if assign.len() != before {
+            self.write("assign.json", &json!({ "version": VERSION, "chats": assign }), CHATS_BYTES)?;
+        }
+        Ok(())
+    }
+
+    /// S33 DL3: the bot record, last: only of a bot marked for delete that no chat names any more
+    pub(crate) fn remove(&self, id: &str) -> Result<(), BotsError> {
+        let _l = self.hold()?;
+        let mut bots = self.read_bots()?;
+        let at = bots.iter().position(|b| b.id == id && b.deleting).ok_or(BotsError::NotFound)?;
+        if self.read_assign()?.values().any(|bot| bot == id) {
+            return Err(BotsError::Deleting);
+        }
+        bots.remove(at);
+        self.write("bots.json", &json!({ "version": VERSION, "bots": bots }), BOTS_BYTES)
     }
 
     /// A new bot at the end of the list, with an id the app makes (B2). `bot.id` and `bot.deleting` are ignored. Every cap
     /// and the secret check run here, in Rust (U1, I1).
     pub(crate) fn add(&self, bot: &Bot) -> Result<Bot, BotsError> {
-        let mut bot = Bot { deleting: false, ..cleaned(bot)? };
+        let mut bot = Bot { deleting: false, ..cleaned(bot).map_err(|(e, _)| e)? };
         let _l = self.hold()?;
         let mut bots = self.read_bots()?;
         if bots.len() >= MAX_BOTS {

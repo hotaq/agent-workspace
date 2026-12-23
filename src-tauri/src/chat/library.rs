@@ -322,6 +322,20 @@ impl Chats {
     }
 
     pub(super) fn manage(&self, chat: &str, since: u64, action: ChatCommand) -> Result<(), CodexError> {
+        // S33 I25: a deleted chat's `mcp.json` entry goes with it (its names, read before the chat is gone)
+        let deleted = matches!(action, ChatCommand::Delete { .. }).then(|| {
+            let key = self.key_of(chat);
+            [chat.to_owned(), self.thread_of(&key).unwrap_or_else(|| key.clone()), key]
+        });
+        let result = self.manage_one(chat, since, action);
+        // `NotListed` and `RecordUpdate`: the chat is gone from the app all the same
+        if let (Some(names), Some(bots), Ok(()) | Err(CodexError::NotListed | CodexError::RecordUpdate)) = (&deleted, &self.bots, &result) {
+            let _ = bots.drop_chat_mcp(names); // only names are left behind when this cannot be written
+        }
+        result
+    }
+
+    fn manage_one(&self, chat: &str, since: u64, action: ChatCommand) -> Result<(), CodexError> {
         if !codex::valid_id(chat) {
             return Err(CodexError::BadId);
         }

@@ -48,6 +48,8 @@ export const N = {
   textField: "Note text",
   hint: (size: string) => `${size} · Markdown · [[ links a note`,
   cancel: "Cancel",
+  /** Closes a banner that only says what happened */
+  dismiss: "Dismiss",
   /** #183 I5: the shelf holds `n` drafts, the most; the editor stays open until this draft is saved or discarded */
   shelfFull: (n: number) => `You have ${n} notes with unsaved changes, the most Thoth can keep. Save this one, or discard its changes, to leave.`,
   discardChanges: "Discard changes",
@@ -66,12 +68,33 @@ export const N = {
       text: "Something in the Note text looks like a key or token, so the note wasn’t saved. Bots read notes, so keep secrets out. Remove that line to save.",
     },
     note_invalid: {
-      folder: "This Category can’t be used. Keep to 8 levels and 64 characters each, with no leading dot, “:”, “\\” or hidden characters.",
+      folder: "This Category can’t be used. Keep to 8 levels and 64 characters each, with no empty level and no leading dot, “:”, “\\” or hidden characters.",
       title: "A note needs a Title of up to 200 characters, with no hidden characters. Change the Title to save.",
       tags: "A tag on this note isn’t allowed. Tags can’t be edited here: copy your text, fix the tag in the note’s file, then reopen the note.",
       text: "The Note text has a hidden control character. Remove it to save.",
     },
   } as Record<string, Record<string, string>>,
+  /** A note made for the owner that was not made: it has no box to mark, so the banner says it. A refused [[link]] names the
+   *  field and never repeats what was typed; Undo of a delete checks no text, so it fails only on the disk */
+  notMade: {
+    restored: "The note wasn’t restored. Try Undo again before you open anything else.",
+    linked: "The linked note wasn’t created",
+  },
+  notMadeWhy: {
+    note_secret_detected: {
+      folder: "its Category looks like a key or token",
+      title: "its Title looks like a key or token",
+    },
+    note_invalid: {
+      folder: "its Category can’t be used",
+      title: "its Title isn’t allowed",
+    },
+  } as Record<string, Record<string, string>>,
+  /** A linked note takes the Category of the note it was made from, so a refused one is that note's, not the new one's */
+  linkedFolderWhy: {
+    note_secret_detected: "it uses this note’s Category, which looks like a key or token",
+    note_invalid: "it uses this note’s Category, which can’t be used",
+  } as Record<string, string>,
   /** invoke error kinds (Dev 2, note_* commands): a field's words show under it; the rest in a banner that keeps the text */
   error: {
     note_secret_detected: "This looks like a key or token, so the note wasn’t saved. Bots read notes, so keep secrets out.",

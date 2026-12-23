@@ -246,8 +246,26 @@ describe("writing", () => {
     await flush();
     const said = $(".note-banner.bad")!.textContent!;
     expect(said).toContain("too big, or a folder in it is nested more than 8 levels deep");
+    // the note that was left out of the list is not gone
+    expect(said).toContain("Their files are still on disk.");
     expect(said).not.toContain("SECRET english");
     expect(said).not.toContain("can’t be written right now"); // not the generic words
+  });
+
+  test("a note whose file Thoth can’t use is not called deleted, and the typed text stays", async () => {
+    const b = backend();
+    await mount(b.api);
+    await open("Test commands");
+    await click(btn("Edit"));
+    await type($<HTMLTextAreaElement>("textarea")!, "typed and not yet saved");
+    b.st.fail.set("note_update", { kind: "note_unreadable", message: "SECRET english" });
+    await click(btn("Save"));
+    await flush();
+    const said = $(".note-banner.bad")!.textContent!;
+    expect(said).toContain("Thoth can’t use this note’s file. It’s still on disk, but there may be two copies of it, or it may be over 128 KB or damaged. Fix it in the Notes folder, then try again.");
+    expect(said).not.toContain("deleted");
+    expect(said).not.toContain("SECRET english");
+    expect($<HTMLTextAreaElement>("textarea")!.value).toBe("typed and not yet saved");
   });
 
   test("a note that looks like a secret is not saved: said under the text, the text stays", async () => {

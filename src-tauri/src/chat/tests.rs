@@ -1882,6 +1882,40 @@ fn memory_folders_are_the_folders_that_have_a_memory() {
     assert_eq!((err["kind"].as_str(), err["path"].as_str()), (Some("memory_unsafe"), Some("folders")));
 }
 
+/// The one-list Memory page reads each group by itself: a group that can't be read fails alone, and is never an empty list
+#[test]
+fn a_memory_group_that_cannot_be_read_fails_alone() {
+    use crate::bots::{Bot, Bots};
+    let hub = HubFake::new("ok", (0, 0), &[]);
+    let t = TestApp::build(|data| {
+        let bots = Arc::new(Bots::at(data));
+        let chats = Chats::new(&hub.program(), data.join("chats")).with_memory(Memory::at(data).with_bots(bots)).with_bots(Bots::at(data));
+        crate::app_with(mock_builder(), chats)
+    });
+    let bots = Bots::at(&t.data);
+    let [broken, fine] = ["Scribe", "Coder"].map(|name| bots.add(&Bot { name: name.into(), ..Bot::default_bot() }).unwrap().id);
+    t.call("memory_add", json!({ "bot": broken, "text": "Sign as Scribe." })).unwrap();
+    t.call("memory_add", json!({ "bot": fine, "text": "Test first." })).unwrap();
+    let files = std::fs::read_dir(t.data.join("memory").join("bots")).unwrap().map(|e| e.unwrap().path());
+    let file = files.into_iter().find(|p| std::fs::read_to_string(p).unwrap().contains("Sign as Scribe.")).unwrap();
+    std::fs::write(&file, "not json").unwrap();
+    let count = |body| t.call("memory_list", body).map(|v| v["notes"].as_array().unwrap().len());
+
+    let err = count(json!({ "bot": broken })).unwrap_err();
+    assert_eq!((err["kind"].as_str(), err["path"].as_str()), (Some("memory_unsafe"), file.file_name().unwrap().to_str()));
+    assert!(!err.to_string().contains(t.data.to_str().unwrap()), "no store path: {err}");
+    assert_eq!((count(json!({ "bot": fine })).unwrap(), count(json!({})).unwrap()), (1, 0));
+
+    // a bot being deleted is read and written by nobody
+    bots.mark_deleting(&fine).unwrap();
+    assert_eq!(count(json!({ "bot": fine })).unwrap_err()["kind"], "memory_not_allowed");
+    assert_eq!(t.call("memory_add", json!({ "bot": fine, "text": "late" })).unwrap_err()["kind"], "memory_not_allowed");
+
+    std::fs::write(t.data.join("bots").join("bots.json"), "not json").unwrap();
+    let err = count(json!({ "bot": broken })).unwrap_err();
+    assert_eq!((err["kind"].as_str(), err["path"].as_str()), (Some("bot_unsafe"), Some("bots.json")));
+}
+
 /// S26 PR 3: one preview for every engine: the notes both are told, and each engine's own file with its state. A file the
 /// app reads and does not send (Claude's) never has its text in the preview
 #[test]

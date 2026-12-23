@@ -100,21 +100,33 @@ Owner's words (2026-12-23): "ให้บอตทุกตัวมีโฟล
 
 ## Tasks
 
-- [ ] PR 1, Rust: make, record and use the folder for bots (not Default); skip it as last used folder; tests; no screen change
-- [ ] PR 2, screen: Bot settings, New bot, delete box; Default's own folder
-- [ ] User test in the built app, at most 3 real engine calls
-- [ ] Retro
+- [x] PR 1, Rust: make, record and use the folder for bots (not Default); skip it as last used folder; tests; no screen change (#354)
+- [x] PR 2, screen: Bot settings, New bot, delete box; Default's own folder (#358)
+- [ ] User test in the built app, at most 3 real engine calls: 2 used and passed (Codex 1, Claude 1); the third, _waiting for Tester_
+- [x] Retro (`docs/retro/2026-12-23-s35-bot-folders.md`)
 
 ## Numbers
 
 | Measure | Value | Source |
 |---|---|---|
+| Lines, PR 1 (Rust) | +599 / −27 in 13 files | #354 |
+| Lines, PR 2 (screens and Default) | +719 / −112 in 31 files | #358 |
+| Tests after merging `main` | vitest 1085/1085 | #358 |
+| Tests before that merge | `cargo test --lib` 1205 passed, 7 ignored; Playwright WebKit 250/250 | #358 |
+| App JS and CSS, gzip | 194,901 to 196,615 bytes | #358 |
+| Cost of a new bot chat | one lock hold, at most two `mkdir` for the levels, one read of `homes.json` | #354 |
+| New dependencies | none | |
 
 ## Reviews
 
 | Reviewer | Result | Commit | Link |
 |---|---|---|---|
 | Security (story) | The plan stands; conditions B1 to B12 added | f5e53ceb | report kept with the team until I88 is fixed |
+| Security (PR 1) | Pass, B1 to B10 met; Low follow-ups only | 70d5b297 | #354 |
+| Tester (PR 1) | Pass on macOS | 70d5b297 | #354 |
+| Security (PR 2) | Pass | 4c00cf74 | #358 |
+| UX/UI (PR 2) | Pass | 9dfad029 | #358 |
+| Tester (PR 2) | Pass, no blockers | 9dfad029 | #358 |
 
 ## Log
 
@@ -126,3 +138,4 @@ Owner's words (2026-12-23): "ให้บอตทุกตัวมีโฟล
 - 2026-12-23: UX/UI's spec updated (f5058fa3): true wording for what Codex can read, and Default before its first message. Story ready.
 - 2026-12-23: PR 1 (Rust). No owner MCP server in any chat in a bot's folder, by where the folder is (also one the owner picks by hand). Change log: a Codex bot can read most files on this Mac outside its own folder without asking; the screen wording comes with PR 2.
 - 2026-12-23: PR 2 (screen and Default). Default gets its own folder at its first message: it can then edit files and run commands there without asking. In Codex chats only, it can use the MCP servers the owner added and asks before it uses a tool. Codex can read most files on this Mac. A folder chat whose folder can't be used says so, in both engines. Still open: real-app pictures and the owner's approval of them.
+- 2026-12-23: follow-ups after review: the two lines about servers added in Thoth's Settings now say Claude and a project folder the owner chose (Codex reads its own config, not that list); a chat sent with no folder keeps the reason on screen. Retro written. Still open: the third real engine call.

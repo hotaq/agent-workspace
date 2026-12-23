@@ -47,13 +47,6 @@ impl Chats {
         Approvals::new(chat, self.card_timeout, move |nonce, turn, why| emit(ClosedPayload { chat: key.clone(), turn, nonce: nonce.to_owned(), reason: why.as_str() }))
     }
 
-    /// The cards of Claude folder chat `chat`: as [`Chats::approvals_for`], and an edit of an instruction file (`AGENTS.md`,
-    /// `CLAUDE.md`) is asked every time, never remembered by "Allow for this chat"
-    pub(super) fn claude_approvals_for(&self, chat: &str, emit: impl Fn(ClosedPayload) + Send + Sync + 'static) -> Arc<Approvals> {
-        let key = chat.to_owned();
-        Approvals::new_asking_for_instructions(chat, self.card_timeout, move |nonce, turn, why| emit(ClosedPayload { chat: key.clone(), turn, nonce: nonce.to_owned(), reason: why.as_str() }))
-    }
-
     /// A new folder chat of `who` in `folder` (rule 3 first)
     pub(super) fn new_folder_chat(&self, folder: &Path, who: &crate::bots::Who, since: u64, emit: impl Fn(ClosedPayload) + Send + Sync + 'static) -> Result<NewChat, ErrorPayload> {
         // S17: a folder a Claude chat holds is not given to Codex (one provider per real folder); the check, the start

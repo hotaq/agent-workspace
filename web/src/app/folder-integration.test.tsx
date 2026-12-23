@@ -174,6 +174,18 @@ describe("cards (folder.ts)", () => {
     expect(cardView(mcp(), "demo-app")).toMatchObject({ title: T.ask.tool, rows: [[T.ask.server, "github"], [T.ask.toolName, "create_issue"]], args: '{"repo":"a/b"}', why: null, scope: T.ask.scope.tool, target: "github · create_issue" });
   });
 
+  test("a file card says outside the folder only when every file is, compared part by part", () => {
+    const dir = "/Users/x/demo-app";
+    const title = (c: Card) => cardView(c, "demo-app", dir).title;
+    const at = (...paths: string[]): Card => ({ ...patch(), paths } as Card);
+    expect(title(at(`${dir}/AGENTS.md`))).toBe("Write a file in demo-app");
+    expect(title(files([[`${dir}/a`, "read"]]))).toBe("Read a file in demo-app");
+    expect(title(at(`${dir}/AGENTS.md`, "/Users/x/b"))).toBe("Use 2 files");
+    expect(title(files([["/a", "read"], [`${dir}/b`, "write"]]))).toBe("Use 2 files");
+    expect(title(at("/Users/x/a", "/Users/x/b"))).toBe("Use 2 files outside demo-app");
+    expect(title(at(`${dir}-2/a`))).toBe("Write a file outside demo-app");
+  });
+
   test("a card turns into one line; the decision sent for each answer; a nonce shows once", () => {
     expect(logLine(mcp(), "chat", "demo-app")).toEqual({ row: "log", id: "card-m1", kind: "mcp", how: "chat", target: "github · create_issue" });
     expect(["once", "chat", "declined", "reply"].map((a) => decisionOf(a as never))).toEqual(["once", "chat", "decline", "decline"]);

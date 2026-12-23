@@ -3,10 +3,11 @@ Status: draft · Owner: Dev · PR: — · Plan step: after S33
 
 ## Goal
 The owner can press one button, see which memories and notes say the same thing, disagree or are out of date,
-and fix a memory with one click that can be undone. The model only suggests. The owner decides.
+and fix a memory or a note with changes that can be undone. The model only suggests. The owner decides.
 
 Design: direction B (cards with a small map), `docs/design/S34-graph/spec.md` on `uxui/s34-graph-mocks` @ b89d523f.
-Code references below are to `src-tauri/src/` on main @ 23457edd.
+That spec predates the rules below for notes and for a suggested text; where they differ, this story wins until the spec is updated.
+Code references below are to `src-tauri/src/` on main @ 7e38dbc5.
 
 ## What the run reads (question a)
 The run is one request to one engine: the engine and model a new Default chat would use.
@@ -74,7 +75,7 @@ So the promise is "nothing it can call can act", not "no tool is offered". PR 2 
   A card whose item changed, was deleted or is no longer shared is not shown.
 
 ## What a click may change
-- **v1 changes memory only.** A note on a card has "Open note", no delete and no merge (decision 1).
+- v1 changes memory and notes (decision 1). This section is memory; notes have more rules, in the next one.
 - The model reads every item in one request, so **any `draft` may hold text from any item sent in that run**.
 - Merge: two memories in the same scope. One click keeps one of the two texts, the one the owner picks, unchanged in its own store with
   its own tag, and deletes the other. The deleted one's pin moves over only to an untagged memory: pinning a tagged one asks first (`S32-pin-memory.md`). Conflict "Keep A" deletes the other memory. Stale: delete or edit the memory.
@@ -87,6 +88,40 @@ So the promise is "nothing it can call can act", not "no tool is offered". PR 2 
   screen says so.
 - Caps stay: 20 model memories and 10 tagged per scope (`memory/tools.rs:40`), 8 KiB per scope (`memory/mod.rs:34`), 5 pins.
 
+## Changing notes
+The model saw at most the first 1,000 characters of a note, so no note is deleted or rewritten from a card alone.
+
+| Pair on the card | Offered |
+|---|---|
+| note and note, conflict | Keep A, Keep B (each deletes the other note) |
+| note and note, duplicate | Merge…, Keep both |
+| memory and note | Open note, delete or edit the memory. Never a note delete, never a merge across the two |
+| stale | the old item is always a memory, as above |
+| idea | a suggested memory, as above. No note is made from it |
+
+- **Confirm first.** Keep A, Keep B and Merge… open a view with the **full current text** of the note that goes away (read from disk then),
+  its category, who sees it, how many notes link to it and what happens to the kept note. Only a second press there deletes.
+  The view says the suggestion was made from the start of each note.
+- **Merge** keeps one of the two texts unchanged, the one the owner picks. A combined text goes through "Edit…" only: both full texts
+  on screen and one field that starts with the kept note's full text, never with the suggestion (at most 500 characters, from the
+  starts only), which is shown beside it. Saving asks the same confirm.
+- **Write nothing if anything changed.** Right before writing, both notes must still be what the run read: the revision of the whole
+  file (`Summary.rev`, a hash, `vault/mod.rs:484`), the category and the note's access entries; the texts on screen are that revision.
+  `Vault::delete` takes no revision today. The new delete moves the file aside, compares that file, and removes it only if it matches,
+  so a save by another program in that moment is not lost (one still writing into the open file can be).
+- A note with an unsaved edit on the Notes page is not changed from Links: save or discard it first.
+- **A merge never widens** (one click or "Edit…"). The kept note keeps its access only if every bot and engine that can read it can also
+  read the other one, at the same level or higher. Otherwise Thoth sets it to "Not shared" (and removes rules that name it), and the
+  confirm view says so; the owner shares it again with "Who sees it". In "Edit…" the owner may instead keep its present access:
+  "Not shared" is preselected, and the bots that would newly read the other note's text are listed. Engine limits combine to what both
+  allow. A chat narrowed to some notes keeps the kept one only if it had both. Narrow first, then write the text, then remove the
+  other: stopping half way never widens and never loses.
+- Keep A and Keep B merge nothing: the kept note's text and access stay as they are.
+- "Not shared" rather than the lower level of each bot: the Notes screen sets access per category only. Rules on one note would let
+  bots read it while the screen says "No bot sees this note yet".
+- **Links** (`[[title]]`) in other notes are not rewritten. Links to a removed title point to no note until the owner edits them or
+  undoes. The confirm view counts them (`owner_backlinks`, `vault/mod.rs:1140`).
+
 ## Undo never overwrites (question d)
 Memory has no revision number, so Thoth compares the whole record.
 
@@ -97,7 +132,19 @@ Memory has no revision number, so Thoth compares the whole record.
 - Two files cannot be written as one: write the new first, remove the old after. A crash can leave a double, never a loss.
 - Undo puts back the exact record. Today's `restore` (`memory/mod.rs:780`) refuses model memories and makes a new id, so PR 1 adds this.
 - Changed since: write nothing, say why, drop that step. Refused (scope full, pin cap): write nothing, say why, keep the step.
-- History is in the app's memory and cleared when the owner leaves the page.
+- History is in the app's memory and cleared when the owner leaves the page. Memory and note changes share it, newest first.
+
+**Notes.** Today's Undo (`Vault::restore`, `vault/mod.rs:1017`) cannot be used as it is: it keeps only the last deleted note (a later
+delete anywhere replaces it), gives it a new id, brings back no share, rule, label or engine limit, and cannot take back a changed text.
+What carries over: the bytes are kept in memory and written back with no new text check or size cap (#337), and a folder is made
+again safely (#348).
+
+- Links keeps, per step: the removed note's bytes, id, category and access entries; for a changed kept note, its old bytes and entries.
+- Undo writes nothing, and says why, if the kept note or its access is not as Links left it, a note with the removed id exists, or
+  another note now has its title. The file is created only if none is there (today's `write_at` replaces, so this is new).
+- It brings back the same id, category, title, text, share, rules, label, engine limit and chat narrowing. Rules of categories are
+  whatever they are at that time; Undo does not change them.
+- After leaving the page or quitting, a deleted note is gone, as after a delete on the Notes page. The confirm view says so.
 
 ## Limits and cost (question e)
 - Fewer than 4 items: the button is off.
@@ -121,19 +168,28 @@ Memory has no revision number, so Thoth compares the whole record.
 - [ ] L9 All states of the design (empty, running, none found, error, 200+ items) at 1200 and 420, keyboard and screen reader names as in the spec.
 - [ ] L10 Numbers: time to open the page, bundle before and after (the page is lazy loaded), input tokens of one real run.
 - [ ] L11 An unchanged `draft` is never saved as the owner's and never loses the outside tag. Undo gives back the old tag and pin.
+- [ ] L12 No card button deletes or rewrites a note by itself: the confirm view shows the full text of the note that goes away.
+- [ ] L13 A note changed after the run (also past its first 1,000 characters), moved or re-shared: nothing is written.
+- [ ] L14 No merge lets a bot or engine read text it could not read before, unless the owner chose it in "Edit…" with those bots
+      listed. The Notes page shows the kept note's real access.
+- [ ] L15 Undo of a note change gives back the same bytes, id, category and access, and writes nothing over an edit made elsewhere.
+- [ ] L16 A note with an unsaved edit on the Notes page cannot be deleted or rewritten from Links.
 
 ## Out of scope
-- Deleting, merging or editing notes. Work-folder memory. Automatic or scheduled runs. Keeping results after quit. Search by meaning.
+- Merging a memory with a note. Rewriting links in other notes. Work-folder memory. Automatic or scheduled runs. Keeping results after quit. Search by meaning.
 
 ## Tasks
 | PR | Layer | Content | Review |
 |---|---|---|---|
-| 1 | Rust, data | collect items, parse the reply, check-and-write with exact restore (tests: tag and pin come back; no code takes the two locks in the other order); no engine, no screen | Security |
+| 1 | Rust, data | collect items, parse the reply, memory check-and-write with exact restore (tests: tag and pin come back; no code takes the two locks in the other order); no engine, no screen | Security |
 | 2 | engine run | one-shot Codex and Claude, gates, time limit, Cancel, fake engine tests, probe file | Security |
 | 3 | screen | sidebar button, page, run bar, filters, cards, map, states, 420; Dismiss and Keep both | Tester, UX/UI |
-| 4 | changes and Undo | Keep, Merge, Delete, Add, Edit, undo line | Tester, UX/UI, Security |
+| 4 | memory changes and Undo | Keep, Merge, Delete, Add, Edit, undo line | Tester, UX/UI, Security |
+| 5 | Rust, notes | delete and rewrite with revision check, narrowing, note history and restore | Security |
+| 6 | note screens and Undo | confirm view, "Edit…" with both texts, unsaved edit guard | Tester, UX/UI, Security |
 
-PR 3 ships only with PR 4 close behind: until then a card offers no change.
+PR 3 ships only with PR 4 close behind: until then a card offers no change. Until PR 6 a note on a card has only "Open note",
+and v1 is done when PR 6 is in.
 
 ## How to test, as the owner would
 Built app, sample home, fake `codex` and `claude` that record what they receive. Never the owner's data.
@@ -146,23 +202,26 @@ Built app, sample home, fake `codex` and `claude` that record what they receive.
 5. Merge, delete and add. Undo all three, step by step.
 6. Merge again, edit that memory on the Memory page, Undo: nothing changes and the reason shows.
 7. Make the fake engine fail and reply with nonsense: the last cards stay, nothing changes.
-8. Repeat at 420 wide with the keyboard only.
+8. Two long notes that differ only near the end, one shared and one not: Merge, read the confirm view, keep the shared one.
+   It becomes "Not shared". Undo: both are back with their text and access.
+9. Open the confirm view, edit that note in another editor, press Delete: nothing changes.
+10. Repeat at 420 wide with the keyboard only.
 
 ## Real calls (at most 3, none before PR 2)
 Each uses the owner's usage limit; the team lead says go before each. Sample data only.
 
 1. Codex, PR 2: reply fits the schema, no tool item, input tokens recorded, one usage report for the one reply.
 2. Claude, PR 2: init lists empty, reply parses, no session file left.
-3. PR 4, built app, one full run with a change and an Undo. Also the spare for a fix.
+3. PR 4 or PR 6, built app, one full run with a change and an Undo. Also the spare for a fix.
 
-## Open decisions for the owner
-| # | Question | Advice |
+## Decided by the owner, 2026-12-23
+| # | Question | Decision |
 |---|---|---|
-| 1 | May Links delete or merge a note? The design's "Keep A" would delete a note. | No in v1: the model saw only the start of the note, and a memory change is small and easy to undo |
+| 1 | May Links change memory only, or notes too? | Both memory and notes: Links v1 may delete and merge notes (the advice was memory only). Rules in "Changing notes" |
 | 2 | Send the memory of a bot that uses the other engine? | No: its text stays with its provider; the page says how many were left out |
-| 3 | Send "from file or web" memories not yet checked? | Yes: stale and wrong ones are what Links should catch; results keep the tag |
-| 4 | Tag every unedited suggested text "from file or web" when the run sent any note? New chats of that scope then start as holding outside content. | Yes: the model read all of them, and Thoth cannot know where a note's text came from |
-| 5 | Include work-folder memory? | Not in v1: the design has no place to show it |
+| 3 | Send "from file or web" memories not yet checked? | Yes: results keep the tag |
+| 4 | Tag every unedited suggested text "from file or web" when the run sent any note? | Yes |
+| 5 | Include work-folder memory? | Not in v1 |
 
 ## Numbers
 | Measure | Value | Source |
@@ -178,3 +237,4 @@ Each uses the owner's usage limit; the team lead says go before each. Sample dat
 ## Log
 - 2026-12-23: created (draft). Tool list checked with a fake model, see question b.
 - 2026-12-23: after Security's review, a suggested text is treated as coming from everything sent in the run.
+- 2026-12-23: owner decided the five questions; notes can be deleted and merged, with the rules in "Changing notes".

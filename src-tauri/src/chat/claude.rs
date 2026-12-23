@@ -182,6 +182,9 @@ impl Chats {
             ACCOUNT.into(),
             protocol::MODELS[2].into(),
         ));
+        if let Some(bots) = &self.bots {
+            engine.set_bots(Arc::clone(bots));
+        }
         // S28: with both stores the chats have the three memory tools; a chat that held outside content is written to its record by session id
         if let Some((owner, model)) = self.memory_stores() {
             let index = Arc::clone(&self.index);

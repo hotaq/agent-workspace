@@ -317,6 +317,14 @@ pub(super) struct Plan {
     /// the chat's work folder: the model writes files there with no card, so no code of a server may be in it, or above it
     pub folder: PathBuf,
     pub chat: String,
+    /// the app's bot store, which knows the bots' own folders
+    pub bots: Option<Arc<Bots>>,
+}
+
+/// S35: a chat in a bot's folder gets the owner's servers only when [`crate::bots::owners_servers`] says so (Default's chat
+/// in Default's own folder), by the chat's record as it is now. Without the app's bot store no chat there gets any
+fn in_reach(bots: Option<&Bots>, chat: &str, folder: &Path) -> bool {
+    !crate::bots::in_bot_folders(folder) || bots.is_some_and(|b| crate::bots::owners_servers(Some(b), &b.who(chat), folder))
 }
 
 fn euid() -> u32 {
@@ -791,6 +799,8 @@ pub(super) struct Bridge {
     since: u64,
     data: PathBuf,
     chat: String,
+    folder: PathBuf,
+    bots: Option<Arc<Bots>>,
 }
 
 impl Bridge {
@@ -802,9 +812,10 @@ impl Bridge {
         let list = Settings::at(&plan.data).mcp_servers();
         let (configs, _refused) = parse(&list);
         let own = own(&plan.data, &plan.chat);
+        let reach = in_reach(plan.bots.as_deref(), &plan.chat, &plan.folder);
         // a server the owner switched off is not prepared, its secrets are not read, and it is in no chat's server or tool set
         let started: Vec<Option<Server>> = std::thread::scope(|scope| {
-            let jobs: Vec<_> = configs.iter().filter(|config| !config.off && own.as_ref().is_none_or(|own| own.contains(&config.name))).map(|config| scope.spawn(move || {
+            let jobs: Vec<_> = configs.iter().filter(|config| reach && !config.off && own.as_ref().is_none_or(|own| own.contains(&config.name))).map(|config| scope.spawn(move || {
                 let started = prepare(config, plan).and_then(|p| Server::start(&p, &plan.data, since, stop));
                 // I39: a start that the owner's own change broke is no failure of the server
                 board::note(&config.name, started.map_err(|why| if changed_since(&plan.data, &config.name, since) { "stopped" } else { why }))
@@ -819,18 +830,19 @@ impl Bridge {
                 tools.insert(format!("mcp__{}__{}", server.name, tool.name), (at, tool.name.clone()));
             }
         }
-        Self { servers, tools, list, since, data: plan.data.clone(), chat: plan.chat.clone() }
+        Self { servers, tools, list, since, data: plan.data.clone(), chat: plan.chat.clone(), folder: plan.folder.clone(), bots: plan.bots.clone() }
     }
 
     /// S33 (Security L1): asked again before every card and every call, because the chat's process outlives the owner's
     /// changes. Yes only when the name is still on the list, switched on, with the entry it was started from and no save or
-    /// removal since, and the chat may still use it (its bot's list; no bot right is none).
+    /// removal since, and the chat may still use it (its bot's list; no bot right is none; in a bot's folder, S35).
     pub(super) fn may_use(&self, name: &str) -> bool {
         let now = Settings::at(&self.data).mcp_servers();
         now.get(name).is_some_and(|e| parse_one(name, e).is_ok_and(|c| !c.off))
             && entry(&now, name) == entry(&self.list, name)
             && !changed_since(&self.data, name, self.since)
             && own(&self.data, &self.chat).is_none_or(|own| own.iter().any(|n| n == name))
+            && in_reach(self.bots.as_deref(), &self.chat, &self.folder)
     }
 
     pub(super) fn names(&self) -> Vec<String> {
@@ -1058,7 +1070,7 @@ mod tests {
         fn plan(&self, list: Value) -> Plan {
             let list = list.as_object().cloned().unwrap_or_default();
             Settings::at(&self.p("data")).mcp_edit(|saved| { *saved = list; Ok(()) }).unwrap();
-            Plan { home: self.p("home"), data: self.p("data"), folder: self.p("work"), chat: "chat-1".into() }
+            Plan { home: self.p("home"), data: self.p("data"), folder: self.p("work"), chat: "chat-1".into(), bots: None }
         }
         /// The one server `fake`: the fake perl server, its own folder readable, the secret named
         fn fake(&self) -> Plan {
@@ -1421,7 +1433,7 @@ mod tests {
     }
 
     fn bridge_of(tools: &[&str]) -> Bridge {
-        Bridge { servers: Vec::new(), tools: tools.iter().map(|t| (format!("mcp__srv__{t}"), (0, (*t).to_owned()))).collect(), list: Value::Null, since: 0, data: PathBuf::new(), chat: String::new() }
+        Bridge { servers: Vec::new(), tools: tools.iter().map(|t| (format!("mcp__srv__{t}"), (0, (*t).to_owned()))).collect(), list: Value::Null, since: 0, data: PathBuf::new(), chat: String::new(), folder: PathBuf::new(), bots: None }
     }
 
     #[test]
@@ -1553,5 +1565,33 @@ mod tests {
         assert!(started("chat-none").is_empty(), "an unknown or deleting bot: no bot right");
         std::fs::write(t.p("data/bots/mcp.json"), "{").unwrap();
         assert!(started("chat-with").is_empty(), "a refused file is no server");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn f8_in_a_bots_folder_only_defaults_chat_in_its_own_folder_has_servers() {
+        use crate::bots::{Bot, Bots, DEFAULT_ID};
+        let t = Tree::new();
+        t.secret("fake", 0o600);
+        std::fs::create_dir_all(t.p("home")).unwrap();
+        let bots = Arc::new(Bots::at(&t.p("data")).with_home(Some(t.p("home"))));
+        let maker = bots.add(&Bot { name: "Maker".into(), mcp: vec!["fake".into()], ..Bot::default_bot() }).unwrap().id;
+        let own = PathBuf::from(bots.home_folder(DEFAULT_ID).unwrap().unwrap());
+        let theirs = PathBuf::from(bots.home_folder(&maker).unwrap().unwrap());
+        let plan = |chat: &str, folder: &Path, bots: Option<&Arc<Bots>>| Plan { chat: chat.into(), folder: folder.into(), bots: bots.cloned(), ..t.fake() };
+        let start = |p: Plan| Bridge::start(&p, &AtomicBool::new(false));
+        bots.bind("maker-chat", &maker).unwrap();
+        assert!(start(plan("maker-chat", &own, Some(&bots))).names().is_empty(), "a bot's chat, also with the server on its list");
+        assert!(start(plan("maker-chat", &theirs, Some(&bots))).names().is_empty(), "a bot in its own folder");
+        assert!(start(plan("chat", &theirs, Some(&bots))).names().is_empty(), "Default in a bot's folder");
+        assert!(start(plan("chat", &own.with_file_name("Else"), Some(&bots))).names().is_empty(), "a folder there that is no bot's");
+        assert!(start(plan("chat", &own, None)).names().is_empty(), "no bot store: not sure, so none");
+        let bridge = start(plan("chat", &own, Some(&bots)));
+        assert_eq!(bridge.names(), ["fake"]);
+        assert!(bridge.may_use("fake"));
+        bots.bind("chat", &maker).unwrap();
+        assert!(!bridge.may_use("fake"), "the chat is a bot's now");
+        std::fs::write(t.p("data/bots/homes.json"), "{").unwrap();
+        assert!(start(plan("other", &own, Some(&bots))).names().is_empty(), "a refused record: not sure, so none");
     }
 }

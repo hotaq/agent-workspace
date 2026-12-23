@@ -1296,6 +1296,12 @@ describe("S35: Default's own folder", () => {
     expect([tauri.count("chat_refolder"), tauri.count("chat_send"), tauri.count("chat_mcp_servers")]).toEqual([0, 0, 0]);
   });
 
+  test("a Claude chat says it can use the MCP servers added in Thoth's Settings, not Codex's", async () => {
+    await mountDefault({}, { engine: "claude", model: "claude-opus-4-8" });
+    expect(blank()).toContain(`${T.folder.own.mcpClaude}${T.folder.own.later}`);
+    expect(blank()).not.toContain(T.folder.own.mcp);
+  });
+
   test.each([["codex", T.emptyTextOnly], ["claude", T.claude.emptyTextOnly]])("%s: until default_folder answers, the screen says neither text only nor No folder", async (engine, textOnly) => {
     await mountDefault("waiting", engine === "claude" ? { engine, model: "claude-opus-4-8" } : {});
     expect(blank()).not.toContain(textOnly);

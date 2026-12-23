@@ -38,7 +38,7 @@ pub(crate) fn owners_servers(bots: Option<&Bots>, who: &Who, folder: &Path) -> b
 }
 
 /// `folder` is a `Thoth/Bots` folder or is in one (names folded, as macOS takes them). Such a folder is never taken
-/// as the last used one, and no chat in it gets the owner's MCP servers: also a chat whose bot could not be recorded.
+/// as the last used one, and no chat in it gets the owner's MCP servers but Default's in its own ([`owners_servers`]).
 pub(crate) fn in_bot_folders(folder: &Path) -> bool {
     let names: Vec<_> = folder.components().map(|c| folded(c.as_os_str().as_ref())).collect();
     names.windows(2).any(|w| w[0] == "thoth" && w[1] == "bots")

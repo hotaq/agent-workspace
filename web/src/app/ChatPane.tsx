@@ -1750,7 +1750,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
             {claudeStartError === "failed" && <p role="alert">{T.claude.startFailed}</p>}
             {backError !== null && <p role="alert">{backError}</p>}
             {compactState === "running" && <p className="compacted" role="status"><span className="spin-s" aria-hidden="true" />{T.compacting}</p>}
-            {!signIn && claude && (opening === undefined || phase === "ready") && <ClaudeEmpty folder={workIn} later={later} unknown={homeUnknown} />}
+            {!signIn && claude && (opening === undefined || phase === "ready") && <ClaudeEmpty folder={workIn} mcp={defaultHome && workIn !== null ? T.folder.own.mcpClaude : undefined} later={later} unknown={homeUnknown} />}
             {!signIn && !claude && (phase === "ready" || working) && (
               <>
                 <h2>{T.emptyTitle}</h2>

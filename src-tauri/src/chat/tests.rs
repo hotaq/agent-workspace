@@ -1830,6 +1830,114 @@ fn s33_i82_the_preview_has_the_models_memories_that_new_chats_are_told() {
     assert_eq!(t.call("memory_preview", json!({ "bot": bot })).unwrap_err()["kind"], "bot_unsafe");
 }
 
+/// The Memory page's list of folders: every folder that has a memory, the owner's or the model's, and is still allowed
+#[test]
+fn memory_folders_are_the_folders_that_have_a_memory() {
+    use crate::memory::Scope;
+    let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));
+    let t = TestApp::build(|data| {
+        for dir in ["project", "mine", "theirs", "empty", "gone", "broken", "linked", "moved"] {
+            std::fs::create_dir_all(data.join(dir)).unwrap();
+        }
+        let ws = Workspace::for_tests(&folder.program(), data);
+        let chats = Chats::with_workspace(&hub.program(), data.join("chats"), Some(ws)).with_memory(Memory::at(data)).with_model_memory(Memory::model_at(data));
+        crate::app_with(mock_builder(), chats)
+    });
+    let answer = || t.call("memory_folders", json!({}));
+    let folders = || answer().map(|v| (serde_json::from_value::<Vec<PathBuf>>(v["folders"].clone()).unwrap(), v["unreadable"].as_u64().unwrap()));
+    let missing = || answer().map(|v| (v["hidden"].as_u64().unwrap(), v["failed"].clone()));
+    assert_eq!(folders().unwrap(), (vec![], 0));
+    assert!(!t.data.join("memory").exists() && !t.data.join("memory-model").exists(), "listing makes nothing");
+    let at = |name: &str| std::fs::canonicalize(t.data.join(name)).unwrap();
+    let (mine, theirs, empty, gone, broken) = (at("mine"), at("theirs"), at("empty"), at("gone"), at("broken"));
+    let (linked, moved) = (at("linked"), at("moved"));
+    let (owner, model) = (Memory::at(&t.data), Memory::model_at(&t.data));
+    owner.add(&Scope::All, "for every chat").unwrap();
+    for f in [&mine, &gone, &broken, &linked, &moved] {
+        owner.add(&Scope::Folder(f.clone()), "a note").unwrap();
+    }
+    for f in [&mine, &theirs] {
+        model.add_model(&Scope::Folder(f.clone()), "a memory", "codex", "c1", false).unwrap();
+    }
+    let note = owner.add(&Scope::Folder(empty.clone()), "soon deleted").unwrap();
+    owner.delete(&Scope::Folder(empty.clone()), &note.id).unwrap();
+    // refused by the guard: a folder that is gone, and one that is now a link to another
+    std::fs::remove_dir(&gone).unwrap();
+    std::fs::remove_dir(&moved).unwrap();
+    std::os::unix::fs::symlink(&mine, &moved).unwrap();
+    // three files that are not believed: not JSON, a link, and a name that is not its folder's
+    let files = t.data.join("memory").join("folders");
+    let of = |name: &str| std::fs::read_dir(&files).unwrap().map(|e| e.unwrap().path()).find(|p| std::fs::read_to_string(p).unwrap().contains(&format!("/{name}\""))).unwrap();
+    std::fs::copy(of("mine"), files.join(format!("{}.json", "0".repeat(64)))).unwrap();
+    let link = of("linked");
+    std::fs::rename(&link, t.data.join("elsewhere.json")).unwrap();
+    std::os::unix::fs::symlink(t.data.join("elsewhere.json"), &link).unwrap();
+    std::fs::write(of("broken"), "not json").unwrap();
+    // one folder once, sorted; the two the guard refuses are counted, never named
+    assert_eq!(folders().unwrap(), (vec![mine.clone(), theirs.clone()], 3));
+    assert_eq!(missing().unwrap(), (2, json!([])));
+
+    // a store that can't be trusted never hides the other's folders (I86), either way round
+    let trust = |dir: &Path, mode| std::fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+    let models = t.data.join("memory-model").join("folders");
+    trust(&files, 0o755);
+    assert_eq!(folders().unwrap(), (vec![mine.clone(), theirs.clone()], 0));
+    assert_eq!(missing().unwrap().1, json!(["owner"]));
+    let err = t.call("memory_list", json!({ "folder": mine })).unwrap_err();
+    assert_eq!((err["kind"].as_str(), err["path"].as_str()), (Some("memory_unsafe"), Some("folders")));
+    trust(&files, 0o700);
+    trust(&models, 0o755);
+    assert_eq!(folders().unwrap(), (vec![mine.clone()], 3));
+    assert_eq!(missing().unwrap().1, json!(["model"]));
+    // both: an error, told by name, never where it is
+    trust(&files, 0o755);
+    let err = folders().unwrap_err();
+    assert_eq!((err["kind"].as_str(), err["path"].as_str()), (Some("memory_unsafe"), Some("folders")));
+    trust(&files, 0o700);
+    trust(&models, 0o700);
+
+    // past the most it names, the rest are counted
+    for n in 0..100 {
+        std::fs::create_dir(t.data.join(format!("z{n:03}"))).unwrap();
+        owner.add(&Scope::Folder(at(&format!("z{n:03}"))), "a note").unwrap();
+    }
+    assert_eq!((folders().unwrap().0.len(), missing().unwrap().0), (100, 4));
+}
+
+/// The one-list Memory page reads each group by itself: a group that can't be read fails alone, and is never an empty list
+#[test]
+fn a_memory_group_that_cannot_be_read_fails_alone() {
+    use crate::bots::{Bot, Bots};
+    let hub = HubFake::new("ok", (0, 0), &[]);
+    let t = TestApp::build(|data| {
+        let bots = Arc::new(Bots::at(data));
+        let chats = Chats::new(&hub.program(), data.join("chats")).with_memory(Memory::at(data).with_bots(bots)).with_bots(Bots::at(data));
+        crate::app_with(mock_builder(), chats)
+    });
+    let bots = Bots::at(&t.data);
+    let [broken, fine] = ["Scribe", "Coder"].map(|name| bots.add(&Bot { name: name.into(), ..Bot::default_bot() }).unwrap().id);
+    t.call("memory_add", json!({ "bot": broken, "text": "Sign as Scribe." })).unwrap();
+    t.call("memory_add", json!({ "bot": fine, "text": "Test first." })).unwrap();
+    let files = std::fs::read_dir(t.data.join("memory").join("bots")).unwrap().map(|e| e.unwrap().path());
+    let file = files.into_iter().find(|p| std::fs::read_to_string(p).unwrap().contains("Sign as Scribe.")).unwrap();
+    std::fs::write(&file, "not json").unwrap();
+    let count = |body| t.call("memory_list", body).map(|v| v["notes"].as_array().unwrap().len());
+
+    let err = count(json!({ "bot": broken })).unwrap_err();
+    assert_eq!((err["kind"].as_str(), err["path"].as_str()), (Some("memory_unsafe"), file.file_name().unwrap().to_str()));
+    assert!(!err.to_string().contains(t.data.to_str().unwrap()), "no store path: {err}");
+    assert_eq!((count(json!({ "bot": fine })).unwrap(), count(json!({})).unwrap()), (1, 0));
+
+    // a bot being deleted is read and written by nobody
+    bots.mark_deleting(&fine).unwrap();
+    assert_eq!(count(json!({ "bot": fine })).unwrap_err()["kind"], "memory_not_allowed");
+    assert_eq!(t.call("memory_add", json!({ "bot": fine, "text": "late" })).unwrap_err()["kind"], "memory_not_allowed");
+
+    std::fs::write(t.data.join("bots").join("bots.json"), "not json").unwrap();
+    let err = count(json!({ "bot": broken })).unwrap_err();
+    assert_eq!((err["kind"].as_str(), err["path"].as_str()), (Some("bot_unsafe"), Some("bots.json")));
+}
+
 /// S26 PR 3: one preview for every engine: the notes both are told, and each engine's own file with its state. A file the
 /// app reads and does not send (Claude's) never has its text in the preview
 #[test]

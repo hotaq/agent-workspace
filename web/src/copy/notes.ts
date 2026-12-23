@@ -75,23 +75,19 @@ export const N = {
     },
   } as Record<string, Record<string, string>>,
   /** A note made for the owner that was not made: it has no box to mark, so the banner says it. A refused [[link]] names the
-   *  field and never repeats what was typed; Undo of a delete checks no text, so it fails only on the disk or a full vault */
+   *  field and never repeats what was typed; Undo of a delete checks no text, so it fails only on the disk */
   notMade: {
-    restored: "The note wasn’t restored. You can try Undo again while this page stays open.",
+    restored: "The note wasn’t restored. Try Undo again before you open anything else.",
     linked: "The linked note wasn’t created",
   },
   notMadeWhy: {
     note_secret_detected: {
       folder: "its Category looks like a key or token",
       title: "its Title looks like a key or token",
-      tags: "one of its tags looks like a key or token",
-      text: "its Note text looks like it has a key or token",
     },
     note_invalid: {
       folder: "its Category can’t be used",
       title: "its Title isn’t allowed",
-      tags: "one of its tags isn’t allowed",
-      text: "its Note text has a hidden control character",
     },
   } as Record<string, Record<string, string>>,
   /** A linked note takes the Category of the note it was made from, so a refused one is that note's, not the new one's */

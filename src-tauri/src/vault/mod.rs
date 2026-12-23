@@ -887,8 +887,9 @@ impl Vault {
 
     /// The Undo of the delete of `id`: the same bytes in the same folder, under a new id (shared with nobody). The text is
     /// not checked again: it was on disk already, and nothing from the screen is written. What looks like a secret is
-    /// marked again, so no bot is given it. A cut index does not stop it, nor do the caps then (its total is not the
-    /// vault's): this puts back what was just there. A failed try keeps the bytes for the next.
+    /// marked again, so no bot is given it. Neither a cap nor a cut index stops it: this puts back the one note that was
+    /// just there, so the vault goes over by that note at most (the next read then cuts the index). A failed try keeps the
+    /// bytes for the next.
     pub fn restore(&self, id: &str) -> Result<Summary, VaultError> {
         let (mut index, _lock) = self.hold()?;
         let mut gone = self.gone.lock().unwrap_or_else(|e| e.into_inner());
@@ -898,9 +899,6 @@ impl Vault {
             let summary = found.summary.clone();
             *gone = None;
             return Ok(summary);
-        }
-        if !index.truncated && (index.total + g.bytes.len() as u64 > self.limits.total || index.notes.len() >= self.limits.files) {
-            return Err(VaultError::TooBig);
         }
         let parts: Vec<String> = g.dirs.iter().map(|d| nfc(d)).collect();
         let (dir, disk) = make_dirs(&self.root, &parts).map_err(|_| VaultError::Unsafe)?;

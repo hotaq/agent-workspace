@@ -394,7 +394,7 @@ describe("writing", () => {
     b.st.fail.set("note_restore", { kind: "note_io", message: "SECRET english" });
     await click(btn("Undo"));
     await flush();
-    expect($(".note-banner.bad")!.textContent).toBe("The note wasn’t restored. You can try Undo again while this page stays open.Dismiss");
+    expect($(".note-banner.bad")!.textContent).toBe("The note wasn’t restored. Try Undo again before you open anything else.Dismiss");
     b.st.fail.delete("note_restore");
     await act(async () => { const u = btn("Undo")!; u.click(); u.click(); });
     await flush();

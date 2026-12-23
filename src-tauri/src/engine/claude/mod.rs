@@ -545,9 +545,9 @@ impl ClaudeSession {
     }
 
     /// The servers this chat's next process may use: the owner's list in Thoth's settings (a folder chat only).
-    /// A bad entry is dropped when the process starts; no list means none
+    /// A bad entry is dropped when the process starts; no list means none. S35: none in a bot's folder
     fn servers_setup(&self) -> Option<servers::Plan> {
-        let folder = std::fs::canonicalize(self.folder.as_ref()?).ok()?;
+        let folder = std::fs::canonicalize(self.folder.as_ref()?).ok().filter(|f| !crate::bots::in_bot_folders(f))?;
         let empty = !servers::any_on(&crate::settings::Settings::at(&self.data).mcp_servers());
         // no home to protect (Security L10): no server at all
         let home = crate::workspace::folder::account_home(crate::codex::user_id())?;
@@ -1501,6 +1501,27 @@ mod tests {
         pool.register(&session);
         session.spawn_now(false).unwrap();
         session
+    }
+
+    /// S35: a chat in a bot's folder is given none of the owner's MCP servers, whatever the list says
+    #[test]
+    fn s35_a_chat_in_a_bots_folder_gets_none_of_the_owners_servers() {
+        let data = TempBase(std::env::temp_dir().join(format!("aw-s35-servers-{}", std::process::id())));
+        for dir in ["project", "Thoth/Bots/Scribe"] {
+            std::fs::create_dir_all(data.0.join(dir)).unwrap();
+        }
+        crate::settings::Settings::at(&data.0)
+            .mcp_edit(|list| {
+                list.insert("demo".into(), serde_json::json!({ "command": "/usr/bin/true" }));
+                Ok(())
+            })
+            .unwrap();
+        let plan = |dir: &str| {
+            let pool = Pool::with_spawner(Duration::from_secs(1), fake_spawner("repeat-ok"));
+            ClaudeSession::create(data.0.clone(), "test".into(), "s35".into(), "model-a".into(), None, Arc::default(), pool, false, Some(data.0.join(dir)), None, None).servers_setup()
+        };
+        assert!(plan("project").is_some());
+        assert!(plan("Thoth/Bots/Scribe").is_none());
     }
 
     #[test]

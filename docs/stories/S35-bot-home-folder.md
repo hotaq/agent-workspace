@@ -119,3 +119,4 @@ Owner's words (2026-12-23): "ให้บอตทุกตัวมีโฟล
 - 2026-12-23: Security read the story against the code. B1 to B12 are in the decisions and criteria, F1 to F6 in Follow-ups. Default no longer makes its folder at start-up.
 - 2026-12-23: the owner accepted that Codex bots can read outside their folder, and approved the mock pictures.
 - 2026-12-23: UX/UI's spec updated (f5058fa3): true wording for what Codex can read, and Default before its first message. Story ready.
+- 2026-12-23: PR 1 (Rust). No owner MCP server in any chat in a bot's folder, by where the folder is (also one the owner picks by hand). Change log: a Codex bot can read most files on this Mac outside its own folder without asking; the screen wording comes with PR 2.

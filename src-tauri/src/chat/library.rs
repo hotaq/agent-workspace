@@ -13,7 +13,7 @@ impl Chats {
         entry.told.store(told, Ordering::SeqCst);
         self.inherit_pick(&entry);
         self.chats.lock().unwrap().insert(chat.clone(), entry);
-        Ok(NewChat { chat, folder: None, folder_skipped: None })
+        Ok(NewChat { chat, folder: None, folder_skipped: None, own_folder: false })
     }
 
     /// Starts a folder process with `start`, so a close that comes meanwhile stops it: after a close since `since`
@@ -104,7 +104,7 @@ impl Chats {
             return Err(ErrorPayload::from(&CodexError::Closed));
         }
         map.insert(chat.clone(), entry);
-        Ok(NewChat { chat, folder: Some(real.to_string_lossy().into_owned()), folder_skipped: None })
+        Ok(NewChat { chat, folder: Some(real.to_string_lossy().into_owned()), folder_skipped: None, own_folder: false })
     }
 
     #[cfg(test)]
@@ -303,7 +303,8 @@ impl Chats {
         let ws = self.workspace.as_ref()?;
         let mut tried: Vec<PathBuf> = vec![];
         for (_, folder) in ws.record().chats().ok()? {
-            if tried.contains(&folder) {
+            // S35: never a bot's own folder, by where it is: also after its bot is deleted
+            if tried.contains(&folder) || self.bots.as_ref().map_or_else(|| crate::bots::in_bot_folders(&folder), |b| b.never_last(&folder)) {
                 continue;
             }
             if ws.guard().folder(&folder).ok().as_ref() == Some(&folder) {

@@ -477,7 +477,7 @@ impl Chats {
         let entry = Entry::new_claude(&chat, session, turn);
         entry.told.store(told, Ordering::SeqCst);
         entries.insert(chat.clone(), entry);
-        Ok(NewChat { chat, folder: None, folder_skipped: None })
+        Ok(NewChat { chat, folder: None, folder_skipped: None, own_folder: false })
     }
 
     /// S17: a new read-only Claude chat in `folder`. The folder passes rule 3 first (`Guard::folder`: the real path is
@@ -530,7 +530,7 @@ impl Chats {
         let entry = Entry::new_claude_folder(&chat, session, turn, cards);
         entry.told.store(told, Ordering::SeqCst);
         entries.insert(chat.clone(), entry);
-        Ok(NewChat { chat, folder: Some(real.to_string_lossy().into_owned()), folder_skipped: None })
+        Ok(NewChat { chat, folder: Some(real.to_string_lossy().into_owned()), folder_skipped: None, own_folder: false })
     }
 
     /// One provider holds a real folder (S17): a folder with a chat of Codex, or of a Claude chat not yet saved, is

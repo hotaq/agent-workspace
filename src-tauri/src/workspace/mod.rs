@@ -184,7 +184,7 @@ impl Workspace {
     /// which MCP servers the user has; with any, it starts again with each forced to `prompt` and the environment
     /// variables they declare. Its config is then checked from its private folder and from `folder`.
     /// I84: only Default's chats get those servers. For a bot or `NoBot` it starts again with each one off and none of
-    /// their variables.
+    /// their variables. S35: the same for any chat in a bot's folder.
     fn open(&self, folder: &Path, deadline: Instant, handle: &StartHandle, who: Who) -> Result<(Arc<Proc>, WorkDir), CodexError> {
         let closed = |e| if handle.cancelled() { CodexError::Closed } else { e };
         let dir = WorkDir::new()?;
@@ -203,7 +203,7 @@ impl Workspace {
         let deny = self.guard.deny();
         let mut mcp = check_folder_config(&read(&proc, &dir.0).map_err(closed)?, deny, None)?;
         // With `mcp` left empty, the checks below refuse any server the config still reads as on
-        let off = if who == Who::Default { vec![] } else { std::mem::take(&mut mcp).names };
+        let off = if who == Who::Default && !crate::bots::in_bot_folders(folder) { vec![] } else { std::mem::take(&mut mcp).names };
         let mut again: Vec<&Path> = vec![folder];
         if !mcp.names.is_empty() || !mcp.tools.is_empty() || !off.is_empty() {
             drop(proc); // stopped before the next one starts

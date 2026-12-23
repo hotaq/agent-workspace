@@ -147,7 +147,7 @@ fn a_flagged_note_is_shown_as_seen_by_nobody() {
 }
 
 #[test]
-fn delete_drops_every_rule_share_and_label_that_named_the_note_and_restore_is_new() {
+fn delete_drops_every_rule_share_and_label_but_keeps_the_engine_ceiling_and_restore_is_new() {
     let d = Data::new();
     let n = Notes::at(&d.0);
     let a = n.create("work", "Plan", &["t".into()], "the text").unwrap();
@@ -167,16 +167,135 @@ fn delete_drops_every_rule_share_and_label_that_named_the_note_and_restore_is_ne
     for acc in [n.access(), Access::load(&d.0).unwrap()] {
         assert!(!acc.shared.contains(&a.id) && acc.shared.contains(&keep.id));
         assert!(acc.rules.iter().all(|r| r.target != a.id) && acc.rules.len() == 1);
-        assert!(acc.labels.is_empty() && acc.engines.is_empty());
+        assert!(acc.labels.is_empty());
+        assert_eq!(acc.engines[&a.id], ["codex"], "the ceiling outlives the note");
         assert_eq!(acc.chat_narrow["c1"], [keep.id.clone()]);
     }
     assert_eq!(n.get(&a.id).unwrap_err(), NotesError::Vault(VaultError::NotFound));
     assert_eq!(n.delete(&a.id).unwrap_err(), NotesError::Vault(VaultError::NotFound));
-    // the undo gives a new id: nobody sees it, the old share and rule do not come back
+    // the undo gives a new id: nobody sees it, the old share and rule do not come back, the ceiling does
     let back = n.restore(&a.id).unwrap();
     assert_ne!(back.id, a.id);
     let item = n.get(&back.id).unwrap().item;
     assert!(!item.shared && item.seen_by.is_empty());
+    for acc in [n.access(), Access::load(&d.0).unwrap()] {
+        assert_eq!((&acc.engines[&back.id], &acc.engines[&a.id]), (&vec!["codex".to_owned()], &vec!["codex".to_owned()]));
+    }
+}
+
+/// Undo keeps the engine ceiling: shared again, the restored note is still out of Claude's sight, also with an empty list
+#[test]
+fn a_restored_note_shared_again_keeps_its_engine_ceiling() {
+    for ceiling in [vec!["codex".to_owned()], vec![]] {
+        let d = Data::new();
+        let n = Notes::at(&d.0);
+        let a = n.create("work", "Plan", &[], "the text").unwrap();
+        let mut acc = n.access();
+        acc.engines.insert(a.id.clone(), ceiling.clone());
+        acc.save(&d.0).unwrap();
+        let n = Notes::at(&d.0);
+        n.delete(&a.id).unwrap();
+        let back = n.restore(&a.id).unwrap();
+        n.share(&back.id, true).unwrap();
+        n.access_set("default", SetKind::Note, &back.id, Setting::Always).unwrap();
+        let sees = |engine| n.access().visible(&crate::vault::access::Bot { agent: "default", engine, chat: "c" }, &NoteRef { id: &back.id, folder: "work" });
+        assert_eq!((sees("claude"), sees("codex")), (false, !ceiling.is_empty()), "{ceiling:?}");
+    }
+}
+
+/// A ceiling that cannot be saved: the Undo fails, no copy without it is there, and it can be pressed again
+#[test]
+fn an_undo_whose_ceiling_cannot_be_saved_puts_nothing_back_and_can_be_tried_again() {
+    let d = Data::new();
+    let n = Notes::at(&d.0);
+    let a = add(&n, "work", "Plan", "the text");
+    let mut acc = n.access();
+    acc.engines.insert(a.id.clone(), vec!["codex".into()]);
+    acc.save(&d.0).unwrap();
+    let n = Notes::at(&d.0);
+    n.delete(&a.id).unwrap();
+    // `access.json` is written by a new file in the data folder; the notes folder below it stays writable
+    fs::set_permissions(&d.0, fs::Permissions::from_mode(0o500)).unwrap();
+    let failed = n.restore(&a.id);
+    fs::set_permissions(&d.0, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(failed.unwrap_err(), NotesError::Vault(VaultError::Io));
+    assert!(n.list(true).unwrap().notes.is_empty(), "no copy");
+    assert_eq!(n.access().engines.len(), 1);
+    let back = n.restore(&a.id).unwrap();
+    assert_eq!(Access::load(&d.0).unwrap().engines[&back.id], ["codex"]);
+}
+
+/// `access.json` refused at the start: the delete writes nothing there, so the Undo puts the note back under its old id and
+/// leaves the file alone; once the file is right again everything about the note is as before the delete
+#[test]
+fn an_undo_with_a_refused_access_file_puts_the_note_back_as_it_was() {
+    for (ceiling, repaired_early) in [(vec!["codex".to_owned()], false), (vec![], false), (vec!["codex".to_owned()], true), (vec![], true)] {
+        let d = Data::new();
+        let n = Notes::at(&d.0);
+        let a = add(&n, "work", "Plan", "the text");
+        n.share(&a.id, true).unwrap();
+        n.access_set("default", SetKind::Note, &a.id, Setting::Always).unwrap();
+        let mut acc = n.access();
+        acc.engines.insert(a.id.clone(), ceiling.clone());
+        acc.chat_narrow.insert("c".into(), vec![a.id.clone()]);
+        acc.save(&d.0).unwrap();
+        let file = d.0.join("access.json");
+        let good = fs::read(&file).unwrap();
+        fs::write(&file, "{").unwrap();
+        let n = Notes::at(&d.0);
+        n.delete(&a.id).unwrap();
+        if repaired_early {
+            fs::write(&file, &good).unwrap();
+        }
+        let left = fs::read(&file).unwrap();
+        assert_eq!(n.restore(&a.id).unwrap().id, a.id);
+        assert_eq!(fs::read(&file).unwrap(), left, "the file is not written");
+        let item = n.get(&a.id).unwrap().item;
+        assert!(!item.shared && item.seen_by.is_empty(), "no bot until the next start");
+        fs::write(&file, &good).unwrap();
+        let n = Notes::at(&d.0);
+        assert_eq!(n.access(), acc);
+        let sees = |engine| n.access().visible(&crate::vault::access::Bot { agent: "default", engine, chat: "c" }, &NoteRef { id: &a.id, folder: "work" });
+        assert_eq!((sees("claude"), sees("codex")), (false, !ceiling.is_empty()), "{ceiling:?}");
+        assert_eq!(n.get(&a.id).unwrap().body.trim(), "the text");
+    }
+}
+
+/// The old id may be on a file again by the time of that Undo: it is refused and the file stays as it is
+#[test]
+fn an_undo_under_the_old_id_never_writes_over_a_file() {
+    let d = Data::new();
+    let n = Notes::at(&d.0);
+    let a = add(&n, "work", "Plan", "the text");
+    let here = d.0.join(format!("notes/work/{}.md", a.id));
+    let bytes = fs::read(&here).unwrap();
+    fs::write(d.0.join("access.json"), "{").unwrap();
+    fs::set_permissions(d.0.join("access.json"), fs::Permissions::from_mode(0o600)).unwrap();
+    let n = Notes::at(&d.0);
+    n.delete(&a.id).unwrap();
+    for there in [here.clone(), d.0.join(format!("notes/{}.md", a.id))] {
+        fs::write(&there, "# Mine\n\nput back by hand").unwrap();
+        assert_eq!(n.restore(&a.id).unwrap_err(), NotesError::Vault(VaultError::Conflict));
+        assert_eq!(fs::read_to_string(&there).unwrap(), "# Mine\n\nput back by hand");
+        fs::remove_file(&there).unwrap();
+    }
+    std::os::unix::fs::symlink(d.0.join("nowhere"), &here).unwrap();
+    assert_eq!(n.restore(&a.id).unwrap_err(), NotesError::Vault(VaultError::Conflict));
+    assert!(fs::symlink_metadata(&here).unwrap().is_symlink());
+    fs::remove_file(&here).unwrap();
+    // the very same bytes there and in another folder too: an id on two files is not taken, and both stay
+    let other = d.0.join(format!("notes/{}.md", a.id));
+    for p in [&here, &other] {
+        fs::write(p, &bytes).unwrap();
+        fs::set_permissions(p, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    assert_eq!(n.restore(&a.id).unwrap_err(), NotesError::Vault(VaultError::Conflict));
+    assert_eq!((fs::read(&here).unwrap(), fs::read(&other).unwrap()), (bytes.clone(), bytes.clone()));
+    fs::remove_file(&other).unwrap();
+    // the very same bytes there, as after a try that wrote the file and then failed: the note is back
+    assert_eq!(n.restore(&a.id).unwrap().id, a.id);
+    assert_eq!(fs::read(&here).unwrap(), bytes);
+    assert_eq!(n.list(true).unwrap().notes.len(), 1);
 }
 
 /// S33 N1: the owner gives a bot rules by its id; Default's are not the bot's, and an id that is not a listed bot takes none

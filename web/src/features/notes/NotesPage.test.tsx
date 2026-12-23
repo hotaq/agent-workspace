@@ -114,6 +114,22 @@ describe("the list and a note", () => {
     expect(b.last("note_get")).toEqual({ id: "c" });
   });
 
+  // detail 0 is a click made by Enter or Space
+  for (const [from, title, label] of [["the category's row", "", WORDS.whoSees("demo-app")], ["an open note", "Reply style", WORDS.whoSeesIt], ["the not-shared banner", "demo-app overview", WORDS.unshared.choose]] as const) {
+    test(`Who sees, opened from ${from}: the ring shows for the keyboard, not for the mouse`, async () => {
+      for (const [detail, ring] of [[0, "on"], [1, "off"]] as const) {
+        await mount(backend().api);
+        if (title) await open(title);
+        await act(async () => { btn(label)!.dispatchEvent(new MouseEvent("click", { bubbles: true, detail })); });
+        await flush();
+        expect(document.activeElement).toBe($(".nv h2"));
+        expect($(".nv h2")!.dataset.ring).toBe(ring);
+        await act(async () => root.unmount());
+        root = createRoot(host);
+      }
+    });
+  }
+
   test("a [[link]] opens that note in the app; a shared note says who sees it", async () => {
     const b = backend();
     b.st.rules.push({ agent: "default", kind: "folder", target: "Team rules", level: "always" });

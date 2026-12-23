@@ -2407,6 +2407,111 @@ fn a_chat_that_was_sent_a_note_only_codex_may_see_cannot_move_and_the_note_is_na
     chats.close();
 }
 
+/// The real [`crate::notes::Notes`]: deleting a note must not lift its engine ceiling from a chat that was sent it
+#[test]
+fn a_deleted_note_still_holds_its_chat_to_the_engines_it_was_limited_to() {
+    use crate::notes::Notes;
+    for limited in [true, false] {
+        let data = new_data_dir("switch-deleted");
+        let _clean = DirCleanup(data.clone());
+        let fake = HubFake::new("ok", (1, 0), &[]);
+        let log = Arc::new(SpawnLog::default());
+        let notes = Arc::new(Notes::at(&data));
+        let note = notes.create("", "Pasta plan", &[], "pasta pasta pasta").unwrap();
+        if limited {
+            // no screen sets a ceiling yet: it is written into access.json
+            let mut access = notes.access();
+            access.engines.insert(note.id.clone(), vec!["codex".into()]);
+            access.save(&data).unwrap();
+        }
+        let start = || {
+            let notes = Arc::new(Notes::at(&data));
+            let chats = Arc::new(Chats::new(&fake.program(), data.join("codex-chats")).with_notes(notes.source().unwrap()));
+            chats.set_claude_test(ClaudeStatus::Ready, Duration::from_secs(60), log.spawner());
+            (notes, chats)
+        };
+        let (notes, chats) = start();
+        let (home, _) = open_tracked_codex_chat(&chats);
+        chats.index.remember_notes(&home, std::slice::from_ref(&note.id)).unwrap();
+        notes.delete(&note.id).unwrap();
+        let held = |chats: &Chats| {
+            let options = chats.switch_options(&home);
+            (options.claude, options.note)
+        };
+        let want = if limited { (false, Some("a note that was deleted".to_owned())) } else { (true, None) };
+        assert_eq!(held(&chats), want, "limited: {limited}");
+        chats.close();
+        drop((notes, chats));
+        // the next run of the app reads access.json again
+        let (_notes, chats) = start();
+        chats.open(&home, chats.epoch()).unwrap();
+        assert_eq!(held(&chats), want, "after a restart, limited: {limited}");
+        let moved = chats.switch_to_claude(&home, chats.epoch(), HAIKU);
+        match moved {
+            Ok(done) => assert!(!limited && done.changed),
+            Err(e) => assert_eq!((limited, e.kind, e.note.as_deref()), (true, "engine_not_allowed", Some("a note that was deleted"))),
+        }
+        assert_eq!(log.last().is_none(), limited, "a held chat starts no Claude process");
+        chats.close();
+    }
+}
+
+/// `access.json` refused at the start: nobody can say what a gone note was limited to, so it holds its chat until the
+/// file is right again. So does a note deleted and put back while the file was refused
+#[test]
+fn a_refused_access_file_holds_a_chat_that_was_sent_a_note_that_is_gone() {
+    use crate::notes::Notes;
+    for (limited, undone) in [(true, false), (false, false), (true, true), (false, true)] {
+        let data = new_data_dir("switch-refused");
+        let _clean = DirCleanup(data.clone());
+        let fake = HubFake::new("ok", (1, 0), &[]);
+        let log = Arc::new(SpawnLog::default());
+        let notes = Notes::at(&data);
+        let note = notes.create("", "Pasta plan", &[], "pasta pasta pasta").unwrap();
+        notes.share(&note.id, true).unwrap();
+        notes.access_set("default", crate::notes::SetKind::Note, &note.id, crate::notes::Setting::Always).unwrap();
+        let mut access = notes.access();
+        if limited {
+            access.engines.insert(note.id.clone(), vec!["codex".into()]);
+        }
+        access.save(&data).unwrap();
+        let start = || {
+            let notes = Arc::new(Notes::at(&data));
+            let chats = Arc::new(Chats::new(&fake.program(), data.join("codex-chats")).with_notes(notes.source().unwrap()));
+            chats.set_claude_test(ClaudeStatus::Ready, Duration::from_secs(60), log.spawner());
+            (notes, chats)
+        };
+        let (notes, chats) = start();
+        let (home, _) = open_tracked_codex_chat(&chats);
+        chats.index.remember_notes(&home, std::slice::from_ref(&note.id)).unwrap();
+        if !undone {
+            notes.delete(&note.id).unwrap();
+        }
+        chats.close();
+        drop((notes, chats));
+        let file = data.join("access.json");
+        let good = std::fs::read(&file).unwrap();
+        std::fs::write(&file, "{").unwrap();
+        let (notes, chats) = start();
+        chats.open(&home, chats.epoch()).unwrap();
+        if undone {
+            notes.delete(&note.id).unwrap();
+            assert_eq!(notes.restore(&note.id).unwrap().id, note.id);
+        }
+        let refused = chats.switch_to_claude(&home, chats.epoch(), HAIKU).unwrap_err();
+        let named = if undone { "Pasta plan" } else { "a note that was deleted" };
+        assert_eq!((refused.kind, refused.note.as_deref()), ("engine_not_allowed", Some(named)), "limited: {limited}, undone: {undone}");
+        assert!(log.last().is_none(), "a held chat starts no Claude process");
+        chats.close();
+        drop((notes, chats));
+        std::fs::write(&file, good).unwrap();
+        let (_notes, chats) = start();
+        chats.open(&home, chats.epoch()).unwrap();
+        assert_eq!(chats.switch_to_claude(&home, chats.epoch(), HAIKU).is_ok(), !limited, "the file is right again, limited: {limited}, undone: {undone}");
+        chats.close();
+    }
+}
+
 #[test]
 fn a_chat_sent_a_note_the_cut_index_left_out_cannot_move_and_the_note_is_not_called_deleted() {
     let data = new_data_dir("switch-cut-index");

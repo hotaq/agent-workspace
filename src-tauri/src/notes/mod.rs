@@ -198,6 +198,9 @@ impl NoteSource for Source {
     fn access(&self) -> Access {
         self.notes.access()
     }
+    fn refused(&self) -> bool {
+        self.notes.access_unsafe
+    }
     fn title(&self, id: &str) -> Option<String> {
         self.vault.owner_summary(id).ok().map(|s| s.title)
     }
@@ -301,8 +304,9 @@ impl Notes {
         Ok(self.v()?.update(id, base_rev, title, tags, body)?)
     }
 
-    /// Removes the note, then every rule, share, label, engine ceiling and chat narrowing that named it. If `access.json`
-    /// cannot be written the note is still gone (a rule for an id nobody has grants nothing).
+    /// Removes the note, then every rule, share, label and chat narrowing that named it. Its engine ceiling stays: a chat
+    /// that was sent the text must still not move to an engine that may not have it ([`Vault::first_hidden`]). If
+    /// `access.json` cannot be written the note is still gone (a rule for an id nobody has grants nothing).
     pub fn delete(&self, id: &str) -> Result<Summary, NotesError> {
         let note = self.v()?.delete(id)?;
         if !self.access_unsafe {
@@ -311,7 +315,6 @@ impl Notes {
             next.rules.retain(|r| !(r.kind == Kind::Note && r.target == id));
             next.shared.remove(id);
             next.labels.remove(id);
-            next.engines.remove(id);
             for ids in next.chat_narrow.values_mut() {
                 ids.retain(|i| i != id);
             }
@@ -322,9 +325,25 @@ impl Notes {
         Ok(note)
     }
 
-    /// The Undo of [`Notes::delete`] (`Vault::restore`): a new id, so no rule or share of the old one comes back
+    /// The Undo of [`Notes::delete`] (`Vault::restore`): a new id, so no rule or share of the old one comes back. The engine
+    /// ceiling does, and is saved for the new id before the file is back: no copy without it can be there, and a failed
+    /// save leaves the Undo to press again. With a refused `access.json` the note comes back under its old id instead: the
+    /// delete wrote nothing there, so what the file says of that id is still all of it, and nothing is read or written.
     pub fn restore(&self, id: &str) -> Result<Summary, NotesError> {
-        Ok(self.v()?.restore(id)?)
+        let v = self.v()?;
+        // the same answer `delete` went by: set at the start, whatever the file is like now
+        if self.access_unsafe {
+            return Ok(v.restore_as_before(id)?);
+        }
+        if let Some(new) = v.restore_id(id) {
+            let mut access = self.access.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(ceiling) = access.engines.get(id).cloned() {
+                let mut next = access.clone();
+                next.engines.insert(new, ceiling);
+                self.put(&mut access, next)?;
+            }
+        }
+        Ok(v.restore(id)?)
     }
 
     pub fn search(&self, query: &str) -> Result<Vec<Hit>, NotesError> {

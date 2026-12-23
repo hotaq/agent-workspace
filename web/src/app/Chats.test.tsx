@@ -387,6 +387,50 @@ describe("the list", () => {
     expect(chatsPanel(host)!.textContent).toContain(EMPTY_LIST); // the list still works
   });
 
+  describe("Codex comes back after Restart Codex", () => {
+    /** The window as it opens when Codex cannot start: the new chat offers Restart Codex; `listFails` */
+    const launch = async (listFails: boolean) => {
+      const hub = fakeHub();
+      const host = await mountShell(hub);
+      if (listFails) await hub.reject("chat_list", undefined, "rpc");
+      else await hub.resolve("chat_list", undefined, { chats: [row("a")], next: null });
+      await hub.reject("chat_new", undefined, "rpc");
+      await hub.resolve("chat_folders", undefined, NO_FOLDERS);
+      const restart = () => [...dom(host).pane()!.querySelectorAll("button")].find((b) => b.textContent === T.error.restart)!;
+      return { hub, host, restart };
+    };
+
+    test("a list that failed is asked for again by itself, once", async () => {
+      const { hub, host, restart } = await launch(true);
+      expect(host.querySelector("nav [role=alert]")).not.toBeNull();
+      await click(restart());
+      expect(hub.count("chat_list")).toBe(1); // not before Codex is ready
+      await hub.resolve("chat_new");
+      expect(hub.count("chat_list")).toBe(2);
+      await hub.resolve("chat_list", undefined, { chats: [row("a")], next: null });
+      expect(host.querySelector("nav [role=alert]")).toBeNull();
+      expect(hub.count("chat_list")).toBe(2);
+    });
+
+    test("a list that loaded is not asked for again", async () => {
+      const { hub, restart } = await launch(false);
+      await click(restart());
+      await hub.resolve("chat_new");
+      expect(hub.count("chat_list")).toBe(1);
+    });
+
+    test("it fails again: no loop, not after a later answer either; Try again stays", async () => {
+      const { hub, host, restart } = await launch(true);
+      await click(restart());
+      await hub.resolve("chat_new");
+      await hub.reject("chat_list", undefined, "rpc");
+      await send(dom(host).boxOf(), "hi");
+      await hub.resolve("chat_send");
+      expect(hub.count("chat_list")).toBe(2);
+      expect(host.querySelector("nav [role=alert] button")!.textContent).toBe(T.error.retry);
+    });
+  });
+
   test("more pages: Show older chats asks for the next page and adds its rows", async () => {
     const hub = fakeHub();
     const host = await mountShell(hub);

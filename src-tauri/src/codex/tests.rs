@@ -654,8 +654,9 @@ fn too_long_text_is_refused_before_starting_codex() {
 
 #[test]
 fn config_check() {
-    let off: serde_json::Map<String, Value> = FEATURES_OFF.iter().map(|f| (f.to_string(), json!(false))).collect();
-    let read = |mcp: Value| json!({ "config": { "features": off, "mcp_servers": mcp } });
+    let mut off: serde_json::Map<String, Value> = FEATURES_OFF.iter().map(|f| (f.to_string(), json!(false))).collect();
+    off.insert("multi_agent_v2".into(), json!({ "enabled": false, "max_concurrent_threads_per_session": 1 }));
+    let read = |mcp: Value| json!({ "config": { "features": off, "agents": { "enabled": false }, "mcp_servers": mcp } });
     assert_eq!(check_config(&read(json!({ "a": { "enabled": false } }))), Ok(vec![]));
     assert_eq!(check_config(&read(json!({ "b": {}, "a": { "enabled": true } }))), Ok(vec!["a".into(), "b".into()]));
     assert_eq!(check_config(&read(Value::Null)), Ok(vec![]));
@@ -664,8 +665,28 @@ fn config_check() {
     assert!(matches!(check_config(&json!({ "config": { "mcp_servers": {} } })), Err(CodexError::Protocol(_))));
     let mut hooks_on = off.clone();
     hooks_on.insert("hooks".into(), json!(true));
-    let read = json!({ "config": { "features": hooks_on } });
+    let read = json!({ "config": { "features": hooks_on, "agents": { "enabled": false } } });
     assert!(matches!(check_config(&read), Err(CodexError::Unsafe(_))));
+    // each value on its own: wrong or missing stops the chat
+    let bad = [
+        ("view_image", Some(json!(true))), ("view_image", None), ("multi_agent", Some(json!(true))), ("multi_agent", None),
+        ("multi_agent_v2", Some(json!({ "enabled": false, "max_concurrent_threads_per_session": 2 }))), ("multi_agent_v2", Some(json!({ "enabled": false }))),
+        ("multi_agent_v2", Some(json!({ "enabled": true, "max_concurrent_threads_per_session": 1 }))),
+        ("multi_agent_v2", Some(json!(false))), ("multi_agent_v2", None),
+    ];
+    for (key, value) in bad {
+        let mut features = off.clone();
+        match &value {
+            Some(v) => features.insert(key.into(), v.clone()),
+            None => features.remove(key),
+        };
+        let read = json!({ "config": { "features": features, "agents": { "enabled": false } } });
+        assert!(matches!(check_config(&read), Err(CodexError::Unsafe(_))), "{key} {value:?}");
+    }
+    for agents in [json!({ "enabled": true }), json!({}), Value::Null] {
+        let read = json!({ "config": { "features": off, "agents": agents } });
+        assert!(matches!(check_config(&read), Err(CodexError::Unsafe(_))), "agents {agents}");
+    }
 }
 
 #[test]
@@ -697,7 +718,8 @@ fn safe_args_turn_everything_off() {
     let args = safe_args(&["computer_use".into()]).join(" ");
     for part in [
         "--disable shell_tool", "--disable unified_exec", "--disable computer_use", "--disable plugins", "--disable apps",
-        "--disable code_mode_host", "--disable shell_snapshot", "--disable hooks",
+        "--disable code_mode_host", "--disable shell_snapshot", "--disable hooks", "--disable view_image", "--disable multi_agent", "--disable multi_agent_v2",
+        "-c agents.enabled=false", "-c features.multi_agent_v2.max_concurrent_threads_per_session=1",
         "-c sandbox_mode=\"read-only\"", "-c approval_policy=\"never\"", "-c notify=[]",
         "-c mcp_servers.computer_use.enabled=false",
     ] {

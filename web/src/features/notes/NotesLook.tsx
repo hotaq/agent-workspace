@@ -47,7 +47,7 @@ export const NoteList = ({ folders, total, current, query, hits, plain, onQuery,
   folders: [string, Summary[]][]; total?: number; current?: string; query: string; hits?: Hit[] | null;
   /** the group that is not a category (notes at the top of the folder): no "who sees" button */
   plain?: string;
-  onQuery: (q: string) => void; onOpen: (id: string, keyboard: boolean) => void; onNew?: () => void; onFolder?: (folder: string) => void;
+  onQuery: (q: string) => void; onOpen: (id: string, keyboard: boolean) => void; onNew?: () => void; onFolder?: (folder: string, keyboard: boolean) => void;
 }) => (
   <>
     <div className="tools">
@@ -69,7 +69,7 @@ export const NoteList = ({ folders, total, current, query, hits, plain, onQuery,
           <section key={name} aria-label={name}>
             <h3 className="cat">
               <span className="g-name">{name}</span>
-              {onFolder && name !== plain && <button type="button" className="icon" aria-label={N.whoSees(name)} title={N.whoSees(name)} onClick={() => onFolder(name)}><Glyph name="more" /></button>}
+              {onFolder && name !== plain && <button type="button" className="icon" aria-label={N.whoSees(name)} title={N.whoSees(name)} onClick={(e) => onFolder(name, e.detail === 0)}><Glyph name="more" /></button>}
             </h3>
             <ul>{notes.map((n) => (
               <li key={n.id}><button type="button" className="nrow" data-note={n.id} aria-current={n.id === current || undefined} onClick={(e) => onOpen(n.id, e.detail === 0)}>
@@ -94,7 +94,7 @@ export const NoteCrumb = ({ folder, where, onBack }: { folder: string; where: st
 
 /** Above a note: where it is, its title, and what the owner can do with it. `menu` is open under More when given */
 export const NoteHead = ({ folder, where, title, onBack, onEdit, onAccess, onMore, menu }: {
-  folder: string; where: string; title: string; onBack?: OnBack; onEdit?: () => void; onAccess?: () => void;
+  folder: string; where: string; title: string; onBack?: OnBack; onEdit?: () => void; onAccess?: (keyboard: boolean) => void;
   onMore?: () => void; menu?: ReactNode;
 }) => (
   <>
@@ -102,7 +102,7 @@ export const NoteHead = ({ folder, where, title, onBack, onEdit, onAccess, onMor
     <h2>{title}</h2>
     {(onEdit || onAccess || onMore) && <div className="note-acts">
       {onEdit && <button type="button" className="act quiet" onClick={onEdit}>{N.edit}</button>}
-      {onAccess && <button type="button" className="act quiet" onClick={onAccess}>{N.whoSeesIt}</button>}
+      {onAccess && <button type="button" className="act quiet" onClick={(e) => onAccess(e.detail === 0)}>{N.whoSeesIt}</button>}
       <span className="grow" />
       {onMore && <button type="button" className="icon" aria-label={N.more} title={N.more} aria-haspopup="menu" aria-expanded={!!menu} onClick={onMore}><Glyph name="more" /></button>}
       {menu}
@@ -138,10 +138,10 @@ export const SeenBy = ({ seen, bots }: { seen: Seen[]; bots: Bot[] }) => {
 };
 
 /** A note no bot sees yet (deny by default, owner 2026-12-11). `who`: its category's bots, said after the reason */
-export const UnsharedBanner = ({ who, onChoose }: { who?: string; onChoose?: () => void }) => (
+export const UnsharedBanner = ({ who, onChoose }: { who?: string; onChoose?: (keyboard: boolean) => void }) => (
   <div className="note-banner" role="status">
     <p><b>{N.unshared.title}</b> {N.unshared.body}{who && ` ${who}`}</p>
-    {onChoose && <button type="button" className="act" onClick={onChoose}>{N.unshared.choose}</button>}
+    {onChoose && <button type="button" className="act" onClick={(e) => onChoose(e.detail === 0)}>{N.unshared.choose}</button>}
   </div>
 );
 

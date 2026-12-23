@@ -19,7 +19,8 @@ use crate::bots::{Bots, Who};
 use crate::settings::Settings;
 use crate::workspace::{Activity, plain};
 use serde_json::{Map, Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
+use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
@@ -360,15 +361,48 @@ fn overlaps_protected(path: &Path, plan: &Plan) -> bool {
     path.parent().is_none() || homes.iter().any(|h| h.starts_with(path)) || protected.iter().any(|p| path.starts_with(p) || p.starts_with(path))
 }
 
-/// S35: a server's program and files are kept outside bot folders and the folders above them. Judged by each path as written,
-/// by where it leads, and by the runtime's folder, which the server reads too
+/// Every folder and link that `path` goes through, one link at a time (`..` is taken from where a link led). A missing part
+/// ends the walk, and so do too many links: `canonicalize` refuses both, with their own reasons
+fn walked(path: &Path) -> Vec<PathBuf> {
+    let mut pending: VecDeque<OsString> = path.components().map(|c| c.as_os_str().to_owned()).collect();
+    let (mut at, mut seen, mut links) = (PathBuf::from("/"), Vec::new(), 0);
+    while let Some(part) = pending.pop_front() {
+        if part == "/" {
+            at = PathBuf::from("/");
+        } else if part == ".." {
+            at.pop();
+        } else if part != "." {
+            let next = at.join(part);
+            seen.push(next.clone());
+            let Ok(meta) = std::fs::symlink_metadata(&next) else { break };
+            if !meta.is_symlink() {
+                at = next;
+                continue;
+            }
+            links += 1;
+            let Ok(target) = std::fs::read_link(&next) else { break };
+            if links > 40 {
+                break;
+            }
+            for c in target.components().rev() {
+                pending.push_front(c.as_os_str().to_owned());
+            }
+        }
+    }
+    seen
+}
+
+/// S35: a server's program and files are kept outside bot folders and the folders above them. Judged by each path as written
+/// and by where it leads, by the runtime's folder, which the server reads too, and by everything on the way there (inside a
+/// bot's folder only: the folders above are on the way to most places)
 pub(super) fn reaches_bots(config: &Config, bots: Option<&Bots>) -> bool {
+    let reaches = |p: &Path| crate::bots::in_bot_folders(p) || bots.is_some_and(|b| b.reaches_bot_folders(p));
+    let inside = |p: &PathBuf| crate::bots::in_bot_folders(p) || bots.is_some_and(|b| b.in_real_bot_folders(p));
     let install = std::fs::canonicalize(&config.command).ok().and_then(|c| install_dir(&c));
     std::iter::once(&config.command)
         .chain(&config.files)
-        .flat_map(|p| std::iter::once(p.clone()).chain(std::fs::canonicalize(p).ok()))
-        .chain(install)
-        .any(|p| crate::bots::in_bot_folders(&p) || bots.is_some_and(|b| b.reaches_bot_folders(&p)))
+        .any(|p| reaches(p) || std::fs::canonicalize(p).is_ok_and(|real| reaches(&real)) || walked(p).iter().any(inside))
+        || install.is_some_and(|p| reaches(&p))
 }
 
 /// A server that is checked and ready to start
@@ -1686,5 +1720,50 @@ mod tests {
             assert_eq!(said(files(t.p(at))), Some("the command or a file is in a bot's folder or above them"), "{at}");
         }
         assert_eq!(said(files(t.p("other/moved/tools"))), None);
+        // the data volume's spelling of the same folder
+        let spelled = PathBuf::from(format!("/System/Volumes/Data{}", t.p("other/moved").display()));
+        assert!(spelled.is_dir());
+        assert_eq!(said(files(spelled)), Some("the command or a file is in a bot's folder or above them"));
+    }
+
+    /// The program and the files are both outside; what matters is what the way there goes through
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_link_on_the_way_is_judged_too() {
+        use crate::bots::Bots;
+        let t = Tree::new();
+        let bots = Arc::new(Bots::at(&t.p("data")).with_home(Some(t.p("home"))));
+        let theirs = t.p("home/Thoth/Bots/Maker");
+        for dir in ["home/Thoth/Bots/Maker", "home/Cellar/tool/1/bin", "home/bin", "srv/good"] {
+            std::fs::create_dir_all(t.p(dir)).unwrap();
+        }
+        for at in ["srv/good/server", "home/Cellar/tool/1/bin/tool"] {
+            std::fs::copy("/usr/bin/true", t.p(at)).unwrap();
+            std::fs::set_permissions(t.p(at), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        symlink(t.p("srv/good/server"), theirs.join("hop")).unwrap();
+        symlink(t.p("srv/good"), theirs.join("dir-hop")).unwrap();
+        symlink(theirs.join("hop"), t.p("srv/via")).unwrap();
+        symlink(theirs.join("dir-hop"), t.p("srv/dir-via")).unwrap();
+        symlink("../home/Thoth/Bots/Maker/hop", t.p("srv/relative")).unwrap();
+        symlink("loop-b", t.p("srv/loop-a")).unwrap();
+        symlink("loop-a", t.p("srv/loop-b")).unwrap();
+        symlink("../Cellar/tool/1/bin/tool", t.p("home/bin/tool")).unwrap(); // as Homebrew links
+        let plan = Plan { home: t.p("home"), data: t.p("data"), folder: t.p("work"), chat: "chat".into(), bots: Some(bots) };
+        let said = |entry: Value| {
+            let (kept, _) = parse(&json!({"s": entry}));
+            prepare(&kept[0], &plan).err()
+        };
+        let files = |at: &str| json!({"command": "/usr/bin/perl", "files": [t.p(at)]});
+        let program = |at: &str| json!({"command": t.p(at)});
+        for entry in [program("srv/via"), files("srv/via"), program("srv/dir-via/server"), files("srv/dir-via"), program("srv/relative"), files("srv/relative")] {
+            assert_eq!(said(entry.clone()), Some("the command or a file is in a bot's folder or above them"), "{entry}");
+        }
+        assert_eq!(said(program("srv/loop-a")), Some("the command is not there"));
+        assert_eq!(said(files("srv/loop-a")), Some("a file of the server is not there"));
+        assert_eq!(said(program("srv/none")), Some("the command is not there"));
+        for entry in [program("srv/good/server"), program("home/bin/tool"), files("home/bin/tool")] {
+            assert_eq!(said(entry.clone()), None, "{entry}");
+        }
     }
 }

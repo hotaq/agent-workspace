@@ -147,7 +147,7 @@ fn a_flagged_note_is_shown_as_seen_by_nobody() {
 }
 
 #[test]
-fn delete_drops_every_rule_share_and_label_that_named_the_note_and_restore_is_new() {
+fn delete_drops_every_rule_share_and_label_but_keeps_the_engine_ceiling_and_restore_is_new() {
     let d = Data::new();
     let n = Notes::at(&d.0);
     let a = n.create("work", "Plan", &["t".into()], "the text").unwrap();
@@ -167,7 +167,8 @@ fn delete_drops_every_rule_share_and_label_that_named_the_note_and_restore_is_ne
     for acc in [n.access(), Access::load(&d.0).unwrap()] {
         assert!(!acc.shared.contains(&a.id) && acc.shared.contains(&keep.id));
         assert!(acc.rules.iter().all(|r| r.target != a.id) && acc.rules.len() == 1);
-        assert!(acc.labels.is_empty() && acc.engines.is_empty());
+        assert!(acc.labels.is_empty());
+        assert_eq!(acc.engines[&a.id], ["codex"], "the ceiling outlives the note");
         assert_eq!(acc.chat_narrow["c1"], [keep.id.clone()]);
     }
     assert_eq!(n.get(&a.id).unwrap_err(), NotesError::Vault(VaultError::NotFound));

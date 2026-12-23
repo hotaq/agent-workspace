@@ -30,10 +30,11 @@ fn folded(path: &Path) -> String {
     fold(&path.to_string_lossy())
 }
 
-/// I84, S35: only a Default chat outside the bots' folders has the owner's MCP servers: at its start, in their list and
-/// for a tool call
-pub(crate) fn owners_servers(who: &Who, folder: &Path) -> bool {
-    *who == Who::Default && !in_bot_folders(folder)
+/// I84, S35: only a Default chat has the owner's MCP servers (at its start, in their list and for a tool call), outside
+/// the bots' folders or in the one folder `homes.json` records as Default's own
+pub(crate) fn owners_servers(bots: Option<&Bots>, who: &Who, folder: &Path) -> bool {
+    let own = || bots.and_then(|b| b.homes().ok()).is_some_and(|h| h.get(DEFAULT_ID).is_some_and(|own| Path::new(own) == folder));
+    *who == Who::Default && (!in_bot_folders(folder) || own())
 }
 
 /// `folder` is a `Thoth/Bots` folder or is in one (names folded, as macOS takes them). Such a folder is never taken
@@ -86,7 +87,7 @@ fn homes_from(doc: &Map<String, Value>, parent: &Path) -> Option<BTreeMap<String
         .map(|(bot, path)| {
             let path = path.as_str()?;
             let (dir, name) = path.rsplit_once('/')?;
-            (hex_id(bot) && fold(dir) == under && !matches!(name, "" | "." | "..") && taken.insert(path)).then(|| (bot.clone(), path.to_owned()))
+            ((hex_id(bot) || bot == DEFAULT_ID) && fold(dir) == under && !matches!(name, "" | "." | "..") && taken.insert(fold(path))).then(|| (bot.clone(), path.to_owned()))
         })
         .collect()
 }
@@ -129,13 +130,19 @@ impl Bots {
         Ok(())
     }
 
-    /// The bot's own folder, made if it is not there. `None`: this app makes none. An error of kind `bot_folder` says why
+    /// `None`: this app makes no folders. Else Default's own, once made. Asking makes nothing.
+    pub(crate) fn default_home(&self) -> Option<Result<Option<String>, ErrorPayload>> {
+        self.bots_folder()?;
+        Some(self.homes().map(|mut all| all.remove(DEFAULT_ID)).map_err(|_| no_home("record", None)))
+    }
+
+    /// The bot's (or Default's) own folder, made if it is not there. `None`: this app makes none. An error of kind `bot_folder` says why
     /// this chat has no folder; any other means there is no such bot.
     pub(crate) fn home_folder(&self, bot: &str) -> Result<Option<String>, ErrorPayload> {
         let Some(parent) = self.bots_folder() else { return Ok(None) };
         // one hold from the choice of the name to the record, also against another copy of the app
         let _l = self.hold().map_err(|_| no_home("record", None))?;
-        let name = self.find(bot).map_err(|e| payload(&e))?.name;
+        let name = if bot == DEFAULT_ID { "Default".into() } else { self.find(bot).map_err(|e| payload(&e))?.name };
         let mut homes = self.homes().map_err(|_| no_home("record", None))?;
         for level in [parent.parent().unwrap_or(&parent), &parent] {
             let _ = mkdir(level); // there already, or refused just below

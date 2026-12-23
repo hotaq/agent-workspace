@@ -411,7 +411,11 @@ impl Chats {
 
     /// S33: [`Chats`] that know the owner's bots
     pub fn with_bots(mut self, bots: crate::bots::Bots) -> Self {
-        self.bots = Some(Arc::new(bots));
+        let bots = Arc::new(bots);
+        if let Some(ws) = &self.workspace {
+            ws.set_bots(bots.clone());
+        }
+        self.bots = Some(bots);
         self
     }
 
@@ -864,7 +868,7 @@ impl Chats {
 
     /// I89: whether folder chat `key` may list and call the owner's MCP servers, as it is now
     fn owners_servers(&self, entry: &Entry, key: &str) -> bool {
-        entry.folder.as_ref().is_some_and(|(folder, _)| crate::bots::owners_servers(&self.bot_of(key), folder))
+        entry.folder.as_ref().is_some_and(|(folder, _)| crate::bots::owners_servers(self.bots.as_deref(), &self.bot_of(key), folder))
     }
 
     /// Runs the reserved `turn` in `entry`, for a command that came in at `since` (blocking)
@@ -998,7 +1002,7 @@ impl Chats {
 }
 
 impl Chats {
-    /// S33 B1: a chat just made whose bot could not be tied is let go as `replace_empty_with_claude_folder` lets one go: no
+    /// S33 B1: a chat just made whose bot could not be tied is let go as `replace_empty_with_claude` lets one go: no
     /// process, no index row, no map entry, so no Default chat is left behind
     fn discard_new(&self, chat: &str) -> bool {
         if let Some(entry) = self.entry(chat) {

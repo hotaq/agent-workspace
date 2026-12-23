@@ -184,6 +184,22 @@ fn i102_a_private_folder_named_like_a_pattern_keeps_codex_out_of_folders() {
     }
 }
 
+/// Codex reads a work folder's path as a pattern too and then shuts the whole folder (seen with 0.169.0): the chat is
+/// refused at the start, with the reason
+#[test]
+fn a_folder_whose_path_reads_as_a_pattern_is_refused_with_the_reason() {
+    for c in ['[', ']', '*', '?', '{', '}', '\\'] {
+        let (root, fake) = (Root::new(), FolderFake::new("ok"));
+        let dir = root.0.join(format!("k{c}1/inner"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ws = root.workspace(&fake);
+        let refused = ws.new_chat_in(&dir, Arc::default(), SHORT, &StartHandle::default(), |_| String::new()).map(drop);
+        assert!(matches!(&refused, Err(CodexError::FolderRefused(why)) if why.code() == "pattern_name"), "{c}: {refused:?}");
+        assert!(fake.requests("thread/start").is_empty(), "{c}");
+        fake.assert_none_running();
+    }
+}
+
 /// The real Codex takes the profile and enforces it, offline: `codex sandbox` with a temporary home, no sign-in, no
 /// model. Run it before changing `CODEX_VERSION`: `cargo test real_codex_sandbox -- --ignored`.
 #[cfg(target_os = "macos")]

@@ -87,7 +87,7 @@ export const B = {
 
   create: {
     title: "New bot",
-    lead: "Name it and choose how its new chats start. It keeps its own memory, which starts empty, and it can’t read your notes.",
+    lead: "Name it and choose how its new chats start. It keeps its own memory, which starts empty, and it can’t read your notes. Its files go in its own folder in ~/Thoth/Bots.",
     full: (max: number) => `You have ${max} bots, the most Thoth can keep.`,
     close: "Close",
     colour: "Color",

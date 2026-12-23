@@ -1,6 +1,6 @@
 # S35: the bot's own folder on screen
 
-For [S35](../../stories/S35-bot-home-folder.md) PR 2 (screen), story at 521a931d. This answers its question 3.
+For [S35](../../stories/S35-bot-home-folder.md) PR 2 (screen), story at c3a9edd7. This answers its question 3.
 The pictures in `shots/` are **mocks**: the real pages of main 6ba981ae with sample data, and the new words drawn over them.
 
 No new component, no new style and no new icon. The pages start at the left as in the Memory spec (8e30b116).
@@ -48,13 +48,36 @@ The first sentence, the name to type and the buttons do not change. Long paths w
 
 ## 4. The chat
 
-**Empty chat.** The same text as any folder chat, with the path in place of the folder's name, because the folder is named after the bot ("runs commands in Code reviewer" reads wrong):
+**Empty chat on Codex.** `T.folder.emptyFolder` changes for every Codex chat in a folder, bot or not. The old last sentence, "It asks before it goes outside the folder", was not true for reading:
 
-> Codex reads and edits files and runs commands in ~/Thoth/Bots/Code reviewer without asking. Commands have no network. It asks before it goes outside the folder.
+> Codex edits files and runs commands in {place}, and can read other files on this Mac, without asking. It asks before it changes a file outside the folder. Commands have no network.
 
-Claude's text takes the path the same way. A project folder keeps its short name.
+- `{place}` is the short name for a project folder, as today. For a bot's own folder it is the path, `~/Thoth/Bots/Code reviewer`, because the folder is named after the bot ("runs commands in Code reviewer" reads wrong).
+- Claude's text keeps its words and takes `{place}` the same way.
+- No text, here or elsewhere, says that bots can't read each other's files. On Codex they can.
 
 **Folder menu.** The chip shows `Code reviewer`. The row under it says `~/Thoth/Bots/Code reviewer · this bot’s own`. `Choose folder…` and `No folder` stay. For the bot's own folder the last row says `Memory for this folder…`, since "Memory for Code reviewer" would read as the bot's memory.
+
+**Default before its first message.** Default has no folder yet when the app opens, and nothing is made or started until the owner sends. Every new Default chat that would use its own folder looks like this until then:
+
+| Part | Folder not made yet | Folder made by an earlier chat |
+|---|---|---|
+| Chip | `Own folder`, with the folder icon | `Default` (the folder's real name) |
+| Chip tooltip | `Work folder: Default’s own, in ~/Thoth/Bots` | `Work folder: ~/Thoth/Bots/Default` |
+| Menu row, checked | `Own folder`, under it `In ~/Thoth/Bots. Made when you send the first message.` | `Default`, under it `~/Thoth/Bots/Default · this bot’s own` |
+| `Memory for this folder…` | not shown | shown |
+| `{place}` in the empty chat | `Default’s own folder in ~/Thoth/Bots` | `~/Thoth/Bots/Default` |
+| MCP servers chip | not shown: no server has started | not shown until the first message |
+
+On Codex, Default's empty chat has one more paragraph under the folder text. The last sentence goes away once the folder is made:
+
+> It can also use the MCP servers you added, and asks you before it uses a tool. The folder is made when you send the first message.
+
+- "Asks you before it uses a tool" is what the MCP servers list says today. It does not say "every time": after `Allow for this chat`, the same tool with the same arguments runs again with no card.
+- The MCP sentence is for every Codex folder chat of Default, project folders too. No other bot gets it, and neither does Claude, which has no MCP servers in Thoth. There Default shows only `The folder is made when you send the first message.`
+- `Choose folder…` and `No folder` work before the first message, as today. With `No folder` the text is today's text-only one, and no folder is made.
+- On send the folder is made, the chip becomes plain text with the real name, and the MCP servers chip appears when the list is in.
+- If the folder can't be made or used at that moment, the message is not sent. It stays in the text box, the line below appears, and the chip says `No folder`. The owner can choose a folder, or send again as text only.
 
 **The folder could not be made or used.** One line above the text box, the same `BotNote` as `folderSkipped`. The chat starts as text only and the chip says `No folder`:
 
@@ -65,16 +88,20 @@ Claude's text takes the path the same way. A project folder keeps its short name
 | `~/Thoth` or `~/Thoth/Bots` is a link, a file or another user's | `~/Thoth/Bots must be a normal folder you own, not a link or a file.` |
 | The bot's folder was replaced by a link or a file | `{path} is now a link or a file.` |
 | It could not be made | `Thoth couldn’t make it in ~/Thoth/Bots.` |
-| The other engine has it (only if Security says no to sharing) | `Claude chats already use it.` or `Codex chats already use it.` |
+| The other engine has it | `Claude chats already use it. To work with files here, choose another folder.` The same with `Codex`. |
+| `bots/homes.json` can't be read | `Thoth couldn’t read its list of bot folders.` |
+
+The two engines can't share a folder yet, so that row will be seen in normal use: changing the provider in an empty chat can bring the line up. Changing back takes it away and gives the bot's own folder back. For Default the line comes when the chat opens if the folder is already made, else on send.
 
 The words in `T.folder.why` are not used here: they tell the owner to choose another folder, and nobody chose this one. A raw error is never shown.
 
-Shots: `chat-own.png`, `chat-menu.png`, `chat-skipped.png`.
+Shots: `chat-own.png`, `chat-default.png` (before the first message), `chat-menu.png`, `chat-skipped.png`. Behind the menu, `chat-menu.png` still shows a piece of the old text; the words above are the right ones.
 
 ## What the screen needs from Rust
 
 - For each bot, Default too: the path of its own folder once it is made, and nothing before that.
-- With a new chat: that its folder is the bot's own, or which of the four reasons stopped it.
+- With a new chat: that its folder is the bot's own, or which of the five reasons stopped it.
+- For a Default chat with no message yet: that it will use its own folder, and its path if it is already made. Asking this makes nothing and starts nothing.
 - Today the line in the chat shows only when `bot.folder` is set. It must also show for the bot's own folder.
 
 `BotSettings` already turns the home folder into `~`. The folder chip, its menu and both tooltips (chip and Work folder row) need the same, so it becomes one shared function.
@@ -83,9 +110,12 @@ Shots: `chat-own.png`, `chat-menu.png`, `chat-skipped.png`.
 
 - [ ] The three row states, and focus on `Choose another…` after `Use bot’s folder`
 - [ ] The delete box with no folder, one and both
-- [ ] The four reasons, for a bot with and without a project folder
+- [ ] The five reasons, for a bot with and without a project folder
+- [ ] Default opens, nothing is sent: chip `Own folder`, no folder on disk, no process and no MCP server
+- [ ] Default's first send when the folder can't be made: the message is still in the text box
+- [ ] Provider changed in an empty chat to the engine that does not have the folder, and back
 - [ ] No text, tooltip or label has a full home path
 - [ ] No sideways scroll at 1200, 700 and 420 px, also with a 40 letter folder name
-- [ ] Real-app pictures of Bot settings, New bot, the delete box and the empty chat
+- [ ] Real-app pictures of Bot settings, New bot, the delete box, the empty chat and Default before its first message
 
 Checked on the mock: no sideways scroll at 1200, 700 and 420 px, also with a 40 letter name; buttons 32 px high with a mouse. At 420 px a very long name is cut with `…` in the row, and the tooltip and the delete box show it in full. Not checked: touch and Claude's empty chat.

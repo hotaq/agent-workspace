@@ -146,7 +146,7 @@ fn delete_drops_every_rule_share_and_label_that_named_the_note_and_restore_is_ne
     acc.save(&d.0).unwrap();
     let n = Notes::at(&d.0);
     let gone = n.delete(&a.id).unwrap();
-    assert_eq!((gone.summary.title.as_str(), gone.body.as_str()), ("Plan", "the text"));
+    assert_eq!(gone.title, "Plan");
     for acc in [n.access(), Access::load(&d.0).unwrap()] {
         assert!(!acc.shared.contains(&a.id) && acc.shared.contains(&keep.id));
         assert!(acc.rules.iter().all(|r| r.target != a.id) && acc.rules.len() == 1);
@@ -155,8 +155,8 @@ fn delete_drops_every_rule_share_and_label_that_named_the_note_and_restore_is_ne
     }
     assert_eq!(n.get(&a.id).unwrap_err(), NotesError::Vault(VaultError::NotFound));
     assert_eq!(n.delete(&a.id).unwrap_err(), NotesError::Vault(VaultError::NotFound));
-    // the undo is a create: a new id, nobody sees it, the old rule does not come back
-    let back = n.create(&gone.summary.folder, &gone.summary.title, &gone.summary.tags, &gone.body).unwrap();
+    // the undo gives a new id: nobody sees it, the old share and rule do not come back
+    let back = n.restore(&a.id).unwrap();
     assert_ne!(back.id, a.id);
     let item = n.get(&back.id).unwrap().item;
     assert!(!item.shared && item.seen_by.is_empty());
@@ -382,9 +382,11 @@ fn the_commands_exist_and_answer_in_the_shape_the_screen_reads() {
     assert_eq!(preview["relevant"], json!([]));
     assert!(t.call("access_set", json!({ "agent": "default", "kind": "folder", "target": "work", "level": "sometimes" })).is_err());
     let deleted = t.call("note_delete", json!({ "id": id })).unwrap();
-    assert_eq!(deleted["body"], "new");
-    let restored = t.call("note_restore", json!({ "folder": "work", "title": "Plan", "tags": [], "body": deleted["body"] })).unwrap();
+    assert!(deleted.get("body").is_none(), "the text stays on this side");
+    // whatever else the screen sends is not written
+    let restored = t.call("note_restore", json!({ "id": id, "body": "from the screen" })).unwrap();
     assert_ne!(restored["id"], id.as_str());
+    assert_eq!(t.call("note_get", json!({ "id": restored["id"] })).unwrap()["body"], "new");
     assert_eq!(t.call("note_get", json!({ "id": id })).unwrap_err()["kind"], "note_not_found");
     assert!(t.app.try_state::<Arc<Notes>>().is_some());
     assert!(t.data.0.join("notes").is_dir());

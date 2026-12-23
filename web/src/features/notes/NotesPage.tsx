@@ -21,7 +21,6 @@ const encoder = new TextEncoder();
 
 type Item = Summary & { shared: boolean; flagged: boolean; seenBy: Seen[] };
 type Full = Item & { body: string };
-type Gone = Summary & { body: string };
 type Listing = { notes: Item[]; bots: Bot[]; bytes: number; limit: number; truncated: boolean; accessUnsafe: boolean };
 type Rule = { agent: string; kind: "folder" | "note"; target: string; level: "always" | "relevant" };
 type AccessData = { bots: Bot[]; rules: Rule[]; accessUnsafe: boolean };
@@ -43,7 +42,7 @@ const draftText = (d: { title: string; text: string }) => `${d.title}\n\n${d.tex
 /** Where a draft waits: a note's id; a new note's is "", or "\0" and the title it started with (no id has a NUL, so no two collide) */
 export const slotFor = (id: string | null, title: string) => id ?? (title ? "\0" + title : "");
 const snap = (d: { folder: string; title: string; text: string }) => JSON.stringify([d.folder, d.title, d.text]);
-type View = { t: "none" } | { t: "note"; id: string } | { t: "access"; folder: string } | { t: "deleted"; note: Gone };
+type View = { t: "none" } | { t: "note"; id: string } | { t: "access"; folder: string } | { t: "deleted"; note: Summary };
 type Pick = { start: number; query: string; active: number };
 
 const WRITES = new Set(["note_create", "note_update", "note_delete", "note_restore", "note_share", "access_set"]);
@@ -68,6 +67,13 @@ const asError = (e: unknown): NoteError =>
   typeof e === "object" && e !== null && "kind" in e
     ? { kind: String((e as { kind: unknown }).kind), message: "", field: FIELDS.find((f) => f === (e as { why?: unknown }).why) }
     : { kind: "note_io", message: "" };
+/** A refused Undo or [[link]] note: which one it was, and the field of it that was refused */
+type ActionError = NoteError & { made?: keyof typeof N.notMade };
+const actionWords = ({ kind, field, made }: ActionError) => {
+  if (made === "restored") return N.notMade.restored;
+  const why = made && field && N.notMadeWhy[kind]?.[field];
+  return why ? `${N.notMade[made]}: ${why}.` : (N.error[kind] ?? N.error.note_io);
+};
 const bytesOf = (text: string) => encoder.encode(text).length;
 const inFolder = (folder: string, of: string) => folder === of || folder.startsWith(`${of}/`);
 /** What a [[link]] can't hold: such a title is typed by hand, never picked */
@@ -110,7 +116,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
   const [pick, setPick] = useState<Pick | null>(null);
   const [menu, setMenu] = useState(false);
   const [ask, setAsk] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<NoteError | null>(null);
+  const [actionError, setActionError] = useState<ActionError | null>(null);
   const [previews, setPreviews] = useState<Record<string, Preview>>({});
 
   const root = useRef<HTMLElement>(null);
@@ -118,6 +124,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
   const nav = useRef(0);
   const loads = useRef(0);
   const busy = useRef(false);
+  const undoing = useRef(false);
   const caret = useRef<number | null>(null);
   const focus = useRef<{ find: () => HTMLElement | null; ring: boolean } | null>(null);
 
@@ -349,6 +356,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
     busy.current = true;
     setSaving(true);
     setSaveError(null);
+    setActionError(null);
     setBlocked(null);
     const d = draft;
     try {
@@ -398,7 +406,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
       const folder = current?.folder ?? "";
       void makeEmpty(folder, title.trim()).then((r) => {
         if (!alive.current) return;
-        if (typeof r !== "string") { setActionError(r); return; }
+        if (typeof r !== "string") { setActionError({ ...r, made: "linked" }); return; }
         void openNote(r, false);
       });
     },
@@ -428,7 +436,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
     if (view.t !== "note") return;
     setMenu(false);
     try {
-      const gone = await api.invoke<Gone>("note_delete", { id: view.id });
+      const gone = await api.invoke<Summary>("note_delete", { id: view.id });
       shelf.drafts.delete(view.id);
       shelf.drafts.delete(staleSlot(view.id)); // the older version's draft goes with its note: nothing can reach it any more (Undo makes a note with a new id; #209)
       if (!alive.current) return;
@@ -442,15 +450,19 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
     }
   };
   const undo = async (ring: boolean) => {
-    if (view.t !== "deleted") return;
-    const g = view.note;
+    if (view.t !== "deleted" || undoing.current) return; // a second press would ask for a note already put back
+    undoing.current = true;
+    setActionError(null);
     try {
-      const s = await api.invoke<Summary>("note_restore", { folder: g.folder, title: g.title, tags: g.tags, body: g.body });
+      // Thoth holds the deleted text: only its id is sent
+      const s = await api.invoke<Summary>("note_restore", { id: view.note.id });
       if (!alive.current) return;
       void refresh();
       void openNote(s.id, ring);
     } catch (e) {
-      if (alive.current) setActionError(asError(e));
+      if (alive.current) setActionError({ ...asError(e), made: "restored" });
+    } finally {
+      undoing.current = false;
     }
   };
 
@@ -498,10 +510,11 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
   const pickNew = async () => {
     if (!draft || !pick) return;
     const title = pick.query.trim();
+    setActionError(null);
     const r = await makeEmpty(draft.folder.trim(), title);
     if (!alive.current) return;
     if (typeof r !== "string") {
-      setSaveError({ kind: "note_io", message: "" });
+      setActionError({ ...r, made: "linked" });
       return;
     }
     insertLink(title);
@@ -584,7 +597,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
           stale={stale && draft.id === stale.id ? { state: stale.state, onCopy: () => void copyStale(), onDiscard: discardStale } : undefined}
           full={blocked ? N.shelfFull(waiting(shelf)) : undefined} onDiscard={blocked ? discardChanges : undefined}
           onTitle={(v) => setDraft({ ...draft, title: v })} onText={setText} onCancel={() => cancel(false)} onSave={() => void save()}
-          onRetry={saveError && saveError.kind !== "note_conflict" ? () => void save() : undefined}
+          onRetry={saveError && saveError.kind !== "note_conflict" && saveError.field !== "tags" ? () => void save() : undefined}
           picker={pick && (pickItems.length > 0 || showNew) ? (
             <LinkPicker query={pick.query} items={pickItems} active={Math.min(pick.active, Math.max(pickItems.length + (showNew ? 1 : 0) - 1, 0))} onPick={(n) => insertLink(n.title)} onNew={showNew ? () => void pickNew() : undefined} />
           ) : undefined}
@@ -659,7 +672,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
       </header>
       {actionError && (
         <div className="note-banner bad" role="alert">
-          <p>{N.error[actionError.kind] ?? N.error.note_io}</p>
+          <p>{actionWords(actionError)}</p>
           <button type="button" className="act quiet" onClick={() => setActionError(null)}>{N.cancel}</button>
         </div>
       )}

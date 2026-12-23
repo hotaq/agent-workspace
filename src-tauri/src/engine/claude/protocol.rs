@@ -366,6 +366,8 @@ pub(super) struct Decoder {
     session: String,
     input_tokens: Option<u64>,
     content_seen: bool,
+    /// S34: model requests seen so far (`message_start`), and the input tokens of the last one
+    requests: u32,
     interrupt_marker_pending: bool,
     /// A read-only folder chat: its own init gate, and its tools' records and permission requests are read
     folder: bool,
@@ -382,6 +384,10 @@ pub(super) struct Decoder {
 }
 
 impl Decoder {
+    /// S34: how many model requests the stream has shown, and the input tokens of the last one
+    pub(super) fn requests(&self) -> (u32, Option<u64>) {
+        (self.requests, self.input_tokens)
+    }
     pub(super) fn new(model: &str, cwd: PathBuf, session: &str) -> Self {
         Self {
             compact: Compact::No,
@@ -392,6 +398,7 @@ impl Decoder {
             session: session.to_owned(),
             input_tokens: None,
             content_seen: false,
+            requests: 0,
             interrupt_marker_pending: false,
             folder: false,
             commands: false,
@@ -736,6 +743,7 @@ impl Decoder {
                 self.content_seen = true;
                 let event = &value["event"];
                 if event["type"] == "message_start" {
+                    self.requests = self.requests.saturating_add(1);
                     let usage = &event["message"]["usage"];
                     self.input_tokens = usage["input_tokens"]
                         .as_u64()

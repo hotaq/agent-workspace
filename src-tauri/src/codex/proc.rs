@@ -349,7 +349,10 @@ impl Proc {
                     }
                     (None, Some(method)) => {
                         let thread = value["params"]["threadId"].as_str().or_else(|| value["params"]["thread"]["id"].as_str());
-                        let route = thread.and_then(|t| to_lanes.lock().unwrap().get(t).map(|l| (l.1.clone(), l.2.clone())));
+                        let route = thread.and_then(|t| {
+                            let lanes = to_lanes.lock().unwrap();
+                            lanes.get(t).or_else(|| lanes.get(super::once::STRAYS)).map(|l| (l.1.clone(), l.2.clone())) // S34
+                        });
                         if let Some((lane, host)) = route {
                             // S28 (G5): what the thread's stream shows is seen here, for every turn and whether or not anyone reads the lane
                             if let (Some(host), "item/started" | "item/completed") = (host, method) {
@@ -456,7 +459,13 @@ impl Proc {
 
     /// [`Proc::open`] with other `initialize` params (S28: a hub with the memory tools opts into the experimental API, which `dynamicTools` needs)
     pub(super) fn open_with(program: &str, cwd: &Path, deadline: Instant, handle: &StartHandle, init: &Value) -> Result<Self, CodexError> {
-        let proc = handle.spawn(|| Self::spawn(program, cwd, &[], handle.abort(deadline)))?;
+        Self::open_args(program, cwd, deadline, handle, init, safe_args)
+    }
+
+    /// [`Proc::open_with`] with other command-line settings: `args` gets the MCP servers to turn off
+    pub(super) fn open_args(program: &str, cwd: &Path, deadline: Instant, handle: &StartHandle, init: &Value, args: fn(&[String]) -> Vec<String>) -> Result<Self, CodexError> {
+        let start = |off: &[String]| handle.spawn(|| Self::spawn_with(program, cwd, args(off), None, handle.abort(deadline)));
+        let proc = start(&[])?;
         proc.handshake_with(init.clone(), deadline, false)?;
         let user_mcp = proc.read_config(cwd, deadline)?;
         if user_mcp.is_empty() {
@@ -467,7 +476,7 @@ impl Proc {
             return Err(CodexError::Unsafe("an MCP server name in the Codex config cannot be turned off from the command line"));
         }
         drop(proc); // stopped before the next one starts
-        let proc = handle.spawn(|| Self::spawn(program, cwd, &user_mcp, handle.abort(deadline)))?;
+        let proc = start(&user_mcp)?;
         proc.handshake_with(init.clone(), deadline, false)?;
         if !proc.read_config(cwd, deadline)?.is_empty() {
             return Err(CodexError::Unsafe("an MCP server from the Codex config could not be turned off"));

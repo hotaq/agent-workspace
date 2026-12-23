@@ -1,6 +1,7 @@
 //! Claude text-only adapter with saved sessions, lazy `--resume`, and a 3-process LRU pool.
 pub(crate) mod admin;
 mod mcp;
+pub mod once;
 mod process;
 mod servers;
 pub(crate) mod protocol;

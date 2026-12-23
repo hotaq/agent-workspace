@@ -111,6 +111,8 @@ pub struct Guard {
     pub(super) check: Checker,
     /// The profile's deny list, real paths where they exist
     pub(super) deny: Vec<PathBuf>,
+    /// I102: every path of `deny` is one Codex takes as it is written, not as a pattern
+    pub(super) literal: bool,
 }
 
 impl Guard {
@@ -125,10 +127,11 @@ impl Guard {
     pub(super) fn with(check: Checker, home: &Path, app_data: &Path) -> Self {
         let mut deny: Vec<PathBuf> = HOME_DENY.iter().map(|d| real_path(&home.join(d))).collect();
         deny.push(real_path(app_data));
+        let literal = !deny.iter().any(|p| p.to_string_lossy().contains(['[', ']', '*', '?']));
         deny.push(real_path(home).join(".claude.json.*")); // a glob: the backups Claude Code keeps beside it
         let mut seen = HashSet::new();
         deny.retain(|p| seen.insert(p.clone())); // a key twice would make the profile's TOML invalid
-        Self { check, deny }
+        Self { check, deny, literal }
     }
 
     /// The deny list (for the profile)

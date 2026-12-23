@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::chat::ErrorPayload;
+use crate::workspace::fold;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use unicode_normalization::char::is_combining_mark;
 
@@ -25,10 +26,20 @@ pub(crate) fn no_home(why: &'static str, path: Option<String>) -> ErrorPayload {
     ErrorPayload { kind: "bot_folder", message: message.into(), turn: None, chat: None, path, why: Some(why), note: None }
 }
 
-/// `folder` is a `Thoth/Bots` folder or is in one (names without case, as macOS takes them). Such a folder is never taken
+fn folded(path: &Path) -> String {
+    fold(&path.to_string_lossy())
+}
+
+/// I84, S35: only a Default chat outside the bots' folders has the owner's MCP servers: at its start, in their list and
+/// for a tool call
+pub(crate) fn owners_servers(who: &Who, folder: &Path) -> bool {
+    *who == Who::Default && !in_bot_folders(folder)
+}
+
+/// `folder` is a `Thoth/Bots` folder or is in one (names folded, as macOS takes them). Such a folder is never taken
 /// as the last used one, and no chat in it gets the owner's MCP servers: also a chat whose bot could not be recorded.
 pub(crate) fn in_bot_folders(folder: &Path) -> bool {
-    let names: Vec<_> = folder.components().map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase()).collect();
+    let names: Vec<_> = folder.components().map(|c| folded(c.as_os_str().as_ref())).collect();
     names.windows(2).any(|w| w[0] == "thoth" && w[1] == "bots")
 }
 
@@ -59,18 +70,23 @@ fn mine(path: impl AsRef<Path>) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && m.uid() == crate::codex::user_id() && m.permissions().mode() & 0o022 == 0)
 }
 
-/// Each path is one level under `parent` and belongs to one bot
+/// `path` as the disk spells it: `None` when it leads anywhere but the same folded name (a link), or is not there
+fn as_on_disk(path: &Path) -> Option<PathBuf> {
+    std::fs::canonicalize(path).ok().filter(|real| folded(real) == folded(path))
+}
+
+/// Each path is one level under `parent` (in any spelling macOS takes for it) and belongs to one bot
 fn homes_from(doc: &Map<String, Value>, parent: &Path) -> Option<BTreeMap<String, String>> {
     keys(doc, &["version", "homes"], &[])?;
     let homes = doc["homes"].as_object().filter(|h| h.len() <= MAX_BOTS + 1)?;
-    let under = format!("{}/", parent.to_str()?);
+    let under = fold(parent.to_str()?);
     let mut taken = HashSet::new();
     homes
         .iter()
         .map(|(bot, path)| {
             let path = path.as_str()?;
-            let name = path.strip_prefix(&under)?;
-            (hex_id(bot) && !matches!(name, "" | "." | "..") && !name.contains('/') && taken.insert(path)).then(|| (bot.clone(), path.to_owned()))
+            let (dir, name) = path.rsplit_once('/')?;
+            (hex_id(bot) && fold(dir) == under && !matches!(name, "" | "." | "..") && taken.insert(path)).then(|| (bot.clone(), path.to_owned()))
         })
         .collect()
 }
@@ -88,7 +104,7 @@ impl Bots {
 
     /// Whether `folder` is never the "last used folder": a bot folder, one inside, or one above
     pub(crate) fn never_last(&self, folder: &Path) -> bool {
-        in_bot_folders(folder) || self.bots_folder().is_some_and(|b| b.ancestors().any(|a| a.as_os_str().eq_ignore_ascii_case(folder.as_os_str())))
+        in_bot_folders(folder) || self.bots_folder().is_some_and(|b| b.ancestors().any(|a| folded(a) == folded(folder)))
     }
 
     /// `homes.json`, checked at each read; a missing file is empty
@@ -127,9 +143,17 @@ impl Bots {
                 return Err(no_home("parent", None));
             }
         }
+        // both levels are real folders now: what is recorded and compared from here on is their spelling on disk
+        let parent = as_on_disk(&parent).ok_or_else(|| no_home("parent", None))?;
         if let Some(own) = homes.remove(bot) {
             let _ = mkdir(&own); // gone: made again, empty
-            return if mine(&own) { Ok(Some(own)) } else { Err(no_home("replaced", Some(own))) };
+            let real = mine(&own).then(|| as_on_disk(Path::new(&own))).flatten().and_then(|real| real.into_os_string().into_string().ok());
+            let Some(real) = real else { return Err(no_home("replaced", Some(own))) };
+            if real != own {
+                homes.insert(bot.to_owned(), real.clone());
+                self.write_homes(&homes).map_err(|_| no_home("record", None))?;
+            }
+            return Ok(Some(real));
         }
         // another bot's folder that is gone is made again first, so that `mkdir` below says its name is taken
         for other in homes.values() {

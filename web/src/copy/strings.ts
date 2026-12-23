@@ -309,6 +309,7 @@ export const T = {
       app_data: "The app’s data folders, their parents and their subfolders can’t be used.",
       temporary: "System temporary folders can’t be used.",
       system: "System folders can’t be used.",
+      private_name: "Codex can’t start here: a private folder in your home folder has a name Thoth can’t protect.",
       other: "Codex couldn’t start in this folder.",
       otherClaude: "Claude couldn’t start in this folder.",
       case_sensitive: "This disk treats capital and small letters as different names, so Claude can’t work here. Choose a folder on the Mac’s main disk.",

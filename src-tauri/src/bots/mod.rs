@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 mod home;
-pub(crate) use home::{in_bot_folders, no_home};
+pub(crate) use home::{in_bot_folders, no_home, owners_servers};
 
 /// The id of the bot made by the code (never in `bots.json`)
 pub const DEFAULT_ID: &str = "default";

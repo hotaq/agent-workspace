@@ -454,7 +454,8 @@ pub async fn chat_steer(state: State<'_, Arc<Chats>>, chat: String, text: String
     // busy, like a compaction during a turn, and never reaches Codex (Security I24)
     if turn == 0 { return Err(ErrorPayload::from(&CodexError::Busy)); }
     let Some(conv) = entry.live() else { return Err(ErrorPayload::from(&CodexError::NotRunning)) };
-    work(move || conv.steer(turn, &text, STEER_TIMEOUT).map(|s| Steered { turn: s.turn, after: s.after }).map_err(|e| ErrorPayload::from(&e))).await
+    let chats = chats(&state);
+    work(move || chats.codex_folder_still(&entry).and_then(|()| conv.steer(turn, &text, STEER_TIMEOUT)).map(|s| Steered { turn: s.turn, after: s.after }).map_err(|e| ErrorPayload::from(&e))).await
 }
 
 /// How long listing a chat's MCP servers may take (31 ms on the real Codex; it never waits for a server to start)
@@ -466,7 +467,15 @@ pub(super) const MCP_LIST_TIMEOUT: Duration = Duration::from_secs(5);
 pub async fn chat_mcp_servers(state: State<'_, Arc<Chats>>, chat: String) -> Result<Vec<codex::McpServer>, ErrorPayload> {
     let entry = chats(&state).entry(&chat).filter(|e| e.folder.is_some()).ok_or_else(not_open)?;
     let Some(conv) = entry.live() else { return Err(ErrorPayload::from(&CodexError::NotRunning)) };
-    work(move || conv.mcp_servers(MCP_LIST_TIMEOUT).map_err(|e| ErrorPayload::from(&e))).await
+    let chats = chats(&state);
+    work(move || {
+        // I89: a chat that started with none of the owner's servers lists none, and Codex is not asked
+        if !chats.owners_servers(&entry, &chat) {
+            return Ok(vec![]);
+        }
+        conv.mcp_servers(MCP_LIST_TIMEOUT).map_err(|e| ErrorPayload::from(&e))
+    })
+    .await
 }
 
 /// The models Codex lists (S14): asks Codex now and keeps the answer as the latest list

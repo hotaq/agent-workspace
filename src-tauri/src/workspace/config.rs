@@ -90,7 +90,7 @@ fn any_case(name: &str) -> String {
 /// or `0`, so a few more names are kept (`my.AGENTS.md`). This relies on how Codex turns `**` into its sandbox rules:
 /// see [`CODEX_VERSION`](crate::codex::CODEX_VERSION).
 fn workspace_rules() -> Vec<(String, &'static str)> {
-    let mut rules: Vec<(String, &str)> = [(".", "write"), ("**.env", "deny"), ("**.env.*", "deny")].map(|(p, a)| (p.to_owned(), a)).to_vec();
+    let mut rules: Vec<(String, &str)> = [(".", "write"), ("**.env", "deny"), ("**.env.*", "deny"), ("**.env.*/**", "deny")].map(|(p, a)| (p.to_owned(), a)).to_vec();
     let both = |at: &str, name: &str| [format!("{at}{}", any_case(name)), format!("{at}{}/**", any_case(name))].map(|p| (p, "deny"));
     let below = "**[.-0]";
     for name in HIDDEN {

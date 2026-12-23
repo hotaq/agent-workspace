@@ -851,6 +851,21 @@ impl Chats {
         entry.turn.begin(label, DEFAULT_TIMEOUT)
     }
 
+    /// I93: a Codex folder chat's folder passes the guard before every message, and is still the same one: its process
+    /// may have run since the folder was last checked. Claude has its own check.
+    fn codex_folder_still(&self, entry: &Entry) -> Result<(), CodexError> {
+        let (EngineId::Codex, Some((folder, _)), Some(ws)) = (entry.engine, &entry.folder, &self.workspace) else { return Ok(()) };
+        if ws.guard().folder(folder).map_err(CodexError::FolderRefused)? != *folder {
+            return Err(CodexError::Unsafe("the chat's folder is not the same folder any more"));
+        }
+        Ok(())
+    }
+
+    /// I89: whether folder chat `key` may list and call the owner's MCP servers, as it is now
+    fn owners_servers(&self, entry: &Entry, key: &str) -> bool {
+        entry.folder.as_ref().is_some_and(|(folder, _)| crate::bots::owners_servers(&self.bot_of(key), folder))
+    }
+
     /// Runs the reserved `turn` in `entry`, for a command that came in at `since` (blocking)
     #[cfg(test)]
     fn run(&self, entry: &Entry, since: u64, turn: &TurnGuard, text: &str, on_piece: impl FnMut(&Piece)) -> Result<Vec<String>, CodexError> {
@@ -877,6 +892,7 @@ impl Chats {
         if self.epoch() != since {
             return Err(CodexError::Closed); // came in before a close (checked again when its conversation is found)
         }
+        self.codex_folder_still(entry)?;
         let previous = entry.folder.as_ref().and_then(|_| entry.live());
         let conv = self.conversation(entry, since)?;
         let (Some(approvals), Some(ws)) = (entry.approvals(), self.workspace.as_ref()) else {
@@ -911,8 +927,8 @@ impl Chats {
                     return responder.answer(approval::Answer::No); // a request of another turn (one that ended), or after a Stop
                 }
                 // I84: only Default's Codex chats have the owner's servers. In any other a call is declined with no card,
-                // by the bot as it is now (a bot file may have broken while the chat was open).
-                if entry.engine == EngineId::Codex && matches!(request, approval::Request::Tool { .. }) && self.bot_of(approvals.chat()) != crate::bots::Who::Default {
+                // by the bot as it is now (a bot file may have broken while the chat was open). Nor in a bot's folder.
+                if entry.engine == EngineId::Codex && matches!(request, approval::Request::Tool { .. }) && !self.owners_servers(entry, approvals.chat()) {
                     return responder.answer(approval::Answer::No);
                 }
                 let items = items.borrow();

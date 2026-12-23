@@ -3488,7 +3488,7 @@ fn s35_any_chat_in_a_bots_folder_gets_no_mcp_server() {
 fn i89_a_chat_that_starts_with_no_server_neither_lists_nor_calls_one() {
     for by_hand in [false, true] {
         let (t, _hub, folder, bot) = i84_app(Duration::from_secs(2));
-        let dir = if by_hand { t.data.join("me/Thoth/Bots/by hand") } else { t.project() };
+        let dir = if by_hand { std::fs::canonicalize(&t.data).unwrap().join("me/Thoth/Bots/byhand") } else { t.project() }; // no space: the fake server splits there
         std::fs::create_dir_all(&dir).unwrap();
         let chat = t.call("chat_new", json!({ "folder": dir, "bot": (!by_hand).then_some(&bot) })).unwrap()["chat"].as_str().unwrap().to_owned();
         assert_eq!(t.call("chat_mcp_servers", json!({ "chat": chat })).unwrap(), json!([]), "by hand {by_hand}");
@@ -3511,17 +3511,17 @@ fn i93_a_codex_folder_chat_checks_its_folder_before_every_message() {
     let chat = i84_new(&t, None);
     say(&t, &chat, "say:ok");
     let turns = folder.requests("turn/start").len();
-    let moved = t.data.join("moved");
-    std::fs::rename(t.project(), &moved).unwrap();
-    std::os::unix::fs::symlink(&moved, t.project()).unwrap();
+    let (project, moved) = (t.project(), t.data.join("moved"));
+    std::fs::rename(&project, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &project).unwrap();
     let error = t.call("chat_send", json!({ "chat": chat, "text": "say:ok" })).unwrap_err();
     assert_eq!((error["kind"].as_str(), error["why"].as_str()), (Some("folder_refused"), Some("symlink")), "{error}");
     let error = t.call("chat_steer", json!({ "chat": chat, "text": "x", "turn": 1 })).unwrap_err();
     assert_eq!(error["kind"], "folder_refused", "{error}");
     assert_eq!((folder.requests("turn/start").len(), folder.requests("turn/steer").len()), (turns, 0));
     // the folder is back: the chat goes on
-    std::fs::remove_file(t.project()).unwrap();
-    std::fs::rename(&moved, t.project()).unwrap();
+    std::fs::remove_file(&project).unwrap();
+    std::fs::rename(&moved, &project).unwrap();
     say(&t, &chat, "say:ok");
     assert_eq!(folder.requests("turn/start").len(), turns + 1);
 }

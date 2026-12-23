@@ -211,11 +211,11 @@ export function scopedApi(api: Api, pane: { chat: string | null; folder?: string
 /** One pane: its scoped Api lives as long as it does */
 /** `behind`: the drawer is open over this pane: it is inert (no focus, no clicks, hidden from screen readers) until the
  *  drawer closes (Engineering Lead, S9) */
-function PaneHost({ api, pane, active, behind, released, toolbar, made, hooks, onMemory, allowClaude, claudeStatus, onClaudeStatus, onRefreshClaude, head, botInfo }: { head?: React.ReactNode; botInfo?: Bot; allowClaude: boolean; claudeStatus: ClaudeStatus | null; onClaudeStatus: (s: ClaudeStatus) => void; onRefreshClaude: (force?: boolean) => void; api: Api; pane: Pane; active: boolean; behind: boolean; released: boolean; toolbar: React.ReactNode; made: (key: string, chat: string, old: string | null, claude?: boolean) => void; hooks: React.ComponentProps<typeof ChatPane>["hooks"]; onMemory: (folder: string | null, chat?: string) => void }) {
+function PaneHost({ api, pane, active, behind, released, toolbar, made, hooks, onMemory, allowClaude, claudeStatus, onClaudeStatus, onRefreshClaude, head, botInfo }: { head?: React.ReactNode; botInfo?: Bot; allowClaude: boolean; claudeStatus: ClaudeStatus | null; onClaudeStatus: (s: ClaudeStatus) => void; onRefreshClaude: (force?: boolean) => void; api: Api; pane: Pane; active: boolean; behind: boolean; released: boolean; toolbar: React.ReactNode; made: (key: string, chat: string, old: string | null, claude?: boolean) => void; hooks: React.ComponentProps<typeof ChatPane>["hooks"]; onMemory: (folder: string | null, chat?: string, bot?: string) => void }) {
   const [scoped] = useState(() => scopedApi(api, { chat: pane.chat, folder: pane.folder, bot: botInfo ?? (pane.bot ? { id: pane.bot } : undefined) }, (chat, old, claude) => made(pane.key, chat, old ?? null, claude)));
   return (
     <section className="pane" hidden={!active} inert={behind || undefined} data-chat={pane.chat ?? undefined}>
-      <ChatPane api={scoped} claude={pane.claude} allowClaude={allowClaude} claudeStatus={claudeStatus} onClaudeStatus={onClaudeStatus} onRefreshClaude={onRefreshClaude} active={active} opening={pane.opening} draft={pane.draft} toolbar={toolbar} hooks={hooks} head={head} bot={botInfo} onMemory={(folder) => onMemory(folder, pane.chat ?? undefined)} keepListFocus={pane.keepListFocus} released={released} />
+      <ChatPane api={scoped} claude={pane.claude} allowClaude={allowClaude} claudeStatus={claudeStatus} onClaudeStatus={onClaudeStatus} onRefreshClaude={onRefreshClaude} active={active} opening={pane.opening} draft={pane.draft} toolbar={toolbar} hooks={hooks} head={head} bot={botInfo} onMemory={(folder) => onMemory(folder, pane.chat ?? undefined, pane.bot)} keepListFocus={pane.keepListFocus} released={released} />
     </section>
   );
 }
@@ -325,7 +325,9 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
   const sentText = useRef(new Map<string, string>());
   const listRef = useRef<HTMLElement>(null);
   const shellRef = useRef<HTMLDivElement>(null);
-  const [memory, setMemory] = useState<{ folder: string | null; chat?: string } | null>(null);
+  /** S33: `bot` adds that bot's tab; `from` is the settings page it was opened from, where closing goes back */
+  const [memory, setMemory] = useState<{ folder: string | null; chat?: string; bot?: { id: string; name: string }; from?: string } | null>(null);
+  const [botReturn, setBotReturn] = useState<boolean>();
   const memoryApi = useMemo(() => orderedMemoryApi(api), [api]);
   const memoryButton = useRef<HTMLButtonElement>(null);
   const memoryReturn = useRef<boolean | null>(null);
@@ -398,12 +400,13 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
     setListShown(true);
     setNotesOpen(false);
   };
-  const openMemory = (folder: string | null, chat?: string) => {
+  const openMemory = (folder: string | null, chat?: string, bot?: string, from?: string) => {
     setBotPage(null);
     setNotesOpen(false);
     setSettingsOpen(false);
     setCreating(false);
-    setMemory({ folder, chat });
+    const own = ownBots(listingRef.current).find((b) => b.id === bot);
+    setMemory({ folder, chat, bot: own && { id: own.id, name: own.name }, from });
     closeSearch();
     if (narrow) setListShown(false);
   };
@@ -413,7 +416,11 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
     setListShown(true);
   };
   const closeMemory = (showRing: boolean) => {
-    returnToMemoryIcon(showRing);
+    if (memory?.from !== undefined) {
+      closeSearch();
+      setBotReturn(showRing);
+      setBotPage(memory.from);
+    } else returnToMemoryIcon(showRing);
     setMemory(null);
   };
   const openBotSettings = (id: string) => {
@@ -422,6 +429,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
     setSettingsOpen(false);
     setCreating(false);
     setPanel(false);
+    setBotReturn(undefined);
     setBotPage(id);
     closeSearch();
     if (narrow) setListShown(false);
@@ -1406,7 +1414,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
           <p className="sr" role="status">{foldersShort && found.note === "no_match" ? T.search.noMatchShort(query) : found.status}</p>
           <div className="chats-bottom">
             <button type="button" ref={memoryButton} className="icon memory-entry" aria-label="Memory" title="Memory"
-              aria-current={memory ? "page" : undefined} onClick={() => leaving(() => openMemory(openPane?.folder ?? null, openPane?.chat ?? undefined))}>
+              aria-current={memory ? "page" : undefined} onClick={() => leaving(() => openMemory(openPane?.folder ?? null, openPane?.chat ?? undefined, openPane?.bot))}>
               <Glyph name="file" />
             </button>
             <button type="button" ref={notesButton} className="icon memory-entry notes-entry" aria-label={T.notes.page} title={T.notes.page}
@@ -1425,7 +1433,8 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
       {panes.map((p) => (
         <PaneHost allowClaude={allowClaude} claudeStatus={claudeStatus} onClaudeStatus={setClaudeStatus} onRefreshClaude={refreshClaudeStatus} key={p.key} api={api} pane={p} active={!page && p.key === open} behind={narrow && listShown} released={letGo(p)} toolbar={!page && p.key === open ? toolbar : null} head={!page && p.key === open ? botHead : undefined} botInfo={ownBots(listing).find((b) => b.id === p.bot)} made={made} hooks={hooksFor(p.key)} onMemory={openMemory} />
       ))}
-      {memory && <MemoryPage key={memory.folder ?? ""} api={memoryApi} folder={memory.folder} chat={memory.chat}
+      {memory && <MemoryPage key={`${memory.folder ?? ""}\n${memory.bot?.id ?? ""}`} api={memoryApi} folder={memory.folder} chat={memory.chat}
+        bot={memory.bot && { id: memory.bot.id, name: ownBots(listing).find((b) => b.id === memory.bot!.id)?.name ?? memory.bot.name }}
         toolbar={toolbar} behind={narrow && listShown} onClose={closeMemory} titleOf={(chat) => rows.find((r) => r.chat === chat)?.title ?? null} />}
       {notesOpen && (
         <Suspense fallback={null}>
@@ -1449,7 +1458,13 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
               folders: listing!.folders ?? [], in: listing!.folders?.find((f) => f.bots.includes(shownSettings.id))?.id ?? null,
               move: !listing!.broken.includes("layout.json") ? (folder) => editFolders({ do: "move", bot: shownSettings.id, folder }) : undefined,
             }}
-            onSaved={onBotSaved} onMemory={() => openMemory(null)} onDelete={() => deleteBot(shownSettings.id)} onClose={closeBotPage} />
+            returnFocus={botReturn} onSaved={onBotSaved} onDelete={() => deleteBot(shownSettings.id)} onClose={closeBotPage}
+            onMemory={() => leaving(() => {
+              // Default's page opens what every chat shares, as before; a bot's opens its own tab beside its work folder
+              const id = shownSettings.id;
+              const folder = id === DEFAULT_BOT ? null : listingRef.current?.bots.find((b) => b.id === id)?.folder || null;
+              openMemory(folder, undefined, id, id);
+            })} />
         </Suspense>
       )}
     </div>

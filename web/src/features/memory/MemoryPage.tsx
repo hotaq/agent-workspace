@@ -6,6 +6,7 @@ import { baseName } from "../folder/folder.ts";
 import { focusWithDeferredRing } from "../../ui/focus.ts";
 import { Chevron, Glyph } from "../../ui/icons.tsx";
 import { DRAG } from "../../app/titlebar.ts";
+import { B } from "../../copy/bots.ts";
 
 /** A reopened page or scope reads after mutations already sent from the previous view. */
 export function orderedMemoryApi(api: Api): Api {
@@ -75,16 +76,17 @@ const pinIcon = (filled: boolean) => <svg viewBox="0 0 18 18" aria-hidden="true"
 const pinMax = 5;
 const CloseIcon = <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M5 5l8 8M13 5l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>;
 
-function ReadOnlyPreview({ api, folder, chat }: { api: Api; folder: string | null; chat?: string }) {
+function ReadOnlyPreview({ api, folder, chat, bot }: { api: Api; folder: string | null; chat?: string; bot?: string }) {
   const [preview, setPreview] = useState<Preview | "failed" | null>(null);
   useEffect(() => {
     let active = true;
-    api.invoke<Preview>("memory_preview", { folder, ...(chat !== undefined && { chat }) }).then(
+    // a chat says whose it is; with no chat yet the page names the bot
+    api.invoke<Preview>("memory_preview", { folder, ...(chat !== undefined ? { chat } : bot !== undefined && { bot }) }).then(
       (value) => { if (active) setPreview(value); },
       () => { if (active) setPreview("failed"); },
     );
     return () => { active = false; };
-  }, [api, folder, chat]);
+  }, [api, folder, chat, bot]);
   if (preview === null) return <p role="status">Loading preview…</p>;
   if (preview === "failed") return <p className="mem-err" role="alert">Couldn’t load the preview. Close and reopen it to try again.</p>;
   const { codexFile: codex, claudeFile: claude } = preview;
@@ -114,11 +116,14 @@ function ReadOnlyPreview({ api, folder, chat }: { api: Api; folder: string | nul
   </>;
 }
 
-function MemoryNotes({ api, folder, panelId, tabId, onWrite, titleOf }: {
+function MemoryNotes({ api, scope, who, panelId, tabId, onWrite, titleOf }: {
   api: Api;
   /** The title of the chat a memory was saved in (null: not in the list) */
   titleOf?: (chat: string) => string | null;
-  folder: string | null;
+  /** One tab's memory: All chats (`folder: null`), a folder's, or a bot's (Rust takes one of the two). Fixed for its life */
+  scope: { folder: string | null } | { bot: string };
+  /** The bot's name, on its tab */
+  who?: string;
   panelId: string;
   tabId: string;
   onWrite: () => void;
@@ -128,7 +133,8 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite, titleOf }: {
   const [model, setModel] = useState<Note[]>([]);
   /** The model's list has answered (or failed); until then "No memories yet" would be a guess */
   const [modelRead, setModelRead] = useState(false);
-  const [readFailed, setReadFailed] = useState(false);
+  const [readFailed, setReadFailed] = useState<Partial<ErrorPayload> | null>(null);
+  const folder = "folder" in scope ? scope.folder : null;
   const [load, setLoad] = useState(0);
   const [edit, setEdit] = useState<Edit | null>(null);
   const [saving, setSaving] = useState(false);
@@ -151,17 +157,17 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite, titleOf }: {
 
   useEffect(() => {
     let active = true;
-    api.invoke<Notes>("memory_list", { folder }).then(
+    api.invoke<Notes>("memory_list", { ...scope }).then(
       (notes) => { if (active) setData(notes); },
-      () => { if (active) setReadFailed(true); },
+      (error) => { if (active) setReadFailed((error as ErrorPayload | null) ?? {}); },
     );
     // the model's memories are their own store: they come when they come, and a failed read of it never blocks yours
-    api.invoke<Notes>("memory_model_list", { folder }).then(
+    api.invoke<Notes>("memory_model_list", { ...scope }).then(
       (m) => { if (active) { setModel(m.notes); setModelRead(true); } },
       () => { if (active) setModelRead(true); },
     );
     return () => { active = false; };
-  }, [api, folder, load]);
+  }, [api, load]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useLayoutEffect(() => {
     if (!focus.current) return;
@@ -235,14 +241,14 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite, titleOf }: {
         const { note, text } = change.edit;
         if (note && isModel(note)) {
           // an edit by you makes it yours: Rust clears the tag
-          const saved = await api.invoke<Note>("memory_model_edit", { folder, id: note.id, text: text.trim() });
+          const saved = await api.invoke<Note>("memory_model_edit", { ...scope, id: note.id, text: text.trim() });
           move(moreId(saved), change.showRing);
           setModel(model.map((row) => row.id === note.id ? saved : row));
           setEdit(null);
         } else {
           const saved = note
-            ? await api.invoke<Note>("memory_edit", { folder, id: note.id, text: text.trim() })
-            : await api.invoke<Note>("memory_add", { folder, text: text.trim() });
+            ? await api.invoke<Note>("memory_edit", { ...scope, id: note.id, text: text.trim() })
+            : await api.invoke<Note>("memory_add", { ...scope, text: text.trim() });
           move(moreId(saved), change.showRing);
           setData({
             ...data,
@@ -255,12 +261,12 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite, titleOf }: {
         const { note } = change;
         if (isModel(note)) {
           // a real delete: the model store has no restore, so there is no Undo (the line says it is gone)
-          await api.invoke("memory_model_delete", { folder, id: note.id });
+          await api.invoke("memory_model_delete", { ...scope, id: note.id });
           move(addId, change.showRing);
           setModel(model.filter((row) => row.id !== note.id));
           setGone(true);
         } else {
-          await api.invoke("memory_delete", { folder, id: note.id });
+          await api.invoke("memory_delete", { ...scope, id: note.id });
           move(undoId(note), change.showRing);
           setData({
             ...data, bytes: used - bytes(note.text),
@@ -270,7 +276,7 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite, titleOf }: {
       } else {
         const { note } = change;
         const at = rows.slice(0, rows.indexOf(note)).filter((row) => !row.deleted).length;
-        const restored = await api.invoke<Note>("memory_restore", { folder, text: note.text, at });
+        const restored = await api.invoke<Note>("memory_restore", { ...scope, text: note.text, at });
         move(moreId(restored), change.showRing);
         setData({
           ...data, bytes: used + bytes(restored.text),
@@ -296,7 +302,7 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite, titleOf }: {
     setFailure(null);
     setGone(false);
     try {
-      const kept = await api.invoke<Note>("memory_keep_as_mine", { folder, id: note.id });
+      const kept = await api.invoke<Note>("memory_keep_as_mine", { ...scope, id: note.id });
       move(moreId(kept), showRing);
       setModel(model.map((row) => row.id === note.id ? kept : row));
       onWrite();
@@ -316,7 +322,7 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite, titleOf }: {
     setPinFail(null);
     setGone(false);
     try {
-      const saved = await api.invoke<Note>("memory_set_pinned", { folder, id: note.id, pinned });
+      const saved = await api.invoke<Note>("memory_set_pinned", { ...scope, id: note.id, pinned });
       if (isModel(note)) setModel(model.map((row) => row.id === note.id ? saved : row));
       else setData({ ...data, notes: rows.map((row) => row.id === note.id ? saved : row) });
       onWrite();
@@ -401,7 +407,7 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite, titleOf }: {
     <div className="body">
       <span className="txt">{note.text}</span>
       {sourceLine(note)}
-      <span className="src pin-ask" role="alert">Pin this? New chats{folder ? ` in ${baseName(folder)}` : ""} will read it first and count as having read outside content, so what they save is tagged too.</span>
+      <span className="src pin-ask" role="alert">Pin this? New chats{who !== undefined ? ` with ${who}` : folder ? ` in ${baseName(folder)}` : ""} will read it first and count as having read outside content, so what they save is tagged too.</span>
     </div>
     <button type="button" className="act quiet" id={pinNoId(note)} disabled={saving}
       onClick={(e) => { move(moreId(note), e.detail === 0); setPinAsk(null); }}>Cancel</button>
@@ -513,13 +519,18 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite, titleOf }: {
     {data === null
       ? readFailed
         ? <div className="mem-err" role="alert">
-          <p>Couldn’t load these memories.</p>
-          <button type="button" className="act quiet" onClick={() => { setReadFailed(false); setLoad(load + 1); }}>Try again</button>
+          {readFailed.kind === "bot_unsafe"
+            ? <><p>{B.unsafe}</p>{readFailed.path && <p>{B.unsafeFile(readFailed.path)}</p>}</>
+            : <p>Couldn’t load these memories.</p>}
+          <button type="button" className="act quiet" onClick={() => { setReadFailed(null); setLoad(load + 1); }}>Try again</button>
         </div>
         : <p className="mem-lead" role="status">Loading memories…</p>
       : <>
+        {who !== undefined && <p className="mem-tagged-why">Only {who} reads these.</p>}
         {rows.length === 0 && modelRead && model.length === 0 && !edit && <div className="mem-empty">
-          <p>No memories yet. Codex and Claude save things here as you chat, for example <q>Uses pnpm, not npm.</q> You can add one yourself too.</p>
+          <p>No memories yet. {who !== undefined
+            ? <>Codex and Claude save things here when you chat with {who}.</>
+            : <>Codex and Claude save things here as you chat, for example <q>Uses pnpm, not npm.</q></>} You can add one yourself too.</p>
         </div>}
         {(rows.length > 0 || clean.length > 0 || edit) && <ul className="notes" aria-label="Memories">
           {[...rows, ...clean].map(line)}
@@ -533,12 +544,12 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite, titleOf }: {
         <button type="button" className="act quiet add" id={addId} disabled={saving || edit !== null || scopeFull || storeFull}
           onClick={(e) => begin(null, e.detail === 0)}>Add a memory</button>
         {noteError && <div className="mem-err" role="alert">
-          <p>Couldn’t save the memory: {failure.kind === "memory_not_found" ? "that memory is gone." : "the app couldn’t write its memory file."}</p>
+          <p>{failure.kind === "bot_unsafe" ? B.unsafe : `Couldn’t save the memory: ${failure.kind === "memory_not_found" ? "that memory is gone." : "the app couldn’t write its memory file."}`}</p>
           <button type="button" className="act quiet" disabled={saving}
             onClick={(e) => void write({ ...failure.change, showRing: e.detail === 0 })}>Try again</button>
         </div>}
         {pinFail && <div className="mem-err" role="alert">
-          <p>{pinFail === "memory_pin_limit" ? `${pinMax} memories are pinned here. Unpin one to pin another.` : `Couldn’t pin or unpin the memory: ${pinFail === "memory_not_found" ? "that memory is gone." : "the app couldn’t write its memory file."}`}</p>
+          <p>{pinFail === "bot_unsafe" ? B.unsafe : pinFail === "memory_pin_limit" ? `${pinMax} memories are pinned here. Unpin one to pin another.` : `Couldn’t pin or unpin the memory: ${pinFail === "memory_not_found" ? "that memory is gone." : "the app couldn’t write its memory file."}`}</p>
         </div>}
         {gone && <p className="sr" role="status">Memory deleted.</p>}
         <div className={`meter${scopeFull || storeFull || exceeds ? " full" : ""}${pinFull ? " pinfull" : ""}`}>
@@ -554,10 +565,12 @@ function MemoryNotes({ api, folder, panelId, tabId, onWrite, titleOf }: {
   </div>;
 }
 
-export function MemoryPage({ api, folder, chat, toolbar, behind, onClose, titleOf }: {
+export function MemoryPage({ api, folder, chat, bot, toolbar, behind, onClose, titleOf }: {
   api: Api;
   /** S33: the chat it was opened from: its bot's memory is in the preview */
   chat?: string;
+  /** S33: the bot it was opened for (never Default): its own tab, chosen first */
+  bot?: { id: string; name: string };
   /** The title of the chat a memory was saved in (null: it is not in the list) */
   titleOf?: (chat: string) => string | null;
   folder: string | null;
@@ -565,23 +578,26 @@ export function MemoryPage({ api, folder, chat, toolbar, behind, onClose, titleO
   behind: boolean;
   onClose: (showRing: boolean) => void;
 }) {
-  const [inFolder, setInFolder] = useState(folder !== null);
+  const [scope, setScope] = useState<"all" | "bot" | "folder">(bot ? "bot" : folder ? "folder" : "all");
   const [preview, setPreview] = useState(false);
   const [revision, setRevision] = useState(0);
   const close = useRef<HTMLButtonElement>(null);
   const main = useRef<HTMLElement>(null);
   const id = useId();
   const panelId = `${id}-notes`;
-  const allTab = `${id}-all`;
-  const folderTab = `${id}-folder`;
-  const tabId = inFolder ? folderTab : allTab;
+  const tabs = [
+    { key: "all" as const, name: "All chats" },
+    ...(bot ? [{ key: "bot" as const, name: bot.name }] : []),
+    ...(folder ? [{ key: "folder" as const, name: baseName(folder) }] : []),
+  ];
+  const tabId = `${id}-${scope}`;
   const label = folder === null ? "in a text-only chat" : `in ${baseName(folder)}`;
   useLayoutEffect(() => {
     if (close.current) return focusWithDeferredRing(close.current);
   }, []);
-  const select = (next: boolean) => {
-    if (next === inFolder) return;
-    setInFolder(next);
+  const select = (next: typeof scope) => {
+    if (next === scope) return;
+    setScope(next);
     main.current?.scrollTo({ top: 0 });
   };
 
@@ -602,23 +618,24 @@ export function MemoryPage({ api, folder, chat, toolbar, behind, onClose, titleO
         <div className="mem-head"><h2>Memory</h2></div>
         <p className="mem-lead">Codex and Claude save what’s worth keeping as you chat, and read it when it helps. Pin one to put it in every new chat. You can edit or delete any memory.</p>
         <div className="scopes" role="tablist" aria-label="Memory for" onKeyDown={(event) => {
-          if (!folder || !["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+          if (tabs.length < 2 || !["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
           event.preventDefault();
-          const next = event.key === "Home" ? false : event.key === "End" ? true : !inFolder;
+          const at = tabs.findIndex((t) => t.key === scope);
+          const next = tabs[event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : (at + (event.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length]!.key;
           select(next);
-          const target = document.getElementById(next ? folderTab : allTab);
+          const target = document.getElementById(`${id}-${next}`);
           if (target) focusWithDeferredRing(target, { showRing: true });
         }}>
-          <button type="button" className="scope" role="tab" id={allTab} aria-controls={panelId} aria-selected={!inFolder}
-            tabIndex={inFolder ? -1 : 0} onClick={() => select(false)}>All chats</button>
-          {folder && <button type="button" className="scope" role="tab" id={folderTab} aria-controls={panelId} aria-selected={inFolder}
-            tabIndex={inFolder ? 0 : -1} onClick={() => select(true)}><Glyph name="folder" /> <span>{baseName(folder)}</span></button>}
+          {tabs.map((t) => <button key={t.key} type="button" className="scope" role="tab" id={`${id}-${t.key}`} aria-controls={panelId}
+            aria-selected={scope === t.key} tabIndex={scope === t.key ? 0 : -1} title={t.key === "all" ? undefined : t.name}
+            onClick={() => select(t.key)}>{t.key === "folder" && <><Glyph name="folder" /> </>}<span>{t.name}</span></button>)}
         </div>
-        <MemoryNotes key={tabId} api={api} folder={inFolder ? folder : null} panelId={panelId} tabId={tabId}
+        <MemoryNotes key={tabId} api={api} scope={scope === "bot" && bot ? { bot: bot.id } : { folder: scope === "folder" ? folder : null }}
+          who={scope === "bot" ? bot?.name : undefined} panelId={panelId} tabId={tabId}
           onWrite={() => setRevision((value) => value + 1)} titleOf={titleOf} />
         <details className="sees" onToggle={(e) => setPreview(e.currentTarget.open)}>
-          <summary><Chevron to="right" />What a new chat sees {label}</summary>
-          {preview && <ReadOnlyPreview key={revision} api={api} folder={folder} chat={chat} />}
+          <summary><Chevron to="right" />What a new chat {bot && `with ${bot.name} `}sees {label}</summary>
+          {preview && <ReadOnlyPreview key={revision} api={api} folder={folder} chat={chat} bot={bot?.id} />}
         </details>
       </div>
     </main>

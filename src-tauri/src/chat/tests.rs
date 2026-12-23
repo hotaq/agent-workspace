@@ -1748,6 +1748,34 @@ fn saved_notes_reach_new_chats_after_the_apps_rules_and_the_preview_is_what_code
     assert!(hub.start_instructions().last().unwrap().as_str().unwrap().ends_with("- Answer in English."));
 }
 
+/// I33: a chat's preview is what that chat is told: its bot's notes beside its folder's, and nothing when its bot is not known
+#[test]
+fn s33_i33_a_bot_chats_preview_keeps_the_folder_and_an_unknown_bot_has_no_notes() {
+    use crate::bots::{Bot, Bots};
+    let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));
+    let t = TestApp::build(|data| {
+        std::fs::create_dir_all(data.join("project")).unwrap();
+        let ws = Workspace::for_tests(&folder.program(), data);
+        let memory = Memory::at(data).with_bots(Arc::new(Bots::at(data)));
+        crate::app_with(mock_builder(), Chats::with_workspace(&hub.program(), data.join("chats"), Some(ws)).with_memory(memory).with_bots(Bots::at(data)))
+    });
+    let bots = Bots::at(&t.data);
+    let bot = bots.add(&Bot { name: "Scribe".into(), ..Bot::default_bot() }).unwrap().id;
+    bots.bind("mine", &bot).unwrap();
+    let project = t.data.join("project");
+    t.call("memory_add", json!({ "bot": bot, "text": "Sign as Scribe." })).unwrap();
+    t.call("memory_add", json!({ "folder": project, "text": "Run npm test first." })).unwrap();
+    let notes = || t.call("memory_preview", json!({ "chat": "mine", "folder": project })).unwrap()["notes"].as_str().unwrap().to_owned();
+    let told = notes();
+    assert!(told.contains("## This bot\n- Sign as Scribe.") && told.contains("## This folder: project\n- Run npm test first."), "{told}");
+    // the Memory page opened from Bot settings has no chat: the bot and its work folder together
+    let fresh = t.call("memory_preview", json!({ "bot": bot, "folder": project })).unwrap();
+    assert_eq!(fresh["notes"], json!(told));
+
+    std::fs::write(t.data.join("bots").join("bots.json"), "not json").unwrap();
+    assert_eq!(notes(), "", "a chat with no bot right is told no notes, so none are shown");
+}
+
 /// S26 PR 3: one preview for every engine: the notes both are told, and each engine's own file with its state. A file the
 /// app reads and does not send (Claude's) never has its text in the preview
 #[test]
@@ -3978,6 +4006,14 @@ fn s33_a_folder_chat_with_a_stand_in_thread_is_one_row_of_its_bot() {
     assert_eq!((rows(&chats, false), rows(&chats, true), count(&chats)), (vec![], of_desk(&[&kept.0]), 0));
     t.call("chat_unarchive", json!({ "chat": kept.0 })).unwrap();
     assert_eq!((rows(&chats, false), rows(&chats, true), count(&chats)), (of_desk(&[&kept.0]), vec![], 1));
+
+    // I37: its bot missing from a readable bots.json: the chat is in no row, and counted so the screen can say so
+    let file = t.data.join("bots").join("bots.json");
+    let made = std::fs::read(&file).unwrap();
+    std::fs::write(&file, r#"{"version":1,"bots":[]}"#).unwrap();
+    let list = chats.bot_rows(chats.epoch()).unwrap();
+    assert_eq!((list.hidden, list.refused, list.bots.len()), (1, None, 1));
+    std::fs::write(&file, made).unwrap();
 
     chats.close();
     let ws = Workspace::for_tests(&folder.program(), &t.data);

@@ -3,6 +3,7 @@
 // The delete box asks for the bot's name; a delete that did not finish shows alone, with Try again.
 import "./bots.css";
 import "./botsettings.css";
+import { focusWithDeferredRing } from "../../ui/focus.ts";
 import { type ReactNode, type RefObject, useEffect, useId, useRef, useState } from "react";
 import { DRAG } from "../../app/titlebar.ts";
 import { B } from "../../copy/bots.ts";
@@ -46,7 +47,8 @@ type Access = { rules?: { agent: string; kind: string; target: string; level: Le
 type Notes = { held: { folder: string; shared: boolean }[]; rules: Record<string, Level>; unsafe: boolean };
 /** One bot's category rules out of `access_get` or `access_set` */
 const rulesOf = (access: Access | null | undefined, agent: string) => {
-  const rules: Record<string, Level> = {};
+  // no prototype: a category may be named `constructor` or `__proto__` (I79)
+  const rules: Record<string, Level> = Object.create(null);
   for (const r of access?.rules ?? []) {
     const target = r.target.normalize("NFC").replace(/^\/+|\/+$/g, "");
     if (r.agent === agent && r.kind === "folder" && target && RANK[r.level] > RANK[rules[target] ?? "never"]) rules[target] = r.level;
@@ -54,8 +56,10 @@ const rulesOf = (access: Access | null | undefined, agent: string) => {
   return rules;
 };
 
-export function BotSettings({ api, bot, bots, place, deletion, narrow, toolbar, behind, allowClaude, guard, onSaved, onMemory, onDelete, onClose }: {
+export function BotSettings({ api, bot, bots, place, deletion, narrow, toolbar, behind, allowClaude, guard, returnFocus, onSaved, onMemory, onDelete, onClose }: {
   api: Api; bot: Bot; bots: Bot[]; place: Place; deletion?: Deletion; narrow: boolean; toolbar?: ReactNode; behind: boolean; allowClaude: boolean;
+  /** Back from the Memory page: focus returns to Open memory (with its ring when true) */
+  returnFocus?: boolean;
   guard: LeaveGuard; onSaved: (bot: Bot) => void; onMemory: () => void; onDelete: () => void; onClose: (showRing: boolean) => void;
 }) {
   const id = useId();
@@ -167,8 +171,10 @@ export function BotSettings({ api, bot, bots, place, deletion, narrow, toolbar, 
 
   // ---- what the sections list ----
   useEffect(() => {
-    root.current?.querySelector<HTMLElement>("[data-first]")?.focus();
-  }, [unfinished]);
+    const memory = returnFocus === undefined ? null : root.current?.querySelector<HTMLElement>("[data-memory]");
+    if (memory) focusWithDeferredRing(memory, { showRing: returnFocus, preventScroll: false });
+    else root.current?.querySelector<HTMLElement>("[data-first]")?.focus();
+  }, [unfinished]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!form) return;
     api.invoke<Server[]>("mcp_servers_list").then((list) => Array.isArray(list) && setServers(list), () => {});
@@ -204,7 +210,10 @@ export function BotSettings({ api, bot, bots, place, deletion, narrow, toolbar, 
     say(`note:${folder}`);
     asking.current++;
     asked.current = asked.current.then(() => api.invoke<Access>("access_set", { agent: bot.id, kind: "folder", target: folder, level: to })).then(
-      (access) => setNotes((n) => n && { ...n, rules: rulesOf(access, bot.id), unsafe: !!access?.accessUnsafe }),
+      (access) => {
+        say(`note:${folder}`); // an earlier press on this row may have failed
+        setNotes((n) => n && { ...n, rules: rulesOf(access, bot.id), unsafe: !!access?.accessUnsafe });
+      },
       () => say(`note:${folder}`, BS.failed),
     ).finally(() => void asking.current--);
   };
@@ -282,7 +291,7 @@ export function BotSettings({ api, bot, bots, place, deletion, narrow, toolbar, 
               <h3>{BS.notes}</h3>
               <p className="why">{BS.notesDefault}</p>
               <h3>{BS.memory}</h3>
-              <button type="button" className="act quiet" onClick={onMemory}>{BS.openMemory}</button>
+              <button type="button" className="act quiet" data-memory onClick={onMemory}>{BS.openMemory}</button>
             </>}
             {form && <div inert={busy || undefined}>
               <p className="mem-lead">{BS.lead}</p>
@@ -362,6 +371,10 @@ export function BotSettings({ api, bot, bots, place, deletion, narrow, toolbar, 
                   </div>
                 </div>
               )}
+
+              <h3>{BS.memory}</h3>
+              <p className="why">{BS.memoryWhy(bot.name)}</p>
+              <button type="button" className="act quiet" data-memory onClick={onMemory}>{BS.openMemory}</button>
 
               <h3>{BS.notesAndFolder}</h3>
               {notes?.unsafe ? <p className="why">{N.accessUnsafe}</p> : notes && <>

@@ -23,6 +23,7 @@ export const B = {
   /** The file's name only, never its path */
   unsafeFile: (file: string) => `The file is ${file}.`,
   hidden: (n: number) => (n === 1 ? "1 bot chat is hidden until this is fixed." : `${n} bot chats are hidden until this is fixed.`),
+  orphans: (n: number) => (n === 1 ? "1 chat is hidden: its bot isn’t in the list. It isn’t deleted." : `${n} chats are hidden: their bot isn’t in the list. They aren’t deleted.`),
   /** The one row when assign.json is refused: no one knows whose a chat is, so it is not called Default */
   allChats: "All chats",
   unknownBot: "Unknown bot",

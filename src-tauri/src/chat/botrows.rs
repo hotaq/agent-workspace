@@ -43,7 +43,7 @@ pub struct BotList {
     /// Default is listed, with its own chats, and the bot chats are hidden.
     #[serde(rename = "unsafe", skip_serializing_if = "Option::is_none")]
     pub refused: Option<String>,
-    /// With `bots.json` refused: how many bot chats (not archived) are hidden
+    /// How many chats (not archived) are in no row: their bot isn't in the list, or `bots.json` is refused (I37)
     pub hidden: usize,
     /// Other refused files (`mcp.json`, `layout.json`, `seen.json`): the rows are right, the screen says which file
     pub broken: Vec<&'static str>,
@@ -139,7 +139,6 @@ impl Chats {
             broken.push("seen.json");
             Default::default()
         });
-        let owners_only = made.is_err();
         let mut rows: Vec<BotRow> = std::iter::once(Bot::default_bot())
             .chain(made.unwrap_or_default())
             .map(|bot| BotRow { bot, latest: None, chats: 0, unread: 0 })
@@ -151,7 +150,7 @@ impl Chats {
             for chat in all {
                 let owner = chat.info.bot.as_deref().unwrap_or(DEFAULT_ID);
                 let Some(row) = rows.iter_mut().find(|r| r.bot.id == owner) else {
-                    hidden += usize::from(owners_only);
+                    hidden += 1;
                     continue;
                 };
                 row.chats += 1;

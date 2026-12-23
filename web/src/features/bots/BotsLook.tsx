@@ -9,7 +9,7 @@ import { T } from "../../copy/strings.ts";
 import { focusWithDeferredRing } from "../../ui/focus.ts";
 import { Chevron, Glyph } from "../../ui/icons.tsx";
 import { BotAvatar, type BotColour } from "./BotAvatar.tsx";
-import { type Folder, type FolderEdit, FolderGroup, NameField, useBotDrag } from "./BotFolders.tsx";
+import { type Folder, type FolderEdit, FolderGroup, NameField, type Retry, useBotDrag } from "./BotFolders.tsx";
 import { useMenu, usePress } from "./useMenu.ts";
 
 const CLEAR = <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M5 5l8 8M13 5l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>;
@@ -170,7 +170,8 @@ export function BotItem({ bot, current, tile = false, pinnable = true, pinsFull,
  *  `failed`: `bot_list` failed; `loading`: it has not answered yet. `found`: a search is
  *  open: the bots whose name or role matches, then `chats`, the app's own rows (with ChatOwner) and notes. `unsafe`: the file
  *  that was refused; the caller passes one row: Default with only its own chats (bots.json), or "All chats" (assign.json, no
- *  one knows whose a chat is). `hidden`: how many bot chats Default's row leaves out. `onFolder`: one change of the folders;
+ *  one knows whose a chat is). `hidden`: how many chats are in no row: the bot chats Default's row leaves out, or, with no file
+ *  refused, chats whose bot isn't in the list. `onFolder`: one change of the folders;
  *  it answers the new list, or throws what Rust refused (nothing is moved until it answers). `closed`: the folders folded
  *  away ("" is Unassigned). The folders are on All only: Unread and a search stay flat. */
 export function BotList({ bots, current, tab, maxPins = 3, unsafe, hidden = 0, broken = [], failed = false, loading = false, found, folders = [], closed = [], onFold, onFolder, onTab, onOpen, onPin, onSettings, onRetry }: {
@@ -193,8 +194,12 @@ export function BotList({ bots, current, tab, maxPins = 3, unsafe, hidden = 0, b
   }, [bots, folders]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /** The name field that is open: a folder's, or a new one's (with the bot that goes into it) */
-  const [naming, setNaming] = useState<{ folder: string } | { bot?: string } | null>(null);
+  const [naming, setNaming] = useState<(Retry & ({ folder: string } | { bot?: string })) | null>(null);
   const [fail, setFail] = useState("");
+  const nameNow = (field: NonNullable<typeof naming>) => {
+    setFail("");
+    setNaming(field);
+  };
   /** What gets focus once it is drawn: a folder's header, or New folder */
   const [focusOn, setFocusOn] = useState<string | null>(null);
   useLayoutEffect(() => {
@@ -203,12 +208,13 @@ export function BotList({ bots, current, tab, maxPins = 3, unsafe, hidden = 0, b
     setFocusOn(null);
     if (document.activeElement === document.body) focusWithDeferredRing(el, { preventScroll: false });
   }, [focusOn, folders, naming]);
-  const change = (edit: Exclude<FolderEdit, { do: "fold" }>, done?: (folders: Folder[]) => void) => {
+  const change = (edit: Exclude<FolderEdit, { do: "fold" }>, done?: (folders: Folder[]) => void, failed?: () => void) => {
     setFail("");
     onFolder?.(edit).then(done, (e: { kind?: string } | undefined) => {
       moved.current = null;
       const what = edit.do === "move" ? B.folderFail.move(bots.find((b) => b.id === edit.bot)?.name ?? "") : B.folderFail[edit.do];
       setFail([what, B.folderWhy[e?.kind ?? ""]].filter(Boolean).join(" "));
+      failed?.();
     });
   };
   const moveBot = (bot: string, folder: string | null) => {
@@ -234,7 +240,7 @@ export function BotList({ bots, current, tab, maxPins = 3, unsafe, hidden = 0, b
       {...(inFolders && canFold && !b.gone && {
         source: drag?.bot === b.id,
         onDrag: tile ? undefined : (e: ReactPointerEvent) => start(b.id, folderOf(b.id) ?? "", e),
-        move: { folders, in: folderOf(b.id), onMove: (folder: string | null) => moveBot(b.id, folder), onNew: () => setNaming({ bot: b.id }) },
+        move: { folders, in: folderOf(b.id), onMove: (folder: string | null) => moveBot(b.id, folder), onNew: () => nameNow({ bot: b.id }) },
       })} />
   );
   const rest = bots.filter((b) => !b.pinned);
@@ -245,12 +251,13 @@ export function BotList({ bots, current, tab, maxPins = 3, unsafe, hidden = 0, b
     return (
       <FolderGroup key={id} folder={folder} count={rows.length} open={!closed.includes(id)} editable={canFold}
         inside={folder ? bots.filter((b) => folder.bots.includes(b.id)).map((b) => b.name) : []}
-        drop={!!drag && drag.over === id && drag.from !== id} renaming={!!naming && "folder" in naming && naming.folder === id}
-        onFold={() => onFold?.(id, !closed.includes(id))} onRename={() => setNaming({ folder: id })}
+        drop={!!drag && drag.over === id && drag.from !== id} renaming={naming && "folder" in naming && naming.folder === id ? naming : null}
+        onFold={() => onFold?.(id, !closed.includes(id))} onRename={() => nameNow({ folder: id })}
         onNamed={(name, byKey) => {
           setNaming(null);
           if (byKey) setFocusOn(id);
-          if (name) change({ do: "rename", folder: id, name });
+          if (!name) return setFail("");
+          change({ do: "rename", folder: id, name }, undefined, () => setNaming((open) => open ?? { folder: id, draft: name, quiet: !byKey }));
         }}
         onDelete={() => change({ do: "delete", folder: id }, () => setFocusOn(""))}>
         {rows.map((b) => item(b, false, true))}
@@ -279,20 +286,25 @@ export function BotList({ bots, current, tab, maxPins = 3, unsafe, hidden = 0, b
               {(loose.length > 0 || drag) && group(null, loose)}
             </> : <ul>{rest.map((b) => item(b, false, true))}</ul>}
             {canFold && (naming && !("folder" in naming)
-              ? <NameField onNamed={(name, byKey) => {
+              ? <NameField draft={naming.draft} quiet={naming.quiet} onNamed={(name, byKey) => {
                 const bot = naming.bot;
                 setNaming(null);
-                if (byKey && !name) setFocusOn("");
-                if (name) change({ do: "new", name, ...(bot && { bot }) }, (made) => byKey && setFocusOn(made[made.length - 1]?.id ?? ""));
+                if (!name) {
+                  if (byKey) setFocusOn("");
+                  return setFail("");
+                }
+                change({ do: "new", name, ...(bot && { bot }) }, (made) => byKey && setFocusOn(made[made.length - 1]?.id ?? ""),
+                  () => setNaming((open) => open ?? { bot, draft: name, quiet: !byKey }));
               }} />
-              : <button type="button" className="bot-new" onClick={() => setNaming({})}><Glyph name="plus" />{B.newFolder}</button>)}
+              : <button type="button" className="bot-new" onClick={() => nameNow({})}><Glyph name="plus" />{B.newFolder}</button>)}
             {only && !loading && !unsafe && !failed && <div className="bot-first"><b>{B.first.title}</b>{B.first.body}</div>}
+            {!unsafe && hidden > 0 && <p className="bot-orphans">{B.orphans(hidden)}</p>}
           </> : waiting.length > 0 ? <ul>{waiting.map((b) => item(b))}</ul>
             : <div className="bot-none"><b>{B.noneUnread.title}</b>{B.noneUnread.body}</div>}
         </div>
       </>}
       {fail && <p className="bot-fail" role="alert">{fail}</p>}
-      {ghost && <div className="bot-ghost" aria-hidden="true" style={{ left: drag.x + 8, top: drag.y + 24 }}><BotAvatar role={ghost.role} colour={ghost.colour} size={24} /><b>{ghost.name}</b></div>}
+      {ghost && <div className="bot-ghost" aria-hidden="true" style={{ left: drag.x + 8, top: drag.y + 24, translate: `min(0px, calc(100vw - 100% - ${drag.x + 16}px)) 0` }}><BotAvatar role={ghost.role} colour={ghost.colour} size={24} /><b>{ghost.name}</b></div>}
     </div>
   );
 }

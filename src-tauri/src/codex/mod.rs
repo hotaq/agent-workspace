@@ -28,6 +28,7 @@ use std::time::{Duration, Instant};
 
 mod adapter;
 mod memory;
+mod once;
 mod turns;
 mod conversation;
 mod proc;
@@ -36,6 +37,7 @@ mod threads;
 pub(crate) use memory::{MemoryHost, MemoryLink};
 pub use turns::*;
 pub use conversation::*;
+pub use once::ask_once;
 pub use proc::*;
 pub use protocol::*;
 pub use threads::*;

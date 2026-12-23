@@ -1058,6 +1058,28 @@ pub(crate) fn spawn_text(
         effort,
         instructions,
         memory,
+        false,
+        BINARY_SHA,
+        Some(&VERIFIED),
+        true,
+        verify_signature,
+    )
+}
+
+/// S34: a text process for one run: no saved session and no slash commands
+#[cfg(target_os = "macos")]
+pub(crate) fn spawn_once(data: &Path, account: &str, model: &str, session: &str, effort: Option<&str>, instructions: &str) -> io::Result<TextProcess> {
+    spawn_text_with_cache(
+        data,
+        account,
+        model,
+        session,
+        false,
+        None,
+        effort,
+        Some(instructions),
+        false,
+        true,
         BINARY_SHA,
         Some(&VERIFIED),
         true,
@@ -1088,6 +1110,7 @@ pub(crate) fn spawn_folder(
         Some(folder),
         effort,
         instructions,
+        false,
         false,
         BINARY_SHA,
         Some(&VERIFIED),
@@ -1131,6 +1154,7 @@ pub(crate) fn spawn_test_folder_with(
         None,
         instructions,
         false,
+        false,
         expected,
         Some(&VERIFIED),
         expected == BINARY_SHA,
@@ -1171,6 +1195,7 @@ pub(crate) fn spawn_test_text_with(
         None,
         instructions,
         false,
+        false,
         expected,
         Some(&VERIFIED),
         expected == BINARY_SHA,
@@ -1189,6 +1214,7 @@ fn spawn_text_with_cache(
     effort: Option<&str>,
     instructions: Option<&str>,
     memory: bool,
+    once: bool,
     expected: &str,
     cache: Option<&BinaryCache>,
     require_signature: bool,
@@ -1216,8 +1242,11 @@ fn spawn_text_with_cache(
         let env_home = std::env::var_os("HOME").map(PathBuf::from);
         let (mut profile, mut args, cwd, deny) = match folder {
             None => {
-                let args = crate::engine::claude::protocol::text_args_with(model, session, resume, effort, memory)
+                let mut args = crate::engine::claude::protocol::text_args_with(model, session, resume, effort, memory)
                     .map_err(|_| invalid("invalid Claude model or session"))?;
+                if once {
+                    args.extend(crate::engine::claude::once::FLAGS.map(String::from)); // S34
+                }
                 let cwd = chat_cwd(data, account)?;
                 let mut profile = sandbox::profile(
                     &home,

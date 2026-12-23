@@ -1015,6 +1015,10 @@ impl Transport {
         emit(servers::finished(&use_id, server, &tool, &text, &answer, is_error));
         mcp_response(request_id, &mcp::call_result(&id, &answer, is_error))
     }
+    /// S34: model requests seen and the input tokens of the last one
+    pub(super) fn requests(&self) -> (u32, Option<u64>) {
+        self.decoder.requests()
+    }
     pub(super) fn group(&self) -> Group {
         Arc::clone(&self.group)
     }

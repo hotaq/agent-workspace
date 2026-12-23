@@ -75,6 +75,7 @@ mod commands;
 mod claude;
 mod notes;
 mod handoff;
+mod links;
 pub use notes::NoteSource;
 pub use payload::*;
 pub use pick::*;

@@ -1293,20 +1293,23 @@ fn shown_dir(dir: &Path, home: Option<&Path>) -> String {
 #[tauri::command]
 pub async fn memory_preview(state: tauri::State<'_, Arc<Chats>>, chat: Option<String>, folder: Option<String>, bot: Option<String>) -> Result<Preview, ErrorPayload> {
     let (claude_dir, codex_dir) = (state.claude_home(), state.codex_home());
-    let (folder, bot) = match chat {
-        Some(chat) => match line_bot(&state, &chat, bot.as_deref())? {
-            Some(own) => (None, Some(own)),
-            None => (folder, None),
-        },
-        None => (folder, bot),
+    // a chat is shown what it is told: its bot's own notes beside the folder's, and nothing when its bot can't be named (I33)
+    let (own, told) = match chat {
+        Some(chat) => (line_bot(&state, &chat, bot.as_deref())?, state.bot_of(&chat) != Who::NoBot),
+        // no chat yet: what a new chat of `bot` in `folder` is told, the bot checked like any bot scope
+        None => {
+            if let Some(id) = bot.as_deref() {
+                state.memory_scope(None, Some(id))?;
+            }
+            (bot.filter(|id| id != DEFAULT_ID), true)
+        }
     };
-    on_store(state.inner().clone(), folder, bot, move |m, scope| {
-        let (bot, folder) = match scope {
-            Scope::All => (None, None),
-            Scope::Bot(id) => (Some(id.as_str()), None),
-            Scope::Folder(real) => (None, Some(real.as_path())),
+    on_store(state.inner().clone(), folder, None, move |m, scope| {
+        let folder = match scope {
+            Scope::Folder(real) => Some(real.as_path()),
+            _ => None,
         };
-        let notes = m.section_for_bot(bot, folder);
+        let notes = if told { m.section_for_bot(own.as_deref(), folder) } else { String::new() };
         let codex_file = codex_view(codex_dir.as_deref().and_then(codex_file).as_ref());
         let claude_file = claude_view(claude_dir.as_deref().and_then(claude_file).as_ref());
         let codex_dir = codex_dir.as_deref().map(|d| shown_dir(d, std::env::var_os("HOME").map(PathBuf::from).as_deref()));

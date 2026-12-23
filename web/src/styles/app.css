@@ -555,6 +555,11 @@ pre.diff .d-at { color: var(--ink-2); }
 .mem .scope[aria-selected="true"] { background: var(--sel); color: var(--ink); }
 .mem .scope span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mem .scope { max-width: 100%; }
+/* S33: the Memory page's three tabs stay on one line; long bot and folder names are cut */
+.mem [role="tablist"] { flex-wrap: nowrap; }
+/* equal shares, capped at the name: a short name keeps all of it, the long ones share what is left */
+.mem [role="tab"] { flex: 1 1 0; min-width: 0; max-width: max-content; }
+.mem [role="tab"]:first-child { flex: none; }
 .mem .scope .ico { flex: none; width: var(--icon); height: var(--icon); }
 
 /* notes: one per line, a 1 px line between them; ✎ and × (28 px) show on hover or keyboard focus */

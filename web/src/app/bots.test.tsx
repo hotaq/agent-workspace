@@ -529,6 +529,74 @@ describe("sidebar folders (S33 PR 7)", () => {
     expect([...w.host.querySelectorAll('.bot-menu [role^="menuitem"]')].map((e) => e.textContent)).toEqual([B.settings]);
   });
 
+  test("a folder name Rust refuses comes back to be typed again; it takes focus only after Enter, and Esc drops it with the message", async () => {
+    const { act } = await import("react");
+    const w = await start(list());
+    const fail = () => w.$('nav .bot-fail[role="alert"]');
+    const sentName = { do: "rename", folder: WORK, name: "Job" };
+    await click(group(w, WORK).querySelector<HTMLElement>(".bot-fold .bot-more")!);
+    await click(item(w, B.rename));
+    await input(field(w), "Job");
+    await key(field(w), { key: "Enter" });
+    await w.hub.reject("bot_folder", undefined, "bot_unsafe");
+    expect([field(w).value, document.activeElement === field(w)]).toEqual(["Job", true]);
+    expect(fail()!.textContent).toContain(B.folderFail.rename);
+    // the same name again is still a change; saved by leaving, so it comes back without taking focus
+    await act(async () => field(w).blur());
+    expect(sent(w)).toEqual([sentName, sentName]);
+    await w.hub.reject("bot_folder", undefined, "bot_unsafe");
+    expect([field(w).value, document.activeElement === field(w)]).toEqual(["Job", false]);
+    await act(async () => field(w).focus());
+    await key(field(w), { key: "Escape" });
+    expect([field(w), fail()]).toEqual([null, null]);
+    expect(head(w, WORK).textContent).toBe("Work3");
+  });
+
+  test("a new folder that fails keeps its name and its bot; naming another starts without the old message", async () => {
+    const w = await start(list());
+    const fail = () => w.$('nav .bot-fail[role="alert"]');
+    await contextMenu(w.botRow("old"));
+    await click(item(w, B.moveToFolder));
+    await click(item(w, B.newFolderMore));
+    await input(field(w), "Study");
+    await key(field(w), { key: "Enter" });
+    await w.hub.reject("bot_folder", undefined, "bot_unsafe");
+    expect(field(w).value).toBe("Study");
+    await key(field(w), { key: "Enter" });
+    expect(sent(w)).toEqual([{ do: "new", name: "Study", bot: "old" }, { do: "new", name: "Study", bot: "old" }]);
+    await w.hub.reject("bot_folder", undefined, "bot_unsafe");
+    await key(field(w), { key: "Escape" });
+    expect(fail()).toBeNull();
+    await contextMenu(w.botRow("old"));
+    await click(item(w, B.moveToFolder));
+    await click(item(w, B.unassigned));
+    await w.hub.reject("bot_folder", undefined, "bot_unsafe");
+    expect(fail()).not.toBeNull();
+    await click(w.host.querySelector<HTMLElement>("nav .bot-new")!);
+    expect([fail(), field(w).value]).toEqual([null, ""]);
+  });
+
+  test("the folder's Delete question goes away on a press outside it", async () => {
+    const w = await start(list());
+    const ask = () => w.host.querySelector<HTMLElement>('nav [role="alertdialog"]');
+    await click(group(w, WORK).querySelector<HTMLElement>(".bot-fold .bot-more")!);
+    await click(item(w, B.deleteFolder));
+    await pointer(ask()!.querySelector("p")!, "pointerdown");
+    expect(ask()).not.toBeNull();
+    await pointer(w.botRow("new"), "pointerdown");
+    expect(ask()).toBeNull();
+    expect(sent(w)).toEqual([]);
+  });
+
+  test("chats whose bot isn't in the list are counted under it; with a refused file the old line says it alone (I37)", async () => {
+    const w = await start(list({ hidden: 2 }));
+    expect(w.$(".bot-orphans")!.textContent).toBe("2 chats are hidden: their bot isn’t in the list. They aren’t deleted.");
+    expect(B.orphans(1)).toBe("1 chat is hidden: its bot isn’t in the list. It isn’t deleted.");
+    const off = await start(listing([], { unsafe: "bots.json", hidden: 2 }));
+    expect(off.$(".bot-unsafe")!.textContent).toContain(B.hidden(2));
+    expect(off.$(".bot-orphans")).toBeNull();
+  });
+
   test("drag: a mouse drag onto a folder moves the bot and its click opens nothing; Esc and a small slip move nothing", async () => {
     const w = await start(list());
     const opens = () => w.hub.count("chat_open");

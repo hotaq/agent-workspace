@@ -66,6 +66,7 @@ export const S = {
       too_many: "You can have up to 8 servers. Remove one to add another.",
       declined: "Not saved: you didn’t confirm it on your Mac.",
       wait: "Not saved. Wait a few seconds, then save again.",
+      bot_unsafe: "Bot settings can’t be read, so the server list can’t change until that’s fixed. You can still turn a server off.",
       other: "Couldn’t save. Nothing was changed.",
     } as Record<string, string>,
   },

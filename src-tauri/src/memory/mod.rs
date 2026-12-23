@@ -870,6 +870,29 @@ impl Memory {
         self.write(scope, &notes)
     }
 
+    /// S33 DL2: removes bot `id`'s file (and a temp file of it a crash left). Not [`Memory::hold_write`]: the bot is marked
+    /// for delete, so no other write of this scope gets through after this lock. No `bots/` folder, nothing is made.
+    pub(crate) fn forget_bot(&self, id: &str) -> Result<(), MemoryError> {
+        let scope = Scope::Bot(id.to_owned());
+        let file = self.file(&scope);
+        let dir = self.dir.join("bots");
+        match std::fs::symlink_metadata(&dir) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(_) => return Err(Self::unsafe_at(&dir)),
+            Ok(_) => {}
+        }
+        let _l = self.hold(&scope)?; // refuses a folder that is a link or not private
+        let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        for entry in std::fs::read_dir(&dir).map_err(|_| Self::unsafe_at(&dir))? {
+            let entry = entry.map_err(|_| Self::unsafe_at(&dir))?;
+            // a link is removed itself, never followed
+            if entry.file_name().to_string_lossy().starts_with(&name) {
+                std::fs::remove_file(entry.path()).map_err(|_| Self::unsafe_at(&file))?;
+            }
+        }
+        Ok(())
+    }
+
     /// The notes part for a new chat: all chats, plus `folder`'s in a folder chat. A store that can't be read adds
     /// nothing (the chat still starts; the Memory page shows the problem).
     pub fn section_for(&self, folder: Option<&Path>) -> String {

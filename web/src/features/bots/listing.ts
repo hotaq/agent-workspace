@@ -10,7 +10,9 @@ export const DEFAULT_BOT = "default";
 /** The most Rust keeps (bots/mod.rs MAX_BOTS), Default not counted */
 export const MAX_BOTS = 20;
 
-export type Bot = { id: string; name: string; role: string; color: number; engine?: string; model?: string; effort?: string; folder?: string; deleting?: boolean };
+export type Bot = { id: string; name: string; role: string; color: number; instructions?: string; engine?: string; model?: string; effort?: string; folder?: string; mcp?: string[]; deleting?: boolean };
+/** A delete asked in this run: under way; or what `bot_delete` could not delete (DL4); or it failed */
+export type Deletion = { codex?: boolean } & ({ busy: true } | { left: number; why: string[] } | { failed: true; checked: boolean });
 export type BotInfo = Bot & { latest?: ChatRow & { folder?: string }; chats: number; unread: number };
 export type BotListing = { bots: BotInfo[]; pins: string[]; folders?: Folder[]; unsafe?: string; hidden: number; broken: string[]; partial: boolean };
 
@@ -22,7 +24,7 @@ const DEFAULT: BotInfo = { id: DEFAULT_BOT, name: "Default", role: "General", co
 /** The bots to show. Before `bot_list` answers (or when it cannot): Default alone. A refused file that is not bots.json
  *  says nothing about whose a chat is: one row, "All chats", never "Default" (I32, I36). */
 export function shownBots(list: BotListing | null): BotInfo[] {
-  const bots = (list?.bots ?? []).filter((b) => !b.deleting);
+  const bots = list?.bots ?? [];
   const first = bots.find((b) => b.id === DEFAULT_BOT) ?? DEFAULT;
   if (list?.unsafe && list.unsafe !== "bots.json") return [{ ...first, name: B.allChats, role: "" }];
   return bots.length > 0 ? bots : [first];
@@ -39,19 +41,22 @@ const when = (sec: number, now: number) => {
 };
 
 /** `latest`: the bot's newest chat the screen knows. Pinned bots come first, in the order they were pinned; the rest by
- *  that chat's time (the one the row shows), newest first; a bot with no chat stays last, in Rust's order. */
-export function botRows(list: BotListing | null, latest: (bot: string) => ChatRow | undefined, now: number): BotRowData[] {
+ *  that chat's time (the one the row shows), newest first; a bot with no chat stays last, in Rust's order. A bot being
+ *  deleted (`deleting`: asked now; else its mark) says so in its row and is never a pin. */
+export function botRows(list: BotListing | null, latest: (bot: string) => ChatRow | undefined, now: number, deleting?: (bot: string) => boolean): BotRowData[] {
   const pins = list?.pins ?? [];
   const at = new Map<string, number>();
   const rows = shownBots(list).map((b): BotRowData => {
     const chat = latest(b.id);
     at.set(b.id, chat?.updatedAt ?? 0);
+    const gone = deleting?.(b.id) ? "deleting" as const : b.deleting ? "unfinished" as const : undefined;
     return {
       id: b.id,
       name: b.name,
       role: b.role,
       colour: (b.color >= 1 && b.color <= 8 ? b.color : 8) as BotColour,
-      pinned: pins.includes(b.id),
+      pinned: !gone && pins.includes(b.id),
+      gone,
       preview: chat ? chat.title || T.list.newChat : undefined,
       time: chat ? when(chat.updatedAt, now) : undefined,
       unread: b.unread,

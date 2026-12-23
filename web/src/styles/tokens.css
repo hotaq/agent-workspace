@@ -134,7 +134,7 @@
   --column: 680px;
   --side: 16px;
   --side-narrow: 12px;
-  --you-width: 80%;
+  --you-width: min(80%, calc(.8 * var(--column)));
   --you-width-narrow: 92%;
   /* spacing: a 4 px scale; gaps and padding use these */
   --s1: 4px;

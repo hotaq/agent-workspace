@@ -69,6 +69,7 @@ mod payload;
 mod suggestions;
 mod library;
 mod botrows;
+mod botdelete;
 mod pick;
 mod commands;
 mod claude;
@@ -79,6 +80,7 @@ pub use payload::*;
 pub use pick::*;
 pub use commands::*;
 pub use botrows::*;
+pub use botdelete::*;
 pub use claude::*;
 
 pub const PIECE: &str = "chat://piece";
@@ -159,7 +161,12 @@ pub struct Chats {
     models_ticket: AtomicU64,
     models_applied: Mutex<u64>,
     /// S14: the pick of an archived chat, kept (in memory) until it is opened again; a delete drops it
-    parked_picks: Mutex<HashMap<String, Pick>>,
+    parked_picks: Mutex<HashMap<String, (Option<Pick>, Option<String>)>>,
+    /// S33: one bot is deleted at a time
+    bot_deletes: Mutex<()>,
+    /// Test hook: see `Chats::fault`
+    #[cfg(test)]
+    fail_at: std::sync::atomic::AtomicUsize,
     /// The thread of an archived chat whose screen id is not it (a new thread stood in): archive drops the chat's entry,
     /// and the screen keeps that id (in memory, until a delete: after a restart the lists give the thread's own id)
     stood: Mutex<HashMap<String, String>>,
@@ -346,6 +353,9 @@ impl Chats {
             models_ticket: AtomicU64::new(0),
             models_applied: Mutex::new(0),
             parked_picks: Mutex::default(),
+            bot_deletes: Mutex::default(),
+            #[cfg(test)]
+            fail_at: Default::default(),
             stood: Mutex::default(),
             notes_from: None,
             memo: Default::default(),

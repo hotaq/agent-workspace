@@ -27,7 +27,7 @@ export type BotErrors = Partial<Record<"name" | "role" | "instructions" | "form"
 /** Characters as Rust counts them (not UTF-16 units) */
 export const chars = (text: string) => [...text].length;
 
-const Field = ({ label, hint, error, children }: { label: string; hint?: ReactNode; error?: BotErrorKind; children: (id: string, describedBy: string | undefined) => ReactNode }) => {
+export const Field = ({ label, hint, error, children }: { label: string; hint?: ReactNode; error?: string | false; children: (id: string, describedBy: string | undefined) => ReactNode }) => {
   const id = useId();
   const says = [error && `${id}-e`, hint && `${id}-h`].filter(Boolean).join(" ") || undefined;
   return (
@@ -35,7 +35,7 @@ const Field = ({ label, hint, error, children }: { label: string; hint?: ReactNo
       <label htmlFor={id}>{label}</label>
       <div className="v">
         {children(id, says)}
-        {error && <p className="field-err" id={`${id}-e`} role="alert">{C.error[error]}</p>}
+        {error && <p className="field-err" id={`${id}-e`} role="alert">{error}</p>}
         {hint && <p className="hint" id={`${id}-h`}>{hint}</p>}
       </div>
     </div>
@@ -43,8 +43,10 @@ const Field = ({ label, hint, error, children }: { label: string; hint?: ReactNo
 };
 
 /** Role: the 7 presets, then Other…, or type one. Down or a click opens the list; Enter picks; Esc closes it. */
-function RoleField({ id, describedBy, value, colour, invalid, onChange }: {
+export function RoleField({ id, describedBy, value, colour, invalid, onChange, onPick }: {
   id: string; describedBy?: string; value: string; colour: BotColour; invalid: boolean; onChange: (role: string) => void;
+  /** A preset was picked from the list */
+  onPick?: (role: string) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [at, setAt] = useState(0);
@@ -62,6 +64,7 @@ function RoleField({ id, describedBy, value, colour, invalid, onChange }: {
   };
   const pick = (i: number) => {
     onChange(i === B.roles.length ? (preset < 0 ? value : "") : options[i][0]);
+    if (i < B.roles.length) onPick?.(options[i][0]);
     setOpen(false);
     input.current?.focus();
   };
@@ -127,6 +130,7 @@ export function NewBot({ draft, errors = {}, models, efforts, lastModel = false,
     );
   }
   const used = chars(draft.instructions);
+  const say = (kind?: BotErrorKind) => kind && C.error[kind];
   return (
     <form className="new-bot" aria-labelledby={head} noValidate onSubmit={(e) => {
       e.preventDefault();
@@ -146,13 +150,13 @@ export function NewBot({ draft, errors = {}, models, efforts, lastModel = false,
           </span>
         </div>
       </div>
-      <Field label={C.name} error={errors.name}>
+      <Field label={C.name} error={say(errors.name)}>
         {(id, d) => <input id={id} className="field" value={draft.name} required autoComplete="off" spellCheck={false} aria-invalid={!!errors.name || undefined} aria-describedby={d} onChange={(e) => onChange({ name: e.target.value })} />}
       </Field>
-      <Field label={C.role} hint={C.roleHint} error={errors.role}>
+      <Field label={C.role} hint={C.roleHint} error={say(errors.role)}>
         {(id, d) => <RoleField id={id} describedBy={d} value={draft.role} colour={draft.colour} invalid={!!errors.role} onChange={(role) => onChange({ role })} />}
       </Field>
-      <Field label={C.instructions} error={errors.instructions} hint={<span className={used > INSTRUCTIONS_MAX ? "used over" : "used"}>{C.used(used, INSTRUCTIONS_MAX)}</span>}>
+      <Field label={C.instructions} error={say(errors.instructions)} hint={<span className={used > INSTRUCTIONS_MAX ? "used over" : "used"}>{C.used(used, INSTRUCTIONS_MAX)}</span>}>
         {(id, d) => <textarea id={id} className="field" rows={5} value={draft.instructions} placeholder={C.instructionsPlaceholder} aria-invalid={!!errors.instructions || undefined} aria-describedby={d} onChange={(e) => onChange({ instructions: e.target.value })} />}
       </Field>
       <div className="fld">

@@ -1,83 +1,65 @@
+// The Memory page as one list (docs/design/memory-simple). Sample text only; never the owner's chats.
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { expect, test, vi } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import type { Api } from "../chat/chat.ts";
-import { click, dom, fakeHub, key, mountShell, row, send, setNarrow, shell, useHarness } from "../../lib/test/chat-harness.tsx";
-import { MemoryPage } from "./MemoryPage.tsx";
+import { click, dom, fakeHub, key as hubKey, mountShell, row as chatRow, send, setNarrow, shell, type Hub, useHarness } from "../../lib/test/chat-harness.tsx";
+import { folderNames, MemoryPage } from "./MemoryPage.tsx";
+import { bot, byBot, type Fake, note, scopeOf, useMemoryPage } from "./memory.test.kit.tsx";
 
 useHarness();
 
-test("a folder list that arrives after switching to All chats never populates the other scope", async () => {
-  const folder = "/sample/demo-app";
-  const waits = Promise.withResolvers<unknown>();
-  const list = (text: string) => ({ notes: [{ id: "same", text, updatedAt: 0 }], bytes: text.length, limit: 8192 });
-  const none = { notes: [], bytes: 0, limit: 8192 };
-  const lists = [waits.promise, Promise.resolve(list("All chat note"))];
-  const invoke = vi.fn(async (command: string) => (command === "memory_model_list" ? none : lists.shift()) as never);
-  const api: Api = { invoke, listen: async () => () => {} };
-  const host = document.createElement("div");
-  document.body.appendChild(host);
-  const root = createRoot(host);
-  try {
-    await act(async () => root.render(<MemoryPage api={api} folder={folder} behind={false} onClose={() => {}} />));
-    await click(host.querySelector('[role="tab"]'));
-    await act(async () => waits.resolve(list("Former folder note")));
-    expect(invoke.mock.calls.filter(([command]) => command === "memory_list")).toEqual([["memory_list", { folder }], ["memory_list", { folder: null }]]);
-    expect(host.querySelector('[role="tabpanel"]')?.textContent).toContain("All chat note");
-    expect(host.querySelector('[role="tabpanel"]')?.textContent).not.toContain("Former folder note");
-  } finally {
-    await act(async () => root.unmount());
-    host.remove();
-  }
-});
-
-for (const route of ["switch tabs", "close and reopen"]) {
-  test(`Memory waits for a delete before listing again after ${route}`, async () => {
-    const hub = fakeHub();
-    const host = await mountShell(hub);
-    const { $ } = dom(host);
-    await hub.resolve("chat_list");
-    await hub.resolve("chat_new", undefined, { chat: "made", folder: "/sample/demo-app" });
-    await click($(".memory-entry"));
-    await hub.resolve("memory_list", undefined, {
-      notes: [{ id: "local", text: "Deleted memory sample", updatedAt: 0 }], bytes: 19, limit: 8192,
-    });
-    await click($('button[aria-label="More for this memory"]'));
-    await click($('.menu [role="menuitem"]:last-child'));
-    if (route === "switch tabs") {
-      await click($('[role="tab"]:first-child'));
-      await click($('[role="tab"]:last-child'));
-    } else {
-      await click($(".memory-close"));
-      await click($(".memory-entry"));
-    }
-    expect(hub.count("memory_list")).toBe(1);
-
-    await hub.resolve("memory_delete");
-    if (route === "switch tabs") await hub.resolve("memory_list", undefined, { notes: [], bytes: 0, limit: 8192 });
-    await hub.resolve("memory_list", undefined, { notes: [], bytes: 0, limit: 8192 });
-    expect($('[role="tabpanel"]')?.textContent).toContain("0 of 8,192 bytes");
-    expect($('[role="tabpanel"]')?.textContent).not.toContain("Deleted memory sample");
-    expect($(".undo")).toBeNull();
-  });
+const none = { notes: [], bytes: 0, limit: 8192 };
+/** The window's page asks for folders, then both stores of "every bot" (`bot_list` is left waiting) */
+async function answerPage(hub: Hub, own: unknown[] = []) {
+  await hub.resolve("memory_folders", undefined, { folders: [], unreadable: 0, hidden: 0, failed: [] });
+  await hub.resolve("memory_list", undefined, { ...none, notes: own });
+  await hub.resolve("memory_model_list", undefined, none);
 }
+/** A window with the bot list answered, so the page knows who the bots are */
+async function withBots() {
+  const hub = fakeHub(true);
+  const host = await mountShell(hub);
+  await hub.resolve("bot_list", undefined, { bots: [], pins: [], hidden: 0, broken: [], partial: false });
+  await hub.resolve("chat_list");
+  await hub.resolve("chat_new", undefined, { chat: "made" });
+  return { hub, host, ...dom(host) };
+}
+
+test("Memory waits for a delete before listing again after close and reopen", async () => {
+  const { $, hub } = await withBots();
+  await click($(".memory-entry"));
+  await answerPage(hub, [note("local", "Deleted memory sample")]);
+  await click($(".mem-row"));
+  await click([...document.querySelectorAll("button")].find((b) => b.textContent === "Delete")!);
+  await click($(".memory-close"));
+  await click($(".memory-entry"));
+  expect(hub.count("memory_list")).toBe(1);
+  expect(hub.count("memory_folders")).toBe(1);
+
+  await hub.resolve("memory_delete");
+  await answerPage(hub);
+  expect($(".pane.mem")!.textContent).toContain("Nothing yet. Tell any bot what to remember");
+  expect($(".pane.mem")!.textContent).not.toContain("Deleted memory sample");
+  expect($(".mem-gone")).toBeNull();
+});
 
 test("the narrow chat header receives focus after closing Memory and then the drawer", async () => {
   setNarrow(true);
   const { $, hub } = await shell();
   await click($(".list-toggle"));
   await click($(".memory-entry"));
-  await hub.resolve("memory_list", undefined, { notes: [], bytes: 0, limit: 8192 });
   await click($(".memory-close"));
   const memory = $(".memory-entry")!;
   expect(document.activeElement).toBe(memory);
-  await key(memory, { key: "Escape" });
+  await hubKey(memory, { key: "Escape" });
   expect($("nav.chats")).toBeNull();
   expect(document.activeElement).toBe($(".list-toggle"));
+  expect(hub.count("memory_add")).toBe(0);
 });
 
 test("a reply that ends behind Memory is unread until the chat is displayed again", async () => {
-  const { $, hub, rowOf, boxOf, marks } = await shell([row("a")]);
+  const { $, hub, rowOf, boxOf, marks } = await shell([chatRow("a")]);
   await click(rowOf("a"));
   await hub.resolve("chat_open", "a");
   await send(boxOf("a"), "Sample question");
@@ -90,7 +72,6 @@ test("a reply that ends behind Memory is unread until the chat is displayed agai
 });
 
 test("the preview shows each owner file's state and never the text of a Claude file it doesn't send", async () => {
-  const notes = { notes: [], bytes: 0, limit: 8192 };
   const sample = "Sample line\n@docs/sample.md";
   const file = (state: string, over: Record<string, unknown> = {}) => ({ name: "CLAUDE.md", state, text: null, cut: false, ...over });
   const cases: [Record<string, unknown>, string][] = [
@@ -106,12 +87,14 @@ test("the preview shows each owner file's state and never the text of a Claude f
   for (const [claudeFile, line] of cases) {
     const sent = claudeFile.state === "sent";
     const preview = { notes: "", codexFile: { name: "AGENTS.md", state: "link", text: null, cut: false }, codexDir: "/opt/sample/codex-home", claudeFile };
-    const invoke = vi.fn(async (command: string) => command === "memory_list" || command === "memory_model_list" ? notes : preview);
+    const invoke = vi.fn(async (command: string) =>
+      command === "memory_preview" ? preview : command === "memory_folders" ? { folders: [], unreadable: 0, hidden: 0, failed: [] } : none);
     const host = document.createElement("div");
     document.body.appendChild(host);
     const root = createRoot(host);
     try {
-      await act(async () => root.render(<MemoryPage api={{ invoke, listen: async () => () => {} } as Api} folder={null} behind={false} onClose={() => {}} />));
+      await act(async () => root.render(<MemoryPage api={{ invoke, listen: async () => () => {} } as Api} folder={null} bots={[]}
+        reload={async () => {}} guard={{ current: null }} behind={false} onClose={() => {}} />));
       const sees = host.querySelector<HTMLDetailsElement>("details.sees")!;
       await act(async () => { sees.open = true; sees.dispatchEvent(new Event("toggle")); });
       const text = sees.textContent ?? "";
@@ -127,4 +110,224 @@ test("the preview shows each owner file's state and never the text of a Claude f
       host.remove();
     }
   }
+});
+
+test("two folders of one name show the folders above, never a path", () => {
+  expect([...folderNames(["/sample/one/app", "/sample/two/app", "/sample/notes"]).values()])
+    .toEqual(["app folder in one", "app folder in two", "notes folder"]);
+});
+
+describe("the one list", () => {
+  const page = useMemoryPage();
+  const { mount, q, all, button, press, key, type, choose, row, group, headings, host } = page;
+  const DEMO = "/sample/demo-app";
+  const BOTS = [bot("rev", "Review"), bot("trip", "Trip planner")];
+  const filled: Fake = {
+    own: { all: [note("o1", "Reply in Thai.")], "bot:rev": [note("r1", "Be strict.")] },
+    model: { [`folder:${DEMO}`]: [byBot("f1", "Uses pnpm.")] },
+    folders: { folders: [DEMO] },
+  };
+
+  test("each scope is asked once, and a row is written to its own group and store", async () => {
+    const m = await mount(filled, { bots: BOTS, folder: DEMO });
+    await m.rerender();
+    for (const command of ["memory_list", "memory_model_list"]) {
+      expect(m.calls(command).map((a) => scopeOf(a!))).toEqual(["all", "bot:rev", "bot:trip", `folder:${DEMO}`]);
+    }
+    expect(m.calls("memory_folders")).toHaveLength(1);
+    expect(headings()).toEqual(["Every bot uses this", "Only Review uses this", "Any bot in the demo-app folder uses this"]);
+    expect(group("bot:rev")!.textContent).toContain("Be strict.");
+    await press(row("Uses pnpm."));
+    await type("Uses pnpm 9.");
+    await press(button("Save"));
+    expect(m.calls("memory_model_edit")).toEqual([{ folder: DEMO, id: "f1", text: "Uses pnpm 9." }]);
+    await press(row("Be strict."));
+    await type("Be kind.");
+    await press(button("Save"));
+    expect(m.calls("memory_edit")).toEqual([{ bot: "rev", id: "r1", text: "Be kind." }]);
+    expect(document.activeElement).toBe(row("Be kind."));
+  });
+
+  test("a store that fails shows what the other has, and never \"Nothing yet\"", async () => {
+    let fail = true;
+    await mount({ on: { memory_model_list: () => { if (fail) throw { kind: "internal" }; return none; } } });
+    expect(host().textContent).toContain("Couldn’t load everything here.");
+    expect(host().textContent).not.toContain("Nothing yet");
+    fail = false;
+    await press(button("Try again"));
+    expect(host().textContent).toContain("Nothing yet. Tell any bot what to remember");
+    expect(document.activeElement, "never the page itself").not.toBe(document.body);
+  });
+
+  test("no \"Nothing yet\" while a list is still on its way", async () => {
+    const slow = Promise.withResolvers<unknown>();
+    await mount({ on: { memory_model_list: () => slow.promise } });
+    expect(host().textContent).toContain("Loading memories…");
+    expect(host().textContent).not.toContain("Nothing yet");
+    await act(async () => slow.resolve(none));
+    expect(host().textContent).toContain("Nothing yet. Tell any bot what to remember");
+  });
+
+  for (const [kind, props] of [["bot_unsafe", {}], ["memory_unsafe", { unsafe: "/sample/home/memory.json" }]] as const) {
+    test(`a refused file (${kind}) shows its name and no path`, async () => {
+      const file = kind === "bot_unsafe" ? "bots.json" : "memory.json";
+      await mount(kind === "bot_unsafe" ? { on: { memory_list: () => { throw { kind, path: `/sample/home/${file}` }; } } } : {}, props);
+      expect(host().textContent).toContain(`The file is ${file}. No memories were deleted.`);
+      expect(host().innerHTML).not.toContain("/sample/home");
+      expect(button("Add a memory")).toBeNull();
+      expect(host().textContent).not.toContain("Nothing yet");
+    });
+  }
+
+  test("a failed save keeps the words, and Save again works", async () => {
+    let fail = true;
+    const m = await mount({ on: { memory_add: (a) => { if (fail) throw { kind: "internal" }; return note("new", a.text!); } } });
+    await press(button("Add a memory"));
+    await type("Tabs, not spaces.");
+    await press(button("Save"));
+    expect(q('[role="alert"]')!.textContent).toBe("Couldn’t save this. Your words are still here.");
+    expect(q<HTMLTextAreaElement>("textarea")!.value).toBe("Tabs, not spaces.");
+    fail = false;
+    await press(button("Save"));
+    expect(m.calls("memory_add").at(-1)).toEqual({ folder: null, text: "Tabs, not spaces." });
+    expect(document.activeElement).toBe(row("Tabs, not spaces."));
+  });
+
+  test("a changed draft survives another row and a request to leave", async () => {
+    const m = await mount({ own: { all: [note("a", "One."), note("b", "Two.")] } });
+    await press(row("One."));
+    await type("One, changed.");
+    await press(row("Two."));
+    expect(q('[role="alert"]')!.textContent).toBe("Save or cancel this one first.");
+    expect(q<HTMLTextAreaElement>("textarea")!.value).toBe("One, changed.");
+    expect(document.activeElement).toBe(q("textarea"));
+    let left: boolean | undefined;
+    await act(async () => { left = await m.guard.current!(); });
+    expect(left).toBe(false);
+    await press(button("Cancel"));
+    await act(async () => { left = await m.guard.current!(); });
+    expect(left).toBe(true);
+    expect(m.calls("memory_edit")).toHaveLength(0);
+  });
+
+  test("a bot with no memories can be chosen in Add, and its group appears after Save", async () => {
+    const m = await mount(filled, { bots: BOTS, folder: DEMO });
+    expect(group("bot:trip")).toBeNull();
+    await press(button("Add a memory"));
+    expect(all("option").map((o) => o.textContent)).toEqual(["For every bot", "Only for Review", "Only for Trip planner", "For any bot in the demo-app folder"]);
+    await choose("bot:trip");
+    await type("Window seats.");
+    await press(button("Save"));
+    expect(m.calls("memory_add")).toEqual([{ bot: "trip", text: "Window seats." }]);
+    expect(group("bot:trip")!.textContent).toContain("Window seats.");
+  });
+
+  test("focus: Add, Change, Cancel, Esc, delete of your own with Undo", async () => {
+    const m = await mount({ own: { all: [note("a", "One."), note("b", "Two.")] } });
+    expect(document.activeElement).toBe(button("Close Memory"));
+    await press(button("Add a memory"));
+    expect(document.activeElement).toBe(q("textarea"));
+    await key("Escape");
+    expect(document.activeElement).toBe(button("Add a memory"));
+    await press(row("One."));
+    expect(document.activeElement).toBe(q("textarea"));
+    await press(button("Cancel"));
+    expect(document.activeElement).toBe(row("One."));
+    await press(row("Two."));
+    await press(button("Delete"));
+    expect(m.calls("memory_delete")).toEqual([{ folder: null, id: "b" }]);
+    expect(document.activeElement).toBe(button("Undo"));
+    expect(q(".mem-gone")!.textContent).toBe("Memory deleted.Undo");
+    await press(button("Undo"));
+    expect(m.calls("memory_restore")).toEqual([{ folder: null, text: "Two.", at: 1 }]);
+    expect(document.activeElement).toBe(row("Two."));
+    expect(m.onClose).not.toHaveBeenCalled();
+    await key("Escape");
+    expect(m.onClose).toHaveBeenCalledTimes(1);
+  });
+
+  test("Enter saves, but not the Enter that confirms composed text", async () => {
+    const m = await mount({ own: { all: [note("a", "One.")] } });
+    await press(row("One."));
+    await type("สวัสดี");
+    await key("Enter", { isComposing: true });
+    await key("Enter", { keyCode: 229 });
+    await key("Escape", { isComposing: true });
+    expect(m.calls("memory_edit")).toHaveLength(0);
+    expect(q("textarea")).not.toBeNull();
+    await key("Enter");
+    expect(m.calls("memory_edit")).toEqual([{ folder: null, id: "a", text: "สวัสดี" }]);
+  });
+
+  test("two folders of one name are told apart in the headings and the choice, with no full path", async () => {
+    const paths = ["/sample/work/app", "/sample/home/app"];
+    await mount({ own: Object.fromEntries(paths.map((p, i) => [`folder:${p}`, [note(`f${i}`, `Memory ${i}`)]])), folders: { folders: paths } });
+    expect(headings()).toEqual(["Any bot in the app folder in home uses this", "Any bot in the app folder in work uses this"]);
+    await press(button("Add a memory"));
+    expect(all("option").map((o) => o.textContent)).toContain("For any bot in the app folder in work");
+    expect(q("main")!.innerHTML.replace(/(id|value|data-scope|data-row|aria-labelledby)="[^"]*"/g, "")).not.toContain("/sample/");
+  });
+
+  for (const [name, fake] of [
+    ["unreadable folders", { folders: { unreadable: 1 } }],
+    ["a failed memory_folders", { on: { memory_folders: () => { throw { kind: "internal" }; } } }],
+    ["an unreadable owner store", { folders: { failed: ["owner"] } }],
+    ["an unreadable model store", { folders: { failed: ["model"] } }],
+  ] as [string, Fake][]) {
+    test(`${name}: the page says so, keeps the other groups and never says "Nothing yet"`, async () => {
+      await mount(fake);
+      expect(host().textContent).toContain("Some folder memories couldn’t be read.");
+      expect(host().textContent).not.toContain("Nothing yet");
+      await mount({ ...fake, own: { all: [note("a", "Still here.")] } });
+      expect(row("Still here.")).toBeDefined();
+    });
+  }
+
+  test("folders that are not shown are counted, and no memories is never claimed over them", async () => {
+    await mount({ folders: { hidden: 1 } });
+    expect(host().textContent).toContain("Memories for 1 folder are saved but not shown. The folder may have been moved or deleted.");
+    expect(host().textContent).not.toContain("Nothing yet");
+    await mount({ folders: { hidden: 2 } });
+    expect(host().textContent).toContain("Memories for 2 folders are saved but not shown. The folders may have been moved or deleted.");
+    await mount({ own: { all: [note("a", "One.")] } });
+    expect(host().textContent).not.toContain("saved but not shown");
+  });
+
+  for (const [gone, kind, line] of [
+    ["bot:trip", "memory_not_allowed", "That bot was deleted. Choose who uses this."],
+    [`folder:${DEMO}`, "folder_refused", "Couldn’t open the demo-app folder. Choose who uses this."],
+  ] as const) {
+    test(`the chosen ${gone.split(":")[0]} is gone at Save: nothing is written and it is not "For every bot"`, async () => {
+      const m = await mount({ on: { memory_add: () => { throw { kind }; } } }, { bots: BOTS, folder: DEMO });
+      await press(button("Add a memory"));
+      await choose(gone);
+      await type("Keep me.");
+      await press(button("Save"));
+      expect(host().textContent).toContain(line);
+      expect(q<HTMLTextAreaElement>("textarea")!.value).toBe("Keep me.");
+      expect(q<HTMLSelectElement>("select")!.value).toBe("");
+      expect(button("Save")!.disabled).toBe(true);
+      await key("Enter", {}, q("textarea")!);
+      expect(m.calls("memory_add")).toHaveLength(1);
+      expect(m.reload).toHaveBeenCalled();
+    });
+  }
+
+  test("a bot that is not listed has no group, no choice and no call", async () => {
+    // Chats leaves out a bot that is being deleted
+    const m = await mount({ own: { "bot:rev": [note("r", "Old.")] } }, { bots: [BOTS[1]!] });
+    expect(group("bot:rev")).toBeNull();
+    await press(button("Add a memory"));
+    expect(host().textContent).not.toContain("Review");
+    expect(m.invoke.mock.calls.some(([, a]) => a?.bot === "rev")).toBe(false);
+  });
+
+  test("opened from a bot's settings: its group is there with its heading focused, and Add starts with it", async () => {
+    await mount({ own: { all: [note("a", "One.")] } }, { bots: BOTS, bot: BOTS[1]!, fromSettings: true });
+    const heading = group("bot:trip")!.querySelector("h3")!;
+    expect(document.activeElement).toBe(heading);
+    expect(group("bot:trip")!.textContent).toContain("Nothing yet.");
+    await press(button("Add a memory"));
+    expect(q<HTMLSelectElement>("select")!.value).toBe("bot:trip");
+  });
 });

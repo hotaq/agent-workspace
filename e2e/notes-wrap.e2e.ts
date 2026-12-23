@@ -1,13 +1,15 @@
 // Notes: a very long word in a note's text breaks inside the page, code and tables still scroll sideways, and a banner's one line
-// stands in the middle of its button. The Notes commands are answered inside the page; the look is the app's own.
+// stands in the middle of its button. A page too narrow for two columns shows the list or the note. The Notes commands are answered inside the page; the look is the app's own.
 import { expect, test, type Locator } from "@playwright/test";
 import { fakeTauri, settle } from "./fake-tauri.ts";
 
 const SHOTS = process.env.NOTES_SHOTS; // a folder: the screenshots of each state are written there
 const LONG = "sample-long-word-".replaceAll("-", "").repeat(16);
 
-// 700 px has the sidebar open, so the note is at its narrowest
-for (const width of [1200, 700, 420]) {
+// from 561 px the sidebar is open: the page is 248 px narrower than the window, and two columns need more than 560 px.
+// 820 px is close to the narrowest page with two columns
+for (const width of [1200, 820, 760, 700, 620, 561, 420]) {
+  const one = width < 800;
   test(`${width} px: long words in a note wrap, code and tables scroll, a banner keeps room for its text`, async ({ page }) => {
     await fakeTauri(page);
     await page.addInitScript((long) => {
@@ -48,6 +50,7 @@ for (const width of [1200, 700, 420]) {
     await notes.locator(".nrow").filter({ hasText: "Release checklist" }).first().click();
     const body = notes.locator(".note-body");
     await expect(body).toBeVisible();
+    await expect(notes.locator(".nl")).toBeVisible({ visible: !one }); // one column: the note has the whole page
     if (SHOTS) await page.screenshot({ path: `${SHOTS}/${width}-long-word.png` });
 
     await expect(body.locator("button.wl")).toBeVisible(); // the long title is a link, not plain text
@@ -71,6 +74,12 @@ for (const width of [1200, 700, 420]) {
       if (width === 1200) expect(Math.abs(text.y - btn.y)).toBeLessThanOrEqual(1); // more lines: the button stays at the top
       else expect(btn.y).toBeGreaterThanOrEqual(text.y + text.height);
     }
+    if (width === 820) { // a bit wider there is room for one button beside the address, not for both: they stay together
+      await page.setViewportSize({ width: 860, height: 900 });
+      const y = async (name: string) => (await ask.getByRole("button", { name }).boundingBox())!.y;
+      expect(await y("Open")).toBe(await y("Cancel"));
+      await page.setViewportSize({ width, height: 900 });
+    }
     await ask.getByRole("button", { name: "Cancel" }).click();
 
     // a refused action: one line is level with the button; more lines (or a narrow window) start at the top left
@@ -82,7 +91,7 @@ for (const width of [1200, 700, 420]) {
       await notes.locator(".nv h2").scrollIntoViewIfNeeded();
       if (SHOTS) await page.screenshot({ path: `${SHOTS}/${width}-bar-${kind}.png` });
       const [text, btn] = [(await bar.locator("p").boundingBox())!, (await bar.locator(".act").boundingBox())!];
-      if (width === 700) expect(text.width).toBeGreaterThan(100);
+      if (width === 820) expect(text.width).toBeGreaterThan(100);
       else if (width === 1200) expect(Math.abs(text.y + text.height / 2 - (btn.y + btn.height / 2))).toBeLessThanOrEqual(1);
       else {
         expect(btn.y).toBeGreaterThanOrEqual(text.y + text.height);
@@ -90,5 +99,28 @@ for (const width of [1200, 700, 420]) {
       }
       await bar.locator(".act").click();
     }
+
+    // Save stays beside Cancel: the hint before them wraps first
+    await notes.getByRole("button", { name: "Edit", exact: true }).click();
+    const y = async (name: string) => (await notes.locator(".bar2").getByRole("button", { name }).boundingBox())!.y;
+    expect(await y("Save")).toBe(await y("Cancel"));
+    await notes.locator(".bar2").getByRole("button", { name: "Cancel" }).click();
+
+    if (width === 820) { // who sees a category: all three choices fit
+      await notes.locator(".nl").getByRole("button", { name: /who sees/i }).click();
+      await expect(notes.locator(".tbl")).toBeVisible();
+      expect(await over(notes.locator(".nv"))).toBeLessThanOrEqual(0);
+    }
+
+    if (!one || width === 420) return;
+    // Back shows the list again, and closing the sidebar brings the two columns back
+    await notes.getByRole("button", { name: "All notes" }).click();
+    await expect(body).toBeHidden();
+    await notes.locator(".nrow").filter({ hasText: "Release checklist" }).first().click();
+    await expect(notes.locator(".nl")).toBeHidden();
+    await page.getByRole("button", { name: /hide sidebar/i }).click();
+    await expect(notes.locator(".nl")).toBeVisible();
+    await expect(body).toBeVisible();
+    expect(await over(notes.locator(".nv"))).toBeLessThanOrEqual(0);
   });
 }

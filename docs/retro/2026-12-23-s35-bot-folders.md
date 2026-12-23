@@ -8,12 +8,12 @@ This retro covers [#352](https://github.com/hotaq/agent-workspace/pull/352) (sto
 - **Default gets one too**, at its first message. It can edit files and run commands there without asking. Opening the app makes no folder.
 - **MCP servers.** A Claude chat in a bot's folder gets none. A Codex chat in Default's own folder gets the ones in the owner's Codex setup, and asks before each tool call.
 - **The screens** say where a new chat will work, show the bot's folder in Bot settings, and give one fixed reason when a folder can't be used.
-- **Follow-ups:** the lines about servers added in Thoth's Settings say Claude and a project folder the owner chose; a chat sent with no folder keeps the reason on screen.
+- **Follow-ups:** the lines about servers added in Thoth's Settings say Claude and a project folder the owner chose; the line in Default's Codex chat says its servers come from the Codex setup; a chat sent with no folder keeps the reason on screen.
 
 ## Real runs
 
 - Tester, 2 calls at `4c00cf74`: Codex 1, Claude 1.
-- Third call (an MCP tool card for Default in a Codex chat): _waiting for Tester_.
+- The third call was not used: a Codex chat takes MCP servers only from the user's own Codex config, so no test server could be added. **A real MCP tool card in a Codex chat of Default has not been tried.**
 
 ## Review rounds
 
@@ -56,4 +56,5 @@ This retro covers [#352](https://github.com/hotaq/agent-workspace/pull/352) (sto
 
 - #358 checks: vitest 1085/1085 after merging `main`; `cargo test --lib` 1205 passed, 7 ignored, and Playwright WebKit 250/250 before that merge (CI ran them again).
 - App JS and CSS: 194,901 to 196,615 bytes gzip in #358.
+- Follow-up PR checks: vitest 1086/1086, Playwright WebKit 260/260; JS and CSS 198,706 to 198,737 bytes gzip (the base already has `main` merged, so it is not comparable with the #358 figures).
 - No new dependency.

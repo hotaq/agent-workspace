@@ -179,7 +179,10 @@ export function SettingsPage({ api, toolbar, behind, onClose }: {
       apply(list);
       shut();
     } catch (e) {
-      if (alive.current) setErrors(place(kindOf(e)));
+      if (!alive.current) return;
+      // an edit that keeps its program shows no Program field: what belongs under it goes above the buttons, not nowhere
+      const at = place(kindOf(e));
+      setErrors(saved?.target && at.target ? { form: at.target } : at);
     } finally {
       busy.current = false;
     }

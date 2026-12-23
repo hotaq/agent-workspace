@@ -1765,5 +1765,12 @@ mod tests {
         for entry in [program("srv/good/server"), program("home/bin/tool"), files("home/bin/tool")] {
             assert_eq!(said(entry.clone()), None, "{entry}");
         }
+        // `Thoth/Bots` as a link to a folder of another name: on the way, only the real folder says it is the bots'
+        std::fs::rename(t.p("home/Thoth/Bots"), t.p("other/moved")).unwrap();
+        symlink(t.p("other/moved"), t.p("home/Thoth/Bots")).unwrap();
+        symlink(t.p("other/moved/Maker/hop"), t.p("srv/via-moved")).unwrap();
+        for entry in [program("srv/via-moved"), files("srv/via-moved")] {
+            assert_eq!(said(entry.clone()), Some("the command or a file is in a bot's folder or above them"), "{entry}");
+        }
     }
 }

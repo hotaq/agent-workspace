@@ -47,7 +47,7 @@ Owner's words (2026-12-23): "ให้บอตทุกตัวมีโฟล
 - [ ] Test rule: try the app only as a debug build with `THOTH_DEV_BOT_ROOT` set. A release build takes the home folder from the system account, not from `HOME`, so it writes the real `~/Thoth` even under a made-up `HOME`. A release build is for the owner's own trial only.
 
 ### Default (PR 2)
-- [ ] Default is text only today when it has no folder. With its own folder it becomes a folder chat: it can edit files and run commands there. A Codex chat in it also gets the MCP servers set up in Codex (not the ones added in Thoth's Settings), which ask before a tool is used; a Claude chat in it gets none (F8). The change log and the screen say so.
+- [ ] Default is text only today when it has no folder. With its own folder it becomes a folder chat: it can edit files and run commands there. A Codex chat in it also gets the MCP servers set up in Codex (not the ones added in Thoth's Settings), which ask before a tool is used; a Claude chat in it gets the ones added in Thoth's Settings (F8). The change log and the screen say so.
 - [ ] Opening the app, with nothing sent, makes no folder for Default, starts no process in it and starts no MCP server for it (decision 4). This is about Default's own folder; a start-up chat in the last used folder works as it does today.
 - [ ] MCP calls keep today's rule: a card for each call, except the same tool with the same arguments after the owner chose "Allow for this chat".
 - [ ] When Default's folder cannot be made at the first message, the message is not sent and stays in the text box, with the reason. The owner can choose a folder or send again as text only.
@@ -94,7 +94,7 @@ Owner's words (2026-12-23): "ให้บอตทุกตัวมีโฟล
 - F5: `THOTH_DEV_BOT_ROOT` must be a full path that passes the guard, with a test that a release build does not contain the name.
 - F6: Claude refuses a folder on a disk that tells upper and lower case apart; the screen needs a reason for it.
 - F7, known limit: in a Codex chat's folder, commands are kept from `.env` files, `*.env.*` files and folders named like that. A folder named `.env` or `real.env` is not covered, because `.env/` is often a Python virtual environment.
-- F8: give a Claude chat of Default in its own folder the MCP servers added in Thoth's Settings, with the same check of which bot it is (`owners_servers`). Today those servers can't be used in Default's own folder at all (Claude gets none there and Codex never reads that list), so this is the next work after the follow-up PR: a PR of its own, with a new Security review.
+- F8 (done): a Claude chat of Default in its own folder has the MCP servers added in Thoth's Settings, with the same check of which bot it is (`owners_servers`).
 - F9: refuse a new-chat request that asks for the own folder and also names a folder or the last one. The screen never sends this.
 - F10 (UX/UI): better next steps in the lines for a folder with a refused path and for a folder that can't be found, and name the chat's engine where the screen turns an unknown reason into words.
 - F11, known limit: the line saying why a chat has no folder lives in the screen. It stays until that chat's page is closed and does not come back after that. Accepted; keeping it would need a Rust change.
@@ -142,3 +142,4 @@ Owner's words (2026-12-23): "ให้บอตทุกตัวมีโฟล
 - 2026-12-23: PR 2 (screen and Default). Default gets its own folder at its first message: it can then edit files and run commands there without asking. In Codex chats only, it can use the MCP servers set up in Codex (not the ones added in Thoth's Settings) and asks before it uses a tool. Codex can read most files on this Mac. A folder chat whose folder can't be used says so, in both engines. Still open: real-app pictures and the owner's approval of them.
 - 2026-12-23: follow-ups after review: the two lines about servers added in Thoth's Settings now say Claude and a project folder the owner chose (Codex reads its own config, not that list); the line in Default's Codex chat says its servers come from the Codex setup; a chat sent with no folder keeps the reason on screen. Retro written. Real engine calls: 2 of 3, see Tasks.
 - 2026-12-23: the owner approved #358 and accepted that a real MCP tool card in a Codex chat of Default has not been tried. #358 merged as `9ffc271c`.
+- 2026-12-23: F8. Default's Claude chat in its own folder now gets the MCP servers added in Thoth's Settings, asking before each tool call. No other chat in a bot's folder gets any.

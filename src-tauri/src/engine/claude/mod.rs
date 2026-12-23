@@ -28,6 +28,8 @@ pub(crate) type TestSpawnFn = Arc<
 >;
 
 struct Pool {
+    /// S35: the app's bot store, for the owner's servers in a bot's folder ([`servers::Plan`])
+    bots: std::sync::OnceLock<Arc<crate::bots::Bots>>,
     active: AtomicUsize,
     sessions: Mutex<Vec<Weak<ClaudeSession>>>,
     idle: Duration,
@@ -49,6 +51,7 @@ struct Pool {
 impl Pool {
     fn new(idle: Duration) -> Arc<Self> {
         Arc::new(Self {
+            bots: Default::default(),
             active: AtomicUsize::new(0),
             sessions: Mutex::new(Vec::new()),
             idle,
@@ -68,6 +71,7 @@ impl Pool {
     #[cfg(test)]
     fn with_spawner(idle: Duration, spawner: TestSpawnFn) -> Arc<Self> {
         Arc::new(Self {
+            bots: Default::default(),
             active: AtomicUsize::new(0),
             sessions: Mutex::new(Vec::new()),
             idle,
@@ -187,6 +191,11 @@ impl ClaudeEngine {
             pool: Pool::new(IDLE),
             memory: Mutex::new(None),
         }
+    }
+
+    /// S35: the bot store the owner's servers ask about a chat in a bot's folder
+    pub(crate) fn set_bots(&self, bots: Arc<crate::bots::Bots>) {
+        let _ = self.pool.bots.set(bots);
     }
 
     /// S28: gives the chats started from now on the three memory tools
@@ -545,13 +554,14 @@ impl ClaudeSession {
     }
 
     /// The servers this chat's next process may use: the owner's list in Thoth's settings (a folder chat only).
-    /// A bad entry is dropped when the process starts; no list means none. S35: none in a bot's folder
+    /// A bad entry is dropped when the process starts; no list means none. S35: which chats in a bot's folder get any is
+    /// decided when the servers start, when the chat's bot is known ([`servers::Plan`])
     fn servers_setup(&self) -> Option<servers::Plan> {
-        let folder = std::fs::canonicalize(self.folder.as_ref()?).ok().filter(|f| !crate::bots::in_bot_folders(f))?;
+        let folder = std::fs::canonicalize(self.folder.as_ref()?).ok()?;
         let empty = !servers::any_on(&crate::settings::Settings::at(&self.data).mcp_servers());
         // no home to protect (Security L10): no server at all
         let home = crate::workspace::folder::account_home(crate::codex::user_id())?;
-        (!empty).then(|| servers::Plan { home, data: self.data.clone(), folder, chat: self.id.clone() })
+        (!empty).then(|| servers::Plan { home, data: self.data.clone(), folder, chat: self.id.clone(), bots: self.pool.bots.get().cloned() })
     }
 
     pub(crate) fn mark_saved(&self) {
@@ -1501,27 +1511,6 @@ mod tests {
         pool.register(&session);
         session.spawn_now(false).unwrap();
         session
-    }
-
-    /// S35: a chat in a bot's folder is given none of the owner's MCP servers, whatever the list says
-    #[test]
-    fn s35_a_chat_in_a_bots_folder_gets_none_of_the_owners_servers() {
-        let data = TempBase(std::env::temp_dir().join(format!("aw-s35-servers-{}", std::process::id())));
-        for dir in ["project", "Thoth/Bots/Scribe"] {
-            std::fs::create_dir_all(data.0.join(dir)).unwrap();
-        }
-        crate::settings::Settings::at(&data.0)
-            .mcp_edit(|list| {
-                list.insert("demo".into(), serde_json::json!({ "command": "/usr/bin/true" }));
-                Ok(())
-            })
-            .unwrap();
-        let plan = |dir: &str| {
-            let pool = Pool::with_spawner(Duration::from_secs(1), fake_spawner("repeat-ok"));
-            ClaudeSession::create(data.0.clone(), "test".into(), "s35".into(), "model-a".into(), None, Arc::default(), pool, false, Some(data.0.join(dir)), None, None).servers_setup()
-        };
-        assert!(plan("project").is_some());
-        assert!(plan("Thoth/Bots/Scribe").is_none());
     }
 
     #[test]

@@ -1378,7 +1378,8 @@ impl FolderSetup {
             std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
             // S33: the stores and the chats know the owner's bots (nothing is read or made until a bot exists)
             let bots = Arc::new(crate::bots::Bots::at(&data));
-            chats = chats.with_bots(crate::bots::Bots::at(&data)).with_memory(crate::memory::Memory::at(&data).with_bots(Arc::clone(&bots))).with_claude_home(Some(home));
+            std::fs::create_dir_all(data.join("user-home")).unwrap();
+            chats = chats.with_bots(crate::bots::Bots::at(&data).with_home(Some(data.join("user-home")))).with_memory(crate::memory::Memory::at(&data).with_bots(Arc::clone(&bots))).with_claude_home(Some(home));
         }
         if model {
             chats = chats.with_model_memory(crate::memory::Memory::model_at(&data).with_bots(Arc::new(crate::bots::Bots::at(&data))));
@@ -1855,6 +1856,44 @@ fn s33_p1_the_first_turn_of_a_bot_chat_tries_only_its_bots_servers() {
     assert_eq!(status(), ["s33-other on", "s33-own failed"], "the other server was never tried");
     send(&t.new_chat().unwrap().chat);
     assert_eq!(status(), ["s33-other failed", "s33-own failed"], "Default is as before");
+    t.chats.close();
+}
+
+/// S35 F8: from the chat's record to the servers its first turn tries, in a bot's folder
+#[cfg(target_os = "macos")]
+#[test]
+fn f8_in_a_bots_folder_only_defaults_chat_in_its_own_folder_tries_the_servers_of_settings() {
+    use crate::bots::{Bot, DEFAULT_ID};
+    use crate::engine::claude::admin::McpAdmin;
+    let t = FolderSetup::with_claude_memory("f8-mcp");
+    let settings = Arc::new(crate::settings::Settings::at(&t.data));
+    settings
+        .mcp_edit(|list| {
+            list.insert("f8-own".into(), serde_json::json!({"command": "/usr/bin/true"})); // tried shows as failed
+            Ok(())
+        })
+        .unwrap();
+    let list = McpAdmin::new(settings, t.data.clone(), Arc::new(|_| true));
+    let status = || list.list()[0].status;
+    let bots = t.chats.bots().unwrap();
+    let maker = bots.add(&Bot { name: "Maker".into(), mcp: vec!["f8-own".into()], ..Bot::default_bot() }).unwrap().id;
+    let home = |bot: &str| PathBuf::from(bots.home_folder(bot).unwrap().unwrap());
+    let (own, theirs) = (home(DEFAULT_ID), home(&maker));
+    let send = |folder: &Path, bot: Option<&str>| {
+        let chat = t.chats.new_claude_folder_chat(folder, t.chats.epoch(), Some("claude-haiku-5-5"), |_| {}).unwrap().chat;
+        if let Some(bot) = bot {
+            bots.bind(&chat, bot).unwrap(); // after the process started, as `chat_new` does
+        }
+        let entry = t.chats.entry(&chat).unwrap();
+        t.chats.serve(&entry.turn, &t.chats.bot_of(&chat));
+        send_claude_sync(&t.chats, &chat, "go").unwrap();
+    };
+    send(&own, Some(&maker));
+    send(&theirs, Some(&maker));
+    send(&theirs, None);
+    assert_eq!(status(), "on", "never tried");
+    send(&own, None);
+    assert_eq!(status(), "failed", "Default in its own folder");
     t.chats.close();
 }
 

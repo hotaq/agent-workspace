@@ -74,9 +74,10 @@ export const N = {
       text: "The Note text has a hidden control character. Remove it to save.",
     },
   } as Record<string, Record<string, string>>,
-  /** A note made for the owner (Undo of a delete, a [[link]]) that was refused: it has no box to mark, so the banner names the field. Never repeats what was typed */
+  /** A note made for the owner that was not made: it has no box to mark, so the banner says it. A refused [[link]] names the
+   *  field and never repeats what was typed; Undo of a delete checks no text, so it fails only on the disk or a full vault */
   notMade: {
-    restored: "The note wasn’t restored",
+    restored: "The note wasn’t restored. You can try Undo again while this page stays open.",
     linked: "The linked note wasn’t created",
   },
   notMadeWhy: {

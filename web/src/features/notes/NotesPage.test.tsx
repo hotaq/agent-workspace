@@ -20,7 +20,7 @@ const BOT = { agent: "default", label: "Default" };
 
 function backend(initial = seed()) {
   const calls: [string, Record<string, unknown>][] = [];
-  const st = { notes: initial, rules: [] as { agent: string; kind: string; target: string; level: string }[], fail: new Map<string, unknown>(), unsafe: false, truncated: false, next: 100 };
+  const st = { notes: initial, rules: [] as { agent: string; kind: string; target: string; level: string }[], fail: new Map<string, unknown>(), unsafe: false, truncated: false, next: 100, gone: null as N | null };
   const summary = (n: N) => ({ id: n.id, folder: n.folder, title: n.title, tags: n.tags, size: n.body.length, rev: String(n.rev) });
   const level = (n: N) => st.rules.find((r) => r.kind === "folder" && r.target === n.folder)?.level;
   const item = (n: N) => ({ ...summary(n), shared: n.shared, flagged: false, seenBy: n.shared && level(n) ? [{ agent: "default", level: level(n) }] : [] });
@@ -36,7 +36,7 @@ function backend(initial = seed()) {
         case "note_get": return { ...item(find()), body: find().body } as T;
         case "note_backlinks": return { linked: [], mentions: [] } as T;
         case "note_search": return st.notes.filter((n) => (n.title + n.body).toLowerCase().includes(String(args.query).toLowerCase())).map((n) => ({ note: summary(n), snippet: n.body.slice(0, 20) })) as T;
-        case "note_create": case "note_restore": {
+        case "note_create": {
           const n: N = { id: `n${st.next++}`, folder: String(args.folder), title: String(args.title), tags: [], body: String(args.body), shared: false, rev: 1 };
           st.notes.push(n);
           return summary(n) as T;
@@ -47,7 +47,14 @@ function backend(initial = seed()) {
           Object.assign(n, { title: args.title, body: args.body, rev: n.rev + 1 });
           return summary(n) as T;
         }
-        case "note_delete": { const n = find(); st.notes = st.notes.filter((x) => x !== n); return { ...summary(n), body: n.body } as T; }
+        case "note_delete": { const n = find(); st.notes = st.notes.filter((x) => x !== n); st.gone = n; return summary(n) as T; }
+        case "note_restore": {
+          if (!st.gone || st.gone.id !== args.id) throw { kind: "note_not_found", message: "x" };
+          const n: N = { ...st.gone, id: `n${st.next++}`, shared: false };
+          st.gone = null;
+          st.notes.push(n);
+          return summary(n) as T;
+        }
         case "note_share": { find().shared = args.shared as boolean; return item(find()) as T; }
         case "access_set": {
           st.rules = st.rules.filter((r) => !(r.target === args.target && r.agent === args.agent));
@@ -377,24 +384,23 @@ describe("writing", () => {
     expect($(".note-banner.bad")).toBeNull();
   });
 
-  test.each([
-    ["note_secret_detected", "folder", "its Category looks like a key or token"],
-    ["note_secret_detected", "title", "its Title looks like a key or token"],
-    ["note_secret_detected", "tags", "one of its tags looks like a key or token"],
-    ["note_secret_detected", "text", "its Note text looks like it has a key or token"],
-    ["note_invalid", "text", "its Note text has a hidden control character"],
-  ])("Undo of a delete refused (%s, %s): the banner names the field", async (kind, why, said) => {
+  test("Undo that fails says so and can be tried again; a second press while it runs sends nothing", async () => {
     const b = backend();
     await mount(b.api);
     await open("Test commands");
     await click(btn("More for this note"));
     await click(btn("Delete note"));
     await flush();
-    b.st.fail.set("note_restore", { kind, message: "SECRET english", why });
+    b.st.fail.set("note_restore", { kind: "note_io", message: "SECRET english" });
     await click(btn("Undo"));
     await flush();
-    expect($(".note-banner.bad")!.textContent).toBe(`The note wasn’t restored: ${said}.Dismiss`);
-    expect(btn("Undo")).not.toBeNull();
+    expect($(".note-banner.bad")!.textContent).toBe("The note wasn’t restored. You can try Undo again while this page stays open.Dismiss");
+    b.st.fail.delete("note_restore");
+    await act(async () => { const u = btn("Undo")!; u.click(); u.click(); });
+    await flush();
+    expect(b.count("note_restore")).toBe(2); // the failed one and one more
+    expect($(".note-banner.bad")).toBeNull();
+    expect($("h2")!.textContent).toBe("Test commands");
   });
 
   test("a save over a changed note says so and offers no Try again; an other failure offers it", async () => {
@@ -906,7 +912,7 @@ describe("delete, share and who sees", () => {
     expect($(".note-gone")!.textContent).toContain("“Test commands” deleted.");
     await click(btn("Undo"));
     await flush();
-    expect(b.last("note_restore")).toEqual({ folder: "demo-app", title: "Test commands", tags: [], body: "npm test" });
+    expect(b.last("note_restore")).toEqual({ id: "d" }); // the id alone: no text goes back from the screen
     expect($("h2")!.textContent).toBe("Test commands");
   });
 

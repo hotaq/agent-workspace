@@ -1,8 +1,8 @@
 //! S18 L3: the owner's side of the notes. The Tauri commands behind the Notes page, on top of [`crate::vault`].
 //!
-//! - `note_list { refresh? }` → [`Listing`]; `note_get { id }` → [`NoteFull`]; `note_create { folder, title, tags, body }` and
-//!   `note_restore` (the same, for an undo of a delete) → `Summary`; `note_update { id, baseRev, title, tags, body }` →
-//!   `Summary`; `note_delete { id }` → `Note` (its text, for the undo); `note_search { query }` → `[Hit]`;
+//! - `note_list { refresh? }` → [`Listing`]; `note_get { id }` → [`NoteFull`]; `note_create { folder, title, tags, body }` →
+//!   `Summary`; `note_update { id, baseRev, title, tags, body }` → `Summary`; `note_delete { id }` → `Summary`;
+//!   `note_restore { id }` (the undo of the last delete) → `Summary`; `note_search { query }` → `[Hit]`;
 //!   `note_backlinks { id }` → `Backlinks`; `note_share { id, shared }` → [`NoteItem`]
 //! - `access_get` → [`AccessView`]; `access_set { agent, kind, target, level }` → [`AccessView`] (`level` is `always`,
 //!   `relevant` or `never`; `never` removes the rule); `access_preview { agent }` → [`Preview`]
@@ -298,7 +298,7 @@ impl Notes {
 
     /// Removes the note, then every rule, share, label, engine ceiling and chat narrowing that named it. If `access.json`
     /// cannot be written the note is still gone (a rule for an id nobody has grants nothing).
-    pub fn delete(&self, id: &str) -> Result<Note, NotesError> {
+    pub fn delete(&self, id: &str) -> Result<Summary, NotesError> {
         let note = self.v()?.delete(id)?;
         if !self.access_unsafe {
             let mut access = self.access.lock().unwrap_or_else(|e| e.into_inner());
@@ -315,6 +315,11 @@ impl Notes {
             }
         }
         Ok(note)
+    }
+
+    /// The Undo of [`Notes::delete`] (`Vault::restore`): a new id, so no rule or share of the old one comes back
+    pub fn restore(&self, id: &str) -> Result<Summary, NotesError> {
+        Ok(self.v()?.restore(id)?)
     }
 
     pub fn search(&self, query: &str) -> Result<Vec<Hit>, NotesError> {
@@ -458,10 +463,10 @@ pub async fn note_create(state: State<'_>, folder: String, title: String, tags: 
     on_notes(state.inner().clone(), move |n| n.create(&folder, &title, &tags, &body)).await
 }
 
-/// The undo of a delete: the text again as a new note (a new id, shared with nobody), through every check of a create
+/// The undo of a delete, by the deleted note's id alone: the screen sends no text (see [`Notes::restore`])
 #[tauri::command]
-pub async fn note_restore(state: State<'_>, folder: String, title: String, tags: Vec<String>, body: String) -> Result<Summary, ErrorPayload> {
-    on_notes(state.inner().clone(), move |n| n.create(&folder, &title, &tags, &body)).await
+pub async fn note_restore(state: State<'_>, id: String) -> Result<Summary, ErrorPayload> {
+    on_notes(state.inner().clone(), move |n| n.restore(&id)).await
 }
 
 #[tauri::command]
@@ -471,7 +476,7 @@ pub async fn note_update(state: State<'_>, id: String, base_rev: String, title: 
 }
 
 #[tauri::command]
-pub async fn note_delete(state: State<'_>, id: String) -> Result<Note, ErrorPayload> {
+pub async fn note_delete(state: State<'_>, id: String) -> Result<Summary, ErrorPayload> {
     on_notes(state.inner().clone(), move |n| n.delete(&id)).await
 }
 

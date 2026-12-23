@@ -204,9 +204,20 @@ struct Limits {
     files: usize,
 }
 
+/// The note deleted last, for its Undo: the file's bytes as they were, and the id it comes back under (made at the
+/// delete, so a second try writes the same file). Only in memory. No `Debug` or `Serialize`: it holds the note's text.
+struct Gone {
+    id: String,
+    next: String,
+    dirs: Vec<String>,
+    bytes: Vec<u8>,
+}
+
 pub struct Vault {
     root: OwnedFd,
     index: Mutex<Index>,
+    /// Apart from the index, which a reindex replaces whole. Locked only while [`Vault::hold`] is held
+    gone: Mutex<Option<Gone>>,
     limits: Limits,
     /// false until the first full read of the folder ends; until then nothing is written and a bot sees nothing
     ready: AtomicBool,
@@ -576,7 +587,7 @@ impl Vault {
         if fstat(&root).map_err(|_| VaultError::Unsafe)?.st_mode & 0o077 != 0 {
             return Err(VaultError::Unsafe);
         }
-        Ok(Self { root, index: Mutex::new(Index::default()), limits: Limits { note: NOTE_BYTES, total: VAULT_BYTES, files: MAX_FILES }, ready: AtomicBool::new(false),
+        Ok(Self { root, index: Mutex::new(Index::default()), gone: Mutex::new(None), limits: Limits { note: NOTE_BYTES, total: VAULT_BYTES, files: MAX_FILES }, ready: AtomicBool::new(false),
             refreshed: Mutex::new(None), refresh_gap: if cfg!(test) { std::time::Duration::ZERO } else { std::time::Duration::from_secs(1) },
             #[cfg(test)]
             walks: std::sync::atomic::AtomicUsize::new(0),
@@ -745,13 +756,21 @@ impl Vault {
     }
 
     fn read_file(&self, dirs: &[String], id: &str) -> Result<(Parsed, String, u64), VaultError> {
+        Self::parsed(&self.read_bytes(dirs, id)?)
+    }
+
+    fn parsed(bytes: &[u8]) -> Result<(Parsed, String, u64), VaultError> {
+        let text = std::str::from_utf8(bytes).map_err(|_| VaultError::NotFound)?;
+        Ok((parse(text).ok_or(VaultError::NotFound)?, rev_of(bytes), bytes.len() as u64))
+    }
+
+    fn read_bytes(&self, dirs: &[String], id: &str) -> Result<Vec<u8>, VaultError> {
         let dir = dirs_at(&self.root, dirs, false).map_err(|_| VaultError::NotFound)?;
         let mut buf = vec![];
         file_at(dir.as_raw_fd(), &format!("{id}.md"), self.limits.note)
             .and_then(|f| f.take(self.limits.note + 1).read_to_end(&mut buf))
             .map_err(|_| VaultError::NotFound)?;
-        let text = std::str::from_utf8(&buf).map_err(|_| VaultError::NotFound)?;
-        Ok((parse(text).ok_or(VaultError::NotFound)?, rev_of(&buf), buf.len() as u64))
+        Ok(buf)
     }
 
     fn note(&self, e: &Entry) -> Result<Note, VaultError> {
@@ -839,13 +858,17 @@ impl Vault {
         Ok(summary)
     }
 
-    /// Removes a note: its file is unlinked, and the text is returned so the screen can offer to undo (a restored note is
-    /// a new note, with a new id, and is shared with nobody). Allowed on a cut index: it makes room.
-    pub fn delete(&self, id: &str) -> Result<Note, VaultError> {
+    /// Removes a note: its file is unlinked, and its bytes are kept in memory for [`Vault::restore`] (the last delete
+    /// only: the screen offers no older one). Allowed on a cut index: it makes room.
+    pub fn delete(&self, id: &str) -> Result<Summary, VaultError> {
         let (mut index, _lock) = self.hold()?;
         let e = index.notes.get(id).ok_or(VaultError::NotFound)?;
-        let (note, size) = (self.note(e)?, e.summary.size);
-        let dir = dirs_at(&self.root, &e.dirs, false).map_err(|_| VaultError::Unsafe)?;
+        let bytes = self.read_bytes(&e.dirs, id)?;
+        let (p, rev, size) = Self::parsed(&bytes)?;
+        let note = Summary { rev, size, title: p.title, tags: p.tags, ..e.summary.clone() };
+        let (dirs, indexed) = (e.dirs.clone(), e.summary.size);
+        let next = format!("n_{}", crate::workspace::approvals::nonce().ok_or(VaultError::Io)?);
+        let dir = dirs_at(&self.root, &dirs, false).map_err(|_| VaultError::Unsafe)?;
         let name = cstr(&format!("{id}.md")).map_err(|_| VaultError::Io)?;
         // SAFETY: a NUL-terminated name and a descriptor we own
         if unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), 0) } != 0 {
@@ -854,9 +877,41 @@ impl Vault {
         if let Ok(d) = dir.try_clone() {
             let _ = File::from(d).sync_all();
         }
-        index.total = index.total.saturating_sub(size);
+        index.total = index.total.saturating_sub(indexed);
+        // a reindex that read the file before it went must not bring it back
+        index.epoch += 1;
         index.notes.remove(id);
+        *self.gone.lock().unwrap_or_else(|e| e.into_inner()) = Some(Gone { id: id.to_owned(), next, dirs, bytes });
         Ok(note)
+    }
+
+    /// The Undo of the delete of `id`: the same bytes in the same folder, under a new id (shared with nobody). The text is
+    /// not checked again: it was on disk already, and nothing from the screen is written. What looks like a secret is
+    /// marked again, so no bot is given it. A cut index does not stop it, nor do the caps then (its total is not the
+    /// vault's): this puts back what was just there. A failed try keeps the bytes for the next.
+    pub fn restore(&self, id: &str) -> Result<Summary, VaultError> {
+        let (mut index, _lock) = self.hold()?;
+        let mut gone = self.gone.lock().unwrap_or_else(|e| e.into_inner());
+        let g = gone.as_ref().filter(|g| g.id == id).ok_or(VaultError::NotFound)?;
+        // an earlier try wrote the file and then failed, and a reindex has since read it
+        if let Some(found) = index.notes.get(&g.next) {
+            let summary = found.summary.clone();
+            *gone = None;
+            return Ok(summary);
+        }
+        if !index.truncated && (index.total + g.bytes.len() as u64 > self.limits.total || index.notes.len() >= self.limits.files) {
+            return Err(VaultError::TooBig);
+        }
+        let parts: Vec<String> = g.dirs.iter().map(|d| nfc(d)).collect();
+        let (dir, disk) = make_dirs(&self.root, &parts).map_err(|_| VaultError::Unsafe)?;
+        let e = entry(&g.next, disk, &g.bytes).ok_or(VaultError::Io)?;
+        write_at(&dir, &format!("{}.md", g.next), &g.bytes).map_err(|_| VaultError::Io)?;
+        let summary = e.summary.clone();
+        index.total += summary.size;
+        index.epoch += 1;
+        index.notes.insert(g.next.clone(), Arc::new(e));
+        *gone = None;
+        Ok(summary)
     }
 
     /// One note's line, for the owner

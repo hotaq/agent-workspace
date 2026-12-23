@@ -766,7 +766,7 @@ textarea.ed:focus { box-shadow: inset 0 0 0 1px var(--field-focus); }
   .nv .in { padding: var(--s2) var(--side-narrow) var(--s5); }
   .crumb .back, .note-gone .back { display: inline-grid; }
   .note-banner { flex-direction: column; }
-  .note-banner p { flex: none; }
+  .note-banner p, .note-banner p:has(+ .act + .act) { flex: none; } /* a full-width basis would be a full height here */
   .notes-empty { margin-top: 10vh; padding: 0 var(--side-narrow); }
 }
 .notes-pane header .notes-close { order: 3; margin-left: auto; } /* Close at the end, as on the Memory page */

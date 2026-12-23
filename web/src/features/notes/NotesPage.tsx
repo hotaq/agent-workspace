@@ -68,9 +68,13 @@ const asError = (e: unknown): NoteError =>
   typeof e === "object" && e !== null && "kind" in e
     ? { kind: String((e as { kind: unknown }).kind), message: "", field: FIELDS.find((f) => f === (e as { why?: unknown }).why) }
     : { kind: "note_io", message: "" };
-/** A refused Undo or [[link]] note: which one it was, and the field of it that was refused */
-type ActionError = NoteError & { made?: keyof typeof N.notMade };
-const actionWords = ({ kind, field, made }: ActionError) => {
+/** A refused Undo or [[link]] note: which one it was, and the field of it that was refused. `opened`: a note that was only being opened */
+type ActionError = NoteError & { made?: keyof typeof N.notMade; opened?: string };
+/** The note that could not be opened for its folder (worth trying again: nothing was being written) */
+const unopenedNote = (e: ActionError | null) => (e && (e.kind === "note_unsafe" || e.kind === "note_io") ? e.opened : undefined);
+const actionWords = (error: ActionError) => {
+  const { kind, field, made } = error;
+  if (unopenedNote(error)) return N.openFailed;
   if (made === "restored") return N.notMade.restored;
   const why = made && field && (made === "linked" && field === "folder" ? N.linkedFolderWhy[kind] : N.notMadeWhy[kind]?.[field]);
   return why ? `${N.notMade[made]}: ${why}.` : (N.error[kind] ?? N.error.note_io);
@@ -125,6 +129,8 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
   const nav = useRef(0);
   const loads = useRef(0);
   const busy = useRef(false);
+  /** the list on screen may lack notes (see `unread`) */
+  const short = useRef(false);
   const undoing = useRef(false);
   const caret = useRef<number | null>(null);
   const focus = useRef<{ find: () => HTMLElement | null; ring: boolean } | null>(null);
@@ -203,6 +209,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
   const loaded = list && list !== "failed" ? list : null;
   const notes = loaded?.notes ?? [];
   const bots = loaded?.bots ?? [];
+  short.current = !!loaded?.unread;
   const byId = useMemo(() => new Map(notes.map((n) => [n.id, n])), [notes]);
   const titles = useMemo(() => {
     const m = new Map<string, string[]>();
@@ -253,10 +260,11 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
       if (token !== nav.current || !alive.current) return;
       setFull(n);
       setLinks(b);
+      if (short.current) void refresh(); // what could not be seen may be there again
     } catch (e) {
       if (token !== nav.current || !alive.current) return;
       setView({ t: "none" });
-      setActionError(asError(e));
+      setActionError({ ...asError(e), opened: id });
       void refresh();
     }
   }, [api, refresh]);
@@ -573,6 +581,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
   // ---- the page
   /** no rows, but not because there are no notes: something could not be seen */
   const unseen = !!loaded?.unread && notes.length === 0;
+  const retryId = unopenedNote(actionError);
   const empty = loaded !== null && notes.length === 0 && !unseen && view.t === "none" && !draft;
   const sees = (folder: string) => {
     const levels = levelsOf(folder);
@@ -593,7 +602,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
     <>
       {loaded.accessUnsafe && <div className="note-banner bad" role="alert"><p>{N.accessUnsafe}</p></div>}
       {loaded.truncated && <div className="note-banner" role="status"><p>{N.truncated}</p></div>}
-      {unseen && <div className="note-banner bad" role="alert"><p>{N.loadFailedBody}</p><button type="button" className="act quiet" onClick={() => void refresh(true)}>{N.tryAgain}</button></div>}
+      {unseen && !retryId && <div className="note-banner bad" role="alert"><p>{N.loadFailedBody}</p><button type="button" className="act quiet" onClick={() => void refresh(true)}>{N.tryAgain}</button></div>}
       <NoteList
         folders={groups} total={unseen ? undefined : notes.length} current={view.t === "note" ? view.id : undefined} query={query} hits={hits}
         plain={N.unsorted} onQuery={setQuery} onOpen={(id) => leaving(() => void openNote(id, false))} onNew={() => leaving(() => beginNew(false))}
@@ -691,6 +700,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
       {actionError && (
         <div className="note-banner bad" role="alert">
           <p>{actionWords(actionError)}</p>
+          {retryId && <button type="button" className="act quiet" onClick={(e) => void openNote(retryId, e.detail === 0)}>{N.tryAgain}</button>}
           <button type="button" className="act quiet" onClick={() => setActionError(null)}>{N.dismiss}</button>
         </div>
       )}

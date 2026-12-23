@@ -1364,6 +1364,52 @@ describe("levels, an unread folder, and the way back", () => {
     expect(document.activeElement?.classList.contains("nrow")).toBe(true);
   });
 
+  test("a note that can't be opened says read, not written; Try again opens it and brings the missing rows back", async () => {
+    const b = backend();
+    await mount(b.api);
+    b.st.unread = true;
+    const all = b.st.notes;
+    b.st.notes = all.slice(0, 2); // one row went: its folder can't be seen
+    b.st.fail.set("note_get", { kind: "note_unsafe", message: "x" });
+    await open("Reply style");
+    const banner = () => $(".notes-pane > .note-banner.bad");
+    expect(banner()!.querySelector("p")!.textContent).toBe("The Notes folder can’t be read right now.");
+    b.st.fail.delete("note_get");
+    b.st.unread = false;
+    b.st.notes = all;
+    await click(btn("Try again"));
+    await flush();
+    expect(banner()).toBeNull();
+    expect($("h2")!.textContent).toBe("Reply style");
+    expect($$(".nrow")).toHaveLength(3);
+  });
+
+  test("with rows missing, the next note that opens reads the list again", async () => {
+    const b = backend();
+    const all = b.st.notes;
+    b.st.unread = true;
+    b.st.notes = all.slice(0, 2);
+    await mount(b.api);
+    expect($$(".nrow")).toHaveLength(2);
+    b.st.unread = false;
+    b.st.notes = all;
+    await open("Reply style");
+    await flush();
+    expect($$(".nrow")).toHaveLength(3);
+  });
+
+  test("Delete and Save that are refused still say the folder can't be written", async () => {
+    const b = backend();
+    await mount(b.api);
+    await open("Test commands");
+    b.st.fail.set("note_delete", { kind: "note_unsafe", message: "x" });
+    await click(btn("More for this note"));
+    await click(btn("Delete note"));
+    await flush();
+    expect($(".notes-pane > .note-banner.bad p")!.textContent).toBe("The Notes folder can’t be written right now.");
+    expect(btn("Try again")).toBeNull();
+  });
+
   test("a delete that failed and then worked leaves no old error beside Undo", async () => {
     const b = backend();
     await mount(b.api);

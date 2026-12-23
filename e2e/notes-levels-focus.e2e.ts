@@ -6,8 +6,8 @@ import { fakeTauri, settle } from "./fake-tauri.ts";
 
 const SHOTS = process.env.NOTES_SHOTS; // a folder: the screenshots of each state are written there
 
-async function notesStore(page: Page, unread = false) {
-  await page.addInitScript((unread) => {
+async function notesStore(page: Page, unread = false, shut = false) {
+  await page.addInitScript(({ unread, shut }) => {
     const w = window as unknown as { __TAURI_INTERNALS__: { invoke: (cmd: string, args: Record<string, unknown>) => Promise<unknown> } };
     const bot = { agent: "default", label: "Default" };
     const notes = unread ? [] : ["Release checklist", "Test commands"].map((title, i) => ({ id: `n${i}`, folder: "demo-app/release", title, tags: [], size: 8, rev: "1", shared: true, flagged: false, seenBy: [] }));
@@ -19,16 +19,16 @@ async function notesStore(page: Page, unread = false) {
         case "access_get": return Promise.resolve({ bots: [bot], rules, accessUnsafe: false });
         case "access_preview": return Promise.resolve({ always: [], relevant: [] });
         case "note_backlinks": return Promise.resolve({ linked: [], mentions: [] });
-        case "note_get": return Promise.resolve({ ...notes.find((n) => n.id === args.id)!, body: "npm test" });
+        case "note_get": return shut ? Promise.reject({ kind: "note_unsafe", message: "x" }) : Promise.resolve({ ...notes.find((n) => n.id === args.id)!, body: "npm test" });
         default: return orig(cmd, args);
       }
     };
-  }, unread);
+  }, { unread, shut });
 }
 
-async function openNotes(page: Page, width: number, unread = false) {
+async function openNotes(page: Page, width: number, unread = false, shut = false) {
   await fakeTauri(page);
-  await notesStore(page, unread);
+  await notesStore(page, unread, shut);
   await page.setViewportSize({ width, height: 700 });
   await page.goto("/");
   await settle(page, "chat_list", true, { chats: [], next: null });
@@ -70,5 +70,18 @@ for (const width of [1200, 420]) {
     await expect(notes.getByRole("button", { name: "Try again" })).toBeVisible();
     await expect(notes.locator(".notes-empty")).toHaveCount(0);
     await shot(page, `unread-${width}`);
+  });
+
+  test(`${width} px: a note that can't be opened says it can't be read, with Try again`, async ({ page }) => {
+    const notes = await openNotes(page, width, false, true);
+    await notes.locator(".nrow").filter({ hasText: "Test commands" }).click();
+    await expect(notes.locator(".note-banner.bad")).toContainText("The Notes folder can’t be read right now.");
+    const again = notes.getByRole("button", { name: "Try again" });
+    await expect(again).toBeVisible();
+    if (width === 420) { // one column: the two buttons go under the words, not beside them
+      const words = (await notes.locator(".note-banner.bad p").boundingBox())!;
+      expect((await again.boundingBox())!.y).toBeGreaterThanOrEqual(words.y + words.height - 1);
+    }
+    await shot(page, `open-failed-${width}`);
   });
 }

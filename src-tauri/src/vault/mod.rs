@@ -426,11 +426,16 @@ fn dirs_at(root: &OwnedFd, parts: &[String], create: bool) -> io::Result<OwnedFd
 }
 
 /// [`dirs_at`] with `create`, for a new note: a folder that exists with the same name in NFC and any case (APFS does not
-/// tell them apart) is used under its name on disk, so the index and a rule see the same name before and after a reindex
+/// tell them apart) is used under its name on disk, so the index and a rule see the same name before and after a reindex.
+/// No folder is made after a listing that broke off.
 fn make_dirs(v: &Vault, parts: &[String]) -> io::Result<(OwnedFd, Vec<String>)> {
     let (mut cur, mut disk) = (v.root.try_clone()?, vec![]);
     for part in parts {
-        let same = v.listed(&cur)?.0.into_iter().filter(|(n, k)| matches!(*k, libc::DT_DIR | libc::DT_UNKNOWN) && fold(n) == fold(part)).map(|(n, _)| n);
+        let (list, whole) = v.listed(&cur)?;
+        if !whole {
+            return Err(io::Error::other("the listing broke off")); // the folder may be there under another spelling
+        }
+        let same = list.into_iter().filter(|(n, k)| matches!(*k, libc::DT_DIR | libc::DT_UNKNOWN) && fold(n) == fold(part)).map(|(n, _)| n);
         let name = same.min_by_key(|n| nfc(n) != *part).unwrap_or_else(|| part.clone());
         cur = dirs_at(&cur, std::slice::from_ref(&name), true)?;
         disk.push(name);

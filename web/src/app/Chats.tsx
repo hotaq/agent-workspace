@@ -28,6 +28,8 @@ import { FAILED_NOTE, LOADING_NOTE, type Paging, fieldKey, noMatchNote, searchKe
 
 /** The Notes page is its own chunk (S18 L3): the window loads it when the Notes button is first pressed */
 const NotesPage = lazy(() => import("../features/notes/NotesPage.tsx").then((m) => ({ default: m.NotesPage })));
+/** The Links page (S34) is a chunk of its own too, loaded when the Links button is first pressed */
+const LinksPage = lazy(() => import("../features/links/LinksPage.tsx").then((m) => ({ default: m.LinksPage })));
 /** The Settings page (S27 PR 2) is a chunk of its own too, loaded when the Settings button is first pressed */
 const SettingsPage = lazy(() => import("../features/settings/SettingsPage.tsx").then((m) => ({ default: m.SettingsPage })));
 
@@ -350,6 +352,10 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
   const [noteShelf] = useState<Shelf>(() => ({ drafts: new Map(), open: null }));
   const notesButton = useRef<HTMLButtonElement>(null);
   const notesReturn = useRef<boolean | null>(null);
+  /** S34: the Links page, in the same place */
+  const [linksOpen, setLinksOpen] = useState(false);
+  const linksButton = useRef<HTMLButtonElement>(null);
+  const linksReturn = useRef<boolean | null>(null);
   /** S27 PR 2: the Settings page (MCP servers), the third page beside Memory and Notes (one at a time) */
   const [settingsOpen, setSettingsOpen] = useState(false);
   const settingsButton = useRef<HTMLButtonElement>(null);
@@ -368,11 +374,12 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
   };
   const leavingRef = useRef(leaving);
   leavingRef.current = leaving;
-  const page = memory !== null || notesOpen || settingsOpen || creating || botPage !== null;
+  const page = memory !== null || notesOpen || linksOpen || settingsOpen || creating || botPage !== null;
   const openCreate = () => {
     setBotPage(null);
     setMemory(null);
     setNotesOpen(false);
+    setLinksOpen(false);
     setSettingsOpen(false);
     setPanel(false);
     setCreating(true);
@@ -388,6 +395,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
     setBotPage(null);
     setMemory(null);
     setNotesOpen(false);
+    setLinksOpen(false);
     setCreating(false);
     setSettingsOpen(true);
     closeSearch();
@@ -399,12 +407,29 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
     setListShown(true);
     setSettingsOpen(false);
   };
+  const openLinks = () => {
+    setBotPage(null);
+    setMemory(null);
+    setNotesOpen(false);
+    setSettingsOpen(false);
+    setCreating(false);
+    setLinksOpen(true);
+    closeSearch();
+    if (narrow) setListShown(false);
+  };
+  const closeLinks = (showRing: boolean) => {
+    linksReturn.current = showRing;
+    closeSearch();
+    setListShown(true);
+    setLinksOpen(false);
+  };
   const openNotes = () => {
     setBotPage(null);
     setMemory(null);
     setSettingsOpen(false);
     setCreating(false);
     setNotesOpen(true);
+    setLinksOpen(false);
     closeSearch();
     if (narrow) setListShown(false);
   };
@@ -417,6 +442,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
   const openMemory = (folder: string | null, chat?: string, bot?: string, from?: string) => {
     setBotPage(null);
     setNotesOpen(false);
+    setLinksOpen(false);
     setSettingsOpen(false);
     setCreating(false);
     const own = ownBots(listingRef.current).find((b) => b.id === bot);
@@ -440,6 +466,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
   const openBotSettings = (id: string) => {
     setMemory(null);
     setNotesOpen(false);
+    setLinksOpen(false);
     setSettingsOpen(false);
     setCreating(false);
     setPanel(false);
@@ -639,7 +666,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
     ?? listing?.bots.find((b) => b.latest?.chat === chat)?.latest;
   /** Opens `chat` (a row) or a new chat (`null`) of `botId`, else of the open chat's bot */
   const show = (chat: string | null, title?: string, keepDrawer = false, botId?: string) => {
-    if (!keepDrawer) { setMemory(null); setNotesOpen(false); setSettingsOpen(false); setCreating(false); setBotPage(null); setPanel(false); }
+    if (!keepDrawer) { setMemory(null); setNotesOpen(false); setLinksOpen(false); setSettingsOpen(false); setCreating(false); setBotPage(null); setPanel(false); }
     let list = panesRef.current;
     const current = list.find((p) => p.key === open);
     const row = chat === null ? undefined : knownRow(chat);
@@ -1065,7 +1092,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
 
   // On ordinary drawer opens use the active row.
   useEffect(() => {
-    if (!narrow || !listShown || memoryReturn.current !== null || notesReturn.current !== null || settingsReturn.current !== null || createReturn.current !== null) return;
+    if (!narrow || !listShown || memoryReturn.current !== null || notesReturn.current !== null || linksReturn.current !== null || settingsReturn.current !== null || createReturn.current !== null) return;
     const nav = listRef.current;
     const target = nav?.querySelector<HTMLElement>(page ? "[aria-current='page']" : "[aria-current='true']")
       ?? nav?.querySelector<HTMLElement>(".bot-row, .bot-tile") ?? nav?.querySelector<HTMLElement>("button");
@@ -1088,6 +1115,12 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
     notesReturn.current = null;
     return focusWithDeferredRing(notesButton.current, { showRing });
   }, [notesOpen, listShown]);
+  useEffect(() => {
+    if (!listShown || linksReturn.current === null || !linksButton.current) return;
+    const showRing = linksReturn.current;
+    linksReturn.current = null;
+    return focusWithDeferredRing(linksButton.current, { showRing });
+  }, [linksOpen, listShown]);
   useEffect(() => {
     if (!listShown || settingsReturn.current === null || !settingsButton.current) return;
     const showRing = settingsReturn.current;
@@ -1359,6 +1392,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
     else if (what === "leave") {
       if (memory) (closeSearch(), focusWithDeferredRing(memoryButton.current!, { showRing: true }));
       else if (notesOpen) closeNotes(true);
+      else if (linksOpen) closeLinks(true);
       else if (settingsOpen) closeSettings(true);
       else if (creating) closeCreate(true);
       else {
@@ -1438,6 +1472,10 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
               aria-current={notesOpen ? "page" : undefined} onClick={() => leaving(openNotes)}>
               <Glyph name="note" />
             </button>
+            <button type="button" ref={linksButton} className="icon memory-entry notes-entry" aria-label={T.links.page} title={T.links.page}
+              aria-current={linksOpen ? "page" : undefined} onClick={() => leaving(openLinks)}>
+              <Glyph name="links" />
+            </button>
             {allowClaude && (
               <button type="button" ref={settingsButton} className="icon memory-entry notes-entry settings-entry" aria-label={S.page} title={S.page}
                 aria-current={settingsOpen ? "page" : undefined} onClick={() => leaving(openSettings)}>
@@ -1458,6 +1496,11 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
       {notesOpen && (
         <Suspense fallback={null}>
           <NotesPage api={api} toolbar={toolbar} behind={narrow && listShown} onClose={closeNotes} shelf={noteShelf} />
+        </Suspense>
+      )}
+      {linksOpen && (
+        <Suspense fallback={null}>
+          <LinksPage toolbar={toolbar} narrow={narrow} behind={narrow && listShown} onClose={closeLinks} />
         </Suspense>
       )}
       {creating && <BotCreate api={api} used={ownBots(listing).map((b) => b.color as BotColour)} count={ownBots(listing).length} narrow={narrow}

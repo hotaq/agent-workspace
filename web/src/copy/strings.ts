@@ -661,6 +661,8 @@ export const T = {
   /** S18 L3: the Notes page (docs/design/S18-sidebar-memory/spec.md §3; owner saw notes-new, notes-access) */
   /** The Notes page keeps the rest of its words in `notes.ts` (a lazy chunk); only the button is here */
   notes: { page: "Notes" },
+  /** S34: the same for the Links page (`links.ts`) */
+  links: { page: "Links" },
 } as const;
 
 export type GroupKey = keyof typeof T.list.group;

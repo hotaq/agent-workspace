@@ -72,7 +72,7 @@ for (const width of [1200, 420]) {
 }
 
 // UX/UI (#274): nothing in the bottom bar is clipped. S33: New chat and Search left it (they are at the top and in Chats).
-test("1200: with Settings the bottom bar has three 32 px icons, all inside it", async ({ page }) => {
+test("1200: with Settings the bottom bar has four 32 px icons, all inside it", async ({ page }) => {
   await fakeTauri(page);
   await page.addInitScript(() => { (globalThis as unknown as { isTauri: boolean }).isTauri = true; });
   await page.setViewportSize({ width: 1200, height: 800 });
@@ -82,7 +82,7 @@ test("1200: with Settings the bottom bar has three 32 px icons, all inside it", 
   await settle(page, "chat_new", true, { chat: "new-1" });
   const bar = page.locator("nav .chats-bottom");
   const icons = bar.locator("button.icon");
-  await expect(icons).toHaveCount(3);
+  await expect(icons).toHaveCount(4);
   for (const b of await icons.all()) {
     const r = (await b.boundingBox())!;
     expect([Math.round(r.width), Math.round(r.height)]).toEqual([32, 32]);

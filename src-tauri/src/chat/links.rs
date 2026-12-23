@@ -22,14 +22,12 @@ fn failed(e: CodexError, cancelled: bool) -> ErrorPayload {
 
 impl Chats {
     /// The engine of a run: a new Default chat's. Default has no engine of its own, so it is Codex.
-    #[allow(dead_code)] // S34 PR 3 calls it
     pub(crate) fn links_engine(&self) -> EngineId {
         EngineId::Codex
     }
 
     /// Sends `prompt` once, with the model a new Default chat would use. Blocks until the answer or [`TIMEOUT`];
     /// `handle` cancels it from another thread.
-    #[allow(dead_code)] // S34 PR 3 calls it
     pub(crate) fn links_ask(&self, prompt: &str, handle: &RunHandle) -> Result<Reply, ErrorPayload> {
         let answer = match self.links_engine() {
             EngineId::Codex => {

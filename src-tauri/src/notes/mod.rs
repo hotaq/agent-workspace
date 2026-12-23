@@ -244,6 +244,10 @@ impl Notes {
     }
 
     /// The vault, for the context builder (L2): one vault in the app
+    pub(crate) fn data(&self) -> &Path {
+        &self.data
+    }
+
     pub fn vault(&self) -> Option<Arc<Vault>> {
         self.vault.clone()
     }

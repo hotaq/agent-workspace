@@ -12,6 +12,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+pub mod session;
 #[cfg(test)]
 mod tests;
 
@@ -140,6 +141,8 @@ struct Pile {
     items: Vec<Item>,
     bytes: usize,
     over: usize,
+    /// No limit: only to tell what is still there
+    all: bool,
 }
 
 impl Pile {
@@ -150,7 +153,7 @@ impl Pile {
             Source::Memory { note, .. } => sent(&note.text),
             Source::Note { title, text, .. } => sent(title) + sent(text),
         };
-        if self.over > 0 || self.items.len() >= MAX_ITEMS || self.bytes + size > TEXT_BYTES {
+        if !self.all && (self.over > 0 || self.items.len() >= MAX_ITEMS || self.bytes + size > TEXT_BYTES) {
             self.over += 1;
             return;
         }
@@ -162,6 +165,10 @@ impl Pile {
 /// What a run on `engine` reads. Call it right before the send: `bots.json` and `access.json` are read here. All chats
 /// memory comes first, then bot memory, then notes, newest first. Work-folder memory is never read.
 pub fn collect(from: &Stores, engine: &str) -> Run {
+    gather(from, engine, false)
+}
+
+fn gather(from: &Stores, engine: &str, all: bool) -> Run {
     // an unreadable bots.json: only All chats memory, no bot memory and no note
     let (bots, known) = match from.bots.list() {
         Ok(bots) => (bots, true),
@@ -174,7 +181,7 @@ pub fn collect(from: &Stores, engine: &str) -> Run {
         [Some(from.owner), from.model].into_iter().flatten().flat_map(|m| m.list(scope).map(|n| n.notes).unwrap_or_default()).collect()
     };
 
-    let (mut pile, mut other_engine) = (Pile::default(), 0);
+    let (mut pile, mut other_engine) = (Pile { all, ..Pile::default() }, 0);
     for note in memories(&Scope::All) {
         pile.add(Source::Memory { scope: Scope::All, note }, agents.clone());
     }

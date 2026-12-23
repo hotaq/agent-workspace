@@ -41,6 +41,8 @@ fn stay_on_app_page<R: Runtime>() -> tauri::plugin::TauriPlugin<R> {
 
 fn with_commands<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
     builder
+        // S34: the Links run and its result, in memory only
+        .manage(std::sync::Arc::new(links::session::Links::default()))
         // Links in answers open in the browser only when the screen asks (S6); scope: capabilities/main.json.
         // The plugin's own click script is off: it would open any link, not only the ones the screen checked.
         .plugin(tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build())
@@ -120,6 +122,9 @@ fn with_commands<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
             notes::note_search,
             notes::note_backlinks,
             notes::note_share,
+            links::session::links_view,
+            links::session::links_run,
+            links::session::links_cancel,
             settings::settings_get,
             settings::settings_set,
             engine::claude::admin::mcp_servers_list,
@@ -210,6 +215,9 @@ pub fn run() {
             }
         }
         tauri::RunEvent::Exit => {
+            if let Some(links) = app.try_state::<std::sync::Arc<links::session::Links>>() {
+                links.cancel(); // S34: and no Links run
+            }
             if let Some(chats) = app.try_state::<std::sync::Arc<chat::Chats>>() {
                 chats.close(); // never leave Codex running after the app
             }

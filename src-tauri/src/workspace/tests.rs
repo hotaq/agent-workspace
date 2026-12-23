@@ -85,6 +85,52 @@ fn the_folder_process_turns_codexs_own_barrier_on() {
     assert_eq!(FEATURES_OFF.len(), FEATURES_OFF.iter().collect::<HashSet<_>>().len(), "no feature twice");
 }
 
+/// I88: what configures or instructs other agents is kept from Codex's commands, at any depth and in any case
+#[test]
+fn i88_the_profile_keeps_agent_files_from_commands() {
+    let args = folder_args(&deny(), &Mcp::default()).join(" ");
+    for rule in [
+        // other agents' settings: neither read nor written
+        r#"".claude"="deny""#, r#""**/.[cC][lL][aA][uU][dD][eE]"="deny""#, r#""**/.[cC][lL][aA][uU][dD][eE]/**"="deny""#,
+        r#"".mcp.json"="deny""#, r#""**/.[mM][cC][pP].[jJ]{s,S,ſ}[oO][nN]"="deny""#,
+        r#"".codex"="deny""#, r#""**/.[cC][oO][dD][eE][xX]/**"="deny""#, r#""**/.[aA][gG][eE][nN][tT]{s,S,ſ}/**"="deny""#,
+        // instruction files and files that run on their own: readable at the top, not writable; denied below
+        r#""AGENTS.md"="read""#, r#""CLAUDE.md"="read""#, r#"".github"="read""#,
+        r#""*/**/[aA][gG][eE][nN][tT]{s,S,ſ}.[mM][dD]"="deny""#, r#""*/**/.[gG][iI][tT][hH][uU][bB]/**"="deny""#,
+    ] {
+        assert!(args.contains(rule), "missing {rule}");
+    }
+    let fs = profile_filesystem(&deny());
+    let roots = fs[":workspace_roots"].as_object().unwrap();
+    for name in PROTECTED_NAMES.iter().chain(&PROTECTED_TREES) {
+        assert!(roots.iter().any(|(path, access)| access == "read" && fold(path) == *name), "{name}");
+    }
+    // a Codex that reports the profile without one of them did not take it
+    for rule in [".claude", "AGENTS.md"] {
+        let mut config = good_config();
+        config["config"]["permissions"][PROFILE]["filesystem"][":workspace_roots"].as_object_mut().unwrap().remove(rule);
+        assert!(check_folder_config(&config, &deny(), Some(&forced())).is_err(), "{rule}");
+    }
+}
+
+/// I88: a permission card cannot open what the profile closed
+#[test]
+fn i88_no_grant_reaches_claude_settings() {
+    let root = Root::new();
+    let g = root.guard();
+    let p = root.project();
+    let check = |name: &str| {
+        let path = p.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        g.check_path(path.to_str().unwrap(), Access::Write).map(|_| ())
+    };
+    for name in [".claude/settings.json", ".Claude/x.json", ".mcp.json", "sub/.MCP.json", "sub/.claude/hooks.sh", ".claude/worktrees/w/.claude/settings.json"] {
+        assert_eq!(check(name), Err("protected"), "{name}");
+    }
+    // a checkout Claude Code keeps there is an ordinary folder
+    assert_eq!(check(".claude/worktrees/w/a.rs"), Ok(()));
+}
+
 #[test]
 fn toml_strings_are_escaped() {
     assert_eq!(toml_str("a\"b\\c\nd\u{7f}"), "\"a\\\"b\\\\c\\u000Ad\\u007F\"");

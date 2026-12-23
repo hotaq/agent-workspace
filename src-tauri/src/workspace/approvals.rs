@@ -765,6 +765,23 @@ mod tests {
         assert_eq!(ask(&a, &root, files(4, &[(&out, "write")]), &HashMap::new()).0, Outcome::Answered);
     }
 
+    /// I88: a Codex chat too asks every time for those files, for a permission request and for apply_patch
+    #[test]
+    fn i88_a_codex_chat_asks_every_time_for_a_file_others_read_or_run() {
+        let root = Root::new();
+        let (a, _) = approvals(CARD_TIMEOUT);
+        let f = root.file("AGENTS.md");
+        let patch = |id: u64| json!({ "id": id, "method": "item/fileChange/requestApproval", "params": { "threadId": "t", "turnId": "u1", "itemId": "f1", "reason": null, "grantRoot": null } });
+        let item = HashMap::from([("f1".to_owned(), json!({ "type": "fileChange", "id": "f1", "changes": [{ "path": f, "kind": { "type": "add" }, "diff": "+x\n" }] }))]);
+        for (what, message, items) in [("patch", patch(1), &item), ("files", files(2, &[(&f, "write")]), &HashMap::new())] {
+            let first = card(ask(&a, &root, message.clone(), items).0);
+            assert_eq!(serde_json::to_value(&first.ask).unwrap()["always"], "agents", "{what}");
+            assert!(a.answer(&first.nonce, 1, Decision::Chat, root.guard()));
+            assert!(matches!(ask(&a, &root, message, items).0, Outcome::Card(_)), "{what}: not remembered");
+            a.forget();
+        }
+    }
+
     /// A card of a Claude write in `root`'s project: `name` written with `shown`
     fn claude_card(a: &Arc<Approvals>, root: &Root, name: &str, shown: crate::engine::approval::Shown) -> Ask {
         let request = Request::Permissions { reason: None, entries: vec![crate::engine::approval::PathAsk { path: root.file(name).to_string_lossy().into_owned(), access: Access::Write }], shown: Some(shown) };

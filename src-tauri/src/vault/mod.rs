@@ -249,6 +249,11 @@ pub struct Vault {
     walks: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
     walk_fails: AtomicBool,
+    /// tests only: every folder listing breaks off before its first name, or gives no file types (as some file systems do)
+    #[cfg(test)]
+    cut_listing: AtomicBool,
+    #[cfg(test)]
+    untyped: AtomicBool,
 }
 
 fn uid() -> u32 {
@@ -618,7 +623,11 @@ impl Vault {
             #[cfg(test)]
             walks: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
-            walk_fails: AtomicBool::new(false) })
+            walk_fails: AtomicBool::new(false),
+            #[cfg(test)]
+            cut_listing: AtomicBool::new(false),
+            #[cfg(test)]
+            untyped: AtomicBool::new(false) })
     }
 
     #[cfg(test)]
@@ -723,7 +732,18 @@ impl Vault {
     /// Folders and files in name order, so what a cap leaves out is the same every time. Hidden names, links, other
     /// owners, files with more than one link and files that are not `<id>.md` are skipped.
     fn walk(&self, dir: &OwnedFd, parts: &mut Vec<String>, w: &mut Walk, cache: &HashMap<String, Arc<Entry>>) -> io::Result<()> {
-        for (name, kind) in names(dir)? {
+        #[allow(unused_mut)]
+        let mut list = names(dir)?;
+        #[cfg(test)]
+        {
+            if self.cut_listing.load(Ordering::Relaxed) {
+                list.clear();
+            }
+            if self.untyped.load(Ordering::Relaxed) {
+                list.iter_mut().for_each(|e| e.1 = libc::DT_UNKNOWN);
+            }
+        }
+        for (name, kind) in list {
             if name.starts_with('.') {
                 continue;
             }

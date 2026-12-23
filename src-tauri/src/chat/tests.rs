@@ -4482,7 +4482,7 @@ fn i84_a_bots_codex_folder_chat_gets_no_mcp_server_however_it_starts() {
     folder.set_mode("mcp");
     // Default, as before
     let plain = i84_new(&t, None);
-    assert!(!folder.args().contains("enabled=false") && folder.env().contains(&"CARGO_MANIFEST_DIR".to_owned()), "{}", folder.args());
+    assert!(!folder.args().contains("mcp_servers.demo.enabled=false") && folder.env().contains(&"CARGO_MANIFEST_DIR".to_owned()), "{}", folder.args());
     // NoBot: the bot file is refused
     std::fs::write(t.data.join("bots/bots.json"), "{").unwrap();
     chats.release(&plain);

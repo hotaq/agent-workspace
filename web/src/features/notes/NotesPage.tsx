@@ -454,10 +454,10 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
       return false;
     }
   };
-  const choose = async () => {
+  const choose = async (ring: boolean) => {
     if (!current) return;
     const folder = current.folder;
-    if (current.shared || (await share(true))) openAccess(folder, false);
+    if (current.shared || (await share(true))) openAccess(folder, ring);
   };
 
   const remove = async (ring: boolean) => {
@@ -620,7 +620,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
       <NoteList
         folders={groups} total={unseen ? undefined : notes.length} current={view.t === "note" ? view.id : undefined} query={query} hits={hits}
         plain={N.unsorted} onQuery={setQuery} onOpen={(id, keyboard) => leaving(() => void openNote(id, keyboard))} onNew={() => leaving(() => beginNew(false))}
-        onFolder={(folder) => leaving(() => openAccess(folder, false))}
+        onFolder={(folder, keyboard) => leaving(() => openAccess(folder, keyboard))}
       />
       {loaded.unread && notes.length > 0 && <div role="status"><p className="nl-note">{N.someUnread}</p></div>}
       {loaded.linked && <div role="status"><p className="nl-note">{N.linked}</p></div>}
@@ -664,13 +664,13 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
         <NoteHead
           folder={item.folder || N.unsorted} where={item.shared ? N.followsFolder : N.notShared} title={item.title} onBack={toList}
           onEdit={open ? () => beginEdit(open, false) : undefined}
-          onAccess={item.folder ? () => openAccess(item.folder, false) : undefined}
+          onAccess={item.folder ? (keyboard) => openAccess(item.folder, keyboard) : undefined}
           onMore={open ? () => { if (menu) setMenu(false); else { setMenu(true); focusSel(".menu .mi", true); } } : undefined}
           menu={menu && open ? <NoteMenu onDelete={() => void remove(false)} onUnshare={item.shared ? () => void share(false) : undefined} /> : undefined}
         />
         {item.shared
           ? <SeenBy seen={item.seenBy} bots={bots} />
-          : <UnsharedBanner who={sees(item.folder)} onChoose={item.folder ? () => void choose() : undefined} />}
+          : <UnsharedBanner who={sees(item.folder)} onChoose={item.folder ? (keyboard) => void choose(keyboard) : undefined} />}
         {ask && <LinkConfirm url={ask} onOpen={() => openUrl(ask)} onCancel={() => setAsk(null)} />}
         {open && <NoteBody><NoteMarkdown text={open.body} notes={links2} onOpen={setAsk} /></NoteBody>}
         {open && links && <Backlinks title={open.title} linked={links.linked} mentions={links.mentions} onOpen={(id, keyboard) => void openNote(id, keyboard)} />}

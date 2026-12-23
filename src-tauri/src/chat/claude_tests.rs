@@ -1637,9 +1637,23 @@ fn a_claude_folder_chat_is_refused_when_the_folder_changes_before_a_send() {
     std::fs::remove_dir_all(&t.folder).unwrap();
     std::os::unix::fs::symlink(&other, &t.folder).unwrap();
     let error = send_claude_sync(&t.chats, &made.chat, "hello").unwrap_err();
-    // Claude never got the message: the screen says it did not start, not that an answer failed
-    assert_eq!(error.kind, "claude_start_failed");
+    // Claude never got the message, and the screen is told it is the folder, not Claude
+    assert_eq!((error.kind, error.why), ("folder_refused", Some("symlink")));
     assert!(t.chats.index.get(&made.chat).unwrap().is_none(), "nothing is recorded for a chat that was refused");
+}
+
+#[test]
+fn a_claude_folder_chat_whose_parent_folder_became_a_link_says_it_is_the_folder() {
+    let t = FolderSetup::new("parent-moved", serde_json::json!([]));
+    let inner = t.folder.join("inner");
+    std::fs::create_dir(&inner).unwrap();
+    let made = t.chats.new_claude_folder_chat(&inner, t.chats.epoch(), Some("claude-haiku-5-5"), |_| {}).unwrap();
+    let moved = t.data.join("moved");
+    std::fs::rename(&t.folder, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &t.folder).unwrap();
+    let error = send_claude_sync(&t.chats, &made.chat, "hello").unwrap_err();
+    assert_eq!((error.kind, error.why), ("folder_refused", Some("cannot_check")));
+    assert!(t.chats.index.get(&made.chat).unwrap().is_none());
 }
 
 #[test]

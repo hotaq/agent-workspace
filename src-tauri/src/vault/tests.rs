@@ -1164,6 +1164,27 @@ fn a_folder_listing_that_breaks_off_does_not_mean_its_notes_are_deleted() {
 }
 
 #[test]
+fn a_folder_listing_that_breaks_off_makes_no_second_folder() {
+    use std::sync::atomic::Ordering;
+    let d = Data::new();
+    let v = d.vault();
+    put(&d.notes().join("Work"), ID_A, &doc("Plan", "", "x"));
+    v.reindex().unwrap();
+    let folders = || fs::read_dir(d.notes()).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).filter(|n| !n.starts_with('.')).collect::<Vec<_>>();
+    v.delete(ID_A).unwrap();
+    v.cut_listing.store(true, Ordering::Relaxed);
+    // "work" may be on disk already under another spelling: nothing is made or written
+    assert_eq!(v.create("work", "New", &[], "x").map(|_| ()), Err(VaultError::Unsafe));
+    assert_eq!(v.restore(ID_A).map(|_| ()), Err(VaultError::Unsafe));
+    assert_eq!(folders(), ["Work"]);
+    // the folder can be read to its end again: both work, in the folder that is there
+    v.cut_listing.store(false, Ordering::Relaxed);
+    assert!(v.restore(ID_A).is_ok());
+    assert!(v.create("work", "New", &[], "x").is_ok());
+    assert_eq!(folders(), ["Work"]);
+}
+
+#[test]
 fn without_file_types_from_the_file_system_folders_and_links_are_still_told_apart() {
     use std::sync::atomic::Ordering;
     let start = || {

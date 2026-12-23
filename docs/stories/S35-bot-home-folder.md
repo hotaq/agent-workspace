@@ -44,6 +44,7 @@ Owner's words (2026-12-23): "ให้บอตทุกตัวมีโฟล
 - [ ] A bot in its own folder starts none of the owner's MCP servers, whether the bot chose them or not (I84 is merged first).
 - [ ] A chat made in a bot's folder that could not be tied to its bot, and could not be removed, gets no MCP server or does not open.
 - [ ] Tests and test apps never touch the real `~/Thoth`: a debug build takes the root from `THOTH_DEV_BOT_ROOT`, and with no value it makes no folder at all. A release build does not have the variable.
+- [ ] Test rule: try the app only as a debug build with `THOTH_DEV_BOT_ROOT` set. A release build takes the home folder from the system account, not from `HOME`, so it writes the real `~/Thoth` even under a made-up `HOME`. A release build is for the owner's own trial only.
 
 ### Default (PR 2)
 - [ ] Default is text only today when it has no folder. With its own folder it becomes a folder chat: it can edit files and run commands there, and it gets the owner's MCP servers, which ask before a tool is used. The change log and the screen say so.
@@ -92,6 +93,7 @@ Owner's words (2026-12-23): "ให้บอตทุกตัวมีโฟล
 - F4: warn when a project folder is `~/Thoth`, `~/Thoth/Bots` or another bot's folder.
 - F5: `THOTH_DEV_BOT_ROOT` must be a full path that passes the guard, with a test that a release build does not contain the name.
 - F6: Claude refuses a folder on a disk that tells upper and lower case apart; the screen needs a reason for it.
+- F7, known limit: in a Codex chat's folder, commands are kept from `.env` files, `*.env.*` files and folders named like that. A folder named `.env` or `real.env` is not covered, because `.env/` is often a Python virtual environment.
 
 ## Tasks
 

@@ -1,6 +1,7 @@
 // What the screen needs from Tauri (S3 commands and events) and the copy for each error kind (spec.md 5; words in copy.ts).
 import { type GroupKey, T } from "../../copy/strings.ts";
 import { B } from "../../copy/bots.ts";
+import { refusedWhy } from "../folder/folder.ts";
 import type { ActivityPayload } from "../folder/folder.ts";
 
 /** `chat_*` commands reject with this (S3 `ErrorPayload`); `message` is English for logs and never shown.
@@ -126,6 +127,8 @@ export function errorCopy(kind: string, opening = false, why?: string, path?: st
   }
   // other kinds (timeout, Codex stopped, …) while opening: the chat is still on this Mac; try again
   if (opening) return { title: E.openTitle, body: OPEN_AGAIN, action: "start", label: E.retry };
+  // I93: the folder is checked before every message; the text was not sent, and it is not Codex that is broken
+  if (kind === "folder_refused") return { title: E.folderGoneTitle, body: E.folderGone(refusedWhy({ kind, why })), action: "resend", label: E.resend };
   if (kind === "context_lost") return { ...T.claude.closed.lost, action: "none" };
   if (kind === "claude_stop_failed") return { ...T.claude.closed.stopfail, action: "none" };
   if (kind === "claude_start_failed") return { ...T.claude.startFailedCard, action: "resend", label: E.resend };

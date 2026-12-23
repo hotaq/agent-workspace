@@ -39,6 +39,8 @@ export type Turn = {
   state: TurnState;
   /** Error kind, when `state` is "error" */
   kind?: string;
+  /** `folder_refused`: which rule refused the folder */
+  why?: string;
   /** The error's action was used (it shows once) */
   used?: boolean;
   sentAt: number;
@@ -661,7 +663,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
         }
       } else {
         if (kind === "text_too_long" && boxState.current.text === "" && !queuedBack) backToBox(you, id, 0);
-        update((t) => ({ ...t, state: "error", kind, used: queuedBack }));
+        update((t) => ({ ...t, state: "error", kind, why: outcome.error?.why, used: queuedBack }));
       }
     }
     setPhase("ready");
@@ -1826,7 +1828,7 @@ const TurnView = memo(function TurnView({ turn: t, claude = false, latest, now, 
         {t.state === "waiting" && !card && <p className="wait" role="status">{waitingText(now - t.sentAt)}</p>}
         {t.state === "stopped" && <p className="after">{text.trim() !== "" ? T.stoppedKept : T.stopped}</p>}
         {t.state === "unsaved" && <p className="after">{NOT_SAVED}</p>}
-        {t.state === "error" && <ErrorBox kind={t.kind ?? "internal"} used={t.used} canAct={canAct} onAct={() => onAct(t)} />}
+        {t.state === "error" && <ErrorBox kind={t.kind ?? "internal"} why={t.why} used={t.used} canAct={canAct} onAct={() => onAct(t)} />}
       </>
     );
   }

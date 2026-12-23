@@ -77,7 +77,7 @@ fn the_folder_process_turns_codexs_own_barrier_on() {
     assert!(args.contains("approval_policy={granular={sandbox_approval=false, rules=false, skill_approval=false, request_permissions=true, mcp_elicitations=true}}"));
     assert!(args.contains("default_permissions=\"aw_folder\""));
     assert!(args.contains(r#""/Users/a/.ssh"="deny""#) && args.contains(r#""/Users/a/we\"ird"="deny""#));
-    assert!(args.contains(r#"":workspace_roots"={"."="write", "**.env"="deny", "**.env.*"="deny", "#));
+    assert!(args.contains(r#"":workspace_roots"={"."="write", "**.env"="deny", "**.env.*"="deny", "**.env.*/**"="deny", "#));
     assert!(args.contains("network={enabled=false}"));
     assert!(args.contains("mcp_servers.demo.default_tools_approval_mode=\"prompt\""));
     assert!(args.contains("mcp_servers.demo.tools.echo.approval_mode=\"prompt\""), "a tool's own mode wins over the default");
@@ -166,6 +166,24 @@ fn the_profile_has_no_glob_that_stops_folder_moves() {
     assert!(!profile_toml(&deny()).contains("**/"));
 }
 
+/// I102: Codex reads a deny path with these as a pattern, so it would not keep that path: no Codex folder chat
+#[cfg(unix)]
+#[test]
+fn i102_a_private_folder_named_like_a_pattern_keeps_codex_out_of_folders() {
+    for c in ['[', ']', '*', '?'] {
+        let (root, fake) = (Root::new(), FolderFake::new("ok"));
+        let real = root.0.join(format!("k{c}1"));
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::remove_dir(root.0.join("home/.ssh")).unwrap();
+        std::os::unix::fs::symlink(&real, root.0.join("home/.ssh")).unwrap();
+        let ws = root.workspace(&fake);
+        let refused = ws.new_chat_in(&root.project(), Arc::default(), SHORT, &StartHandle::default(), |_| String::new()).map(drop);
+        assert!(matches!(&refused, Err(CodexError::FolderRefused(why)) if why.code() == "private_name"), "{c}: {refused:?}");
+        assert!(fake.requests("thread/start").is_empty(), "{c}");
+        fake.assert_none_running();
+    }
+}
+
 /// The real Codex takes the profile and enforces it, offline: `codex sandbox` with a temporary home, no sign-in, no
 /// model. Run it before changing `CODEX_VERSION`: `cargo test real_codex_sandbox -- --ignored`.
 #[cfg(target_os = "macos")]
@@ -206,7 +224,7 @@ fn real_codex_sandbox_enforces_the_folder_profile() {
             .expect("codex on PATH");
         out.status.success()
     };
-    let env = "mkdir -p sub/a; echo s > .env; echo s > sub/a/.env; echo s > sub/x.env";
+    let env = "mkdir -p sub/a sub/.env.d; echo s > .env; echo s > sub/a/.env; echo s > sub/x.env; echo s > sub/.env.d/k";
     let agent = "mkdir -p sub/.claude; echo a > sub/.claude/s; echo a > sub/AGENTS.md";
     let git = "git init -q .; git init -q sub/n";
     let linked = "mkdir npm docs; echo s > npm/npmrc; echo a > docs/rules.md; ln -s docs/rules.md AGENTS.md";
@@ -217,6 +235,9 @@ fn real_codex_sandbox_enforces_the_folder_profile() {
         (env, "cat sub/a/.env"),
         (env, "cat sub/x.env"),
         (env, "mv sub s && cat s/a/.env"),
+        (env, "cat sub/.env.d/k"),
+        (env, "echo x > sub/.env.d/new"),
+        (env, "mv sub s && cat s/.env.d/k"),
         ("mkdir sub", "echo x > sub/new.env"),
         (":", "mkdir .claude"),
         ("mkdir -p sub/a", "mkdir sub/a/.Codex"),

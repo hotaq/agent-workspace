@@ -199,6 +199,7 @@ describe("cards (folder.ts)", () => {
     expect(refusedText("/Users/x/link", { kind: "folder_refused", why: "symlink" })).toBe(`link (/Users/x/link). ${T.folder.why.symlink}`);
     expect(refusedText("/Users/x/.ssh", { kind: "folder_refused", why: "hidden_home" })).toBe(`.ssh (/Users/x/.ssh). ${T.folder.why.hidden_home}`);
     expect(refusedText("/x", { kind: "folder_refused", why: "toString" })).toBe(`x (/x). ${T.folder.why.other}`);
+    expect(refusedText("/x", { kind: "folder_refused", why: "private_name" })).toBe("x (/x). Codex can’t start here: a private folder in your home folder has a name Thoth can’t protect."); // I102
     expect(refusedText("/x", { kind: "folder_refused", why: "system" }, "codex", "/Users/x/old")).toBe(`x (/x). ${T.folder.why.system} ${T.folder.still("old")}`); // the chip stays on the old folder
     expect(refusedText("/x", { kind: "timeout" })).toBe(`x (/x). ${T.folder.why.other}`);
   });
@@ -612,6 +613,16 @@ describe("a folder chat's turn", () => {
     // a late end of the first turn still goes to the first turn
     await tauri.emit(ACTIVITY, { ...cmd("completed", { command: "npm test", exitCode: 0, output: "ok\n" }, "completed"), turn: 1 });
     expect(lines().map((l) => l[1])).toEqual(["done", "failed"]);
+  });
+
+  test("I93: a send refused because of the chat's folder says so and why, and can be sent again", async () => {
+    await folderChat();
+    await send("go");
+    await tauri.reject("chat_send", "folder_refused", { why: "symlink" });
+    expect($(".err h2")!.textContent).toBe(T.error.folderGoneTitle);
+    expect($(".err p")!.textContent).toBe(T.error.folderGone(T.folder.why.symlink));
+    await click($(".err button"));
+    expect(tauri.last("chat_send")).toMatchObject({ text: "go" });
   });
 
   test("a turn that ends with a card still there: the card closes as not needed", async () => {

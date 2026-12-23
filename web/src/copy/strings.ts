@@ -136,6 +136,8 @@ export const T = {
     unsafe: "Codex refused this app’s safe settings for this chat.",
     /** S10: a saved folder chat whose folder no longer passes (moved, now a link, …): the folder first, then why (UX/UI) */
     folderRefused: (why: string, path: string) => `This chat’s work folder ${path} can’t be used now. ${why} Fix the folder, then click Try again.`,
+    folderGoneTitle: "This chat’s folder can’t be used",
+    folderGone: (why: string) => `Your message was not sent. ${why} Fix the folder, then send again.`,
   },
 
   // the chat list (S8)
@@ -309,6 +311,7 @@ export const T = {
       app_data: "The app’s data folders, their parents and their subfolders can’t be used.",
       temporary: "System temporary folders can’t be used.",
       system: "System folders can’t be used.",
+      private_name: "Codex can’t start here: a private folder in your home folder has a name Thoth can’t protect.",
       other: "Codex couldn’t start in this folder.",
       otherClaude: "Claude couldn’t start in this folder.",
       case_sensitive: "This disk treats capital and small letters as different names, so Claude can’t work here. Choose a folder on the Mac’s main disk.",

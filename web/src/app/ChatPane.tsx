@@ -330,6 +330,8 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
   /** The chat has no folder yet and its first message will take Default's own */
   const waitsHome = !!defaultHome && newChat && folderKnown && folder === null && !noHome && !skipped && !!dflt && !dflt.skipped;
   const notUsed = folder !== null ? null : skipped ?? (defaultHome && newChat && !noHome ? dflt?.skipped : null) ?? null;
+  /** Default's new chat before `default_folder` answers: the screen does not call it text only, nor offer a chip that says No folder */
+  const homeUnknown = !!defaultHome && newChat && folder === null && !noHome && !skipped && dflt === undefined && (phase === "starting" || phase === "ready");
   /** How the empty chat names where it works */
   const workIn = folder !== null ? (isOwn(folder) ? tilde(folder) : baseName(folder)) : !waitsHome ? null : dflt?.path ? tilde(dflt.path) : T.folder.own.place;
   const later = waitsHome && !dflt?.path ? T.folder.own.later : undefined;
@@ -1745,11 +1747,11 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
             {claudeStartError === "failed" && <p role="alert">{T.claude.startFailed}</p>}
             {backError !== null && <p role="alert">{backError}</p>}
             {compactState === "running" && <p className="compacted" role="status"><span className="spin-s" aria-hidden="true" />{T.compacting}</p>}
-            {!signIn && claude && (opening === undefined || phase === "ready") && <ClaudeEmpty folder={workIn} later={later} />}
+            {!signIn && claude && (opening === undefined || phase === "ready") && <ClaudeEmpty folder={workIn} later={later} unknown={homeUnknown} />}
             {!signIn && !claude && (phase === "ready" || working) && (
               <>
                 <h2>{T.emptyTitle}</h2>
-                <p>{workIn !== null ? T.folder.emptyFolder(workIn) : T.emptyTextOnly}</p>
+                {!homeUnknown && <p>{workIn !== null ? T.folder.emptyFolder(workIn) : T.emptyTextOnly}</p>}
                 {defaultHome && workIn !== null && <p>{later ? `${T.folder.own.mcp} ${later}` : T.folder.own.mcp}</p>}
                 <p>{T.emptySaved}</p>
               </>
@@ -1798,7 +1800,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
             </button>
           </div>
         )}
-        {(folderKnown || (phase === "start_error" && opening === undefined)) && (
+        {(folderKnown || (phase === "start_error" && opening === undefined)) && !homeUnknown && (
           <FolderChip provider={claude ? T.engine.claude : T.engine.codex} folder={folder} known={bot?.folder ?? knownFolder ?? ownPath} {...(bot?.folder && { note: B.botFolder(bot.name) })} own={ownPath} home={defaultHome && newChat && dflt && !dflt.skipped && !skipped ? { path: dflt.path ?? null, checked: waitsHome } : null} fixed={opening !== undefined || turns.length > 0 || pending !== null} busy={refolding} error={folderErr} onPick={onPick} onMemory={claude ? undefined : onMemory} after={<McpChip list={mcp} />} />
         )}
         <div className={canType ? "box" : "box off"}>

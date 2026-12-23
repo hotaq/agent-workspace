@@ -41,7 +41,7 @@ export const BS = {
   change: "Change",
   useOwn: "Use bot’s folder",
   mcp: "MCP servers",
-  mcpClaude: "Servers this bot can use in folder chats. It asks before every tool call.",
+  mcpClaude: "Servers this bot can use in a project folder you choose. They stay off in the bot’s own folder. It asks before every tool call.",
   mcpCodex: "Codex bots can’t use servers yet. These apply if you switch it to Claude.",
   mcpNone: "No servers yet. Add them in Settings.",
   mcpOff: "Off in Settings",

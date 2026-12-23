@@ -148,7 +148,7 @@ export function scopedApi(api: Api, pane: { chat: string | null; folder?: string
         return api.invoke<{ chat: string; folder?: string }>("chat_new", { engine: "claude", model: args?.model, ...(folder !== null ? { folder } : {}), ...(own ? { ownFolder: true } : {}), ...bot, ...swap }).then((r) => {
           const old = pane.chat;
           pane.chat = r.chat;
-          pane.folder = folder;
+          pane.folder = own ? r.folder ?? null : folder;
           made(r.chat, old, true);
           return r as T;
         });

@@ -804,6 +804,15 @@ describe("scopedApi (S10)", () => {
   });
 });
 
+describe("S35: a Claude chat switched to the bot's own folder", () => {
+  test("the pane keeps the folder Rust answered, not text only", async () => {
+    const api: Api = { invoke: async <T,>() => ({ chat: "n1", folder: "/Users/x/Thoth/Bots/B" }) as T, listen: async () => () => {} };
+    const pane = { chat: "c" as string | null, folder: null as string | null };
+    await scopedApi(api, pane, () => {}).invoke("chat_new_claude", { model: "claude-opus-4-8", swap: true, ownFolder: true });
+    expect(pane.folder).toBe("/Users/x/Thoth/Bots/B");
+  });
+});
+
 describe("placeFolderChats (folder.ts)", () => {
   const r = (chat: string, updatedAt: number) => ({ chat, title: chat, createdAt: updatedAt, updatedAt });
   const f = (chat: string, updatedAt: number) => ({ ...r(chat, updatedAt), folder: "/p" });
@@ -1266,14 +1275,14 @@ describe("steps and text in the order they happened, folded under the reply (S29
 
 describe("S35: Default's own folder", () => {
   const OWN = "/Users/x/Thoth/Bots/Default";
-  async function mountDefault(home: object = {}, start: object = {}) {
+  async function mountDefault(home: object | "waiting" = {}, start: object = {}) {
     tauri = fake();
     host = document.createElement("div");
     document.body.append(host);
     root = createRoot(host);
     await act(async () => root.render(<ChatPane api={tauri.api} defaultHome={{}} />));
     await tauri.resolve("chat_start", { chat: "c", loaded: false, turns: [], lastTurn: 0, ...start });
-    await tauri.resolve("default_folder", home);
+    if (home !== "waiting") await tauri.resolve("default_folder", home);
   }
   const blank = () => $("main .blank")!.textContent!;
   const chip = () => $<HTMLButtonElement>("button.folder")!;
@@ -1285,6 +1294,15 @@ describe("S35: Default's own folder", () => {
     expect(blank()).toContain(T.folder.emptyFolder(T.folder.own.place));
     expect(blank()).toContain(`${T.folder.own.mcp} ${T.folder.own.later}`);
     expect([tauri.count("chat_refolder"), tauri.count("chat_send"), tauri.count("chat_mcp_servers")]).toEqual([0, 0, 0]);
+  });
+
+  test.each([["codex", T.emptyTextOnly], ["claude", T.claude.emptyTextOnly]])("%s: until default_folder answers, the screen says neither text only nor No folder", async (engine, textOnly) => {
+    await mountDefault("waiting", engine === "claude" ? { engine, model: "claude-opus-4-8" } : {});
+    expect(blank()).not.toContain(textOnly);
+    expect($("button.folder")).toBeNull();
+    await tauri.resolve("default_folder", null); // no folder of its own here: now it is text only
+    expect(blank()).toContain(textOnly);
+    expect(chip().textContent).toContain(T.folder.none);
   });
 
   test("the first message makes the folder, then goes; no full home path is on screen", async () => {

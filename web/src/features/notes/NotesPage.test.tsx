@@ -20,7 +20,7 @@ const BOT = { agent: "default", label: "Default" };
 
 function backend(initial = seed()) {
   const calls: [string, Record<string, unknown>][] = [];
-  const st = { notes: initial, rules: [] as { agent: string; kind: string; target: string; level: string }[], fail: new Map<string, unknown>(), unsafe: false, truncated: false, next: 100, gone: null as N | null };
+  const st = { notes: initial, rules: [] as { agent: string; kind: string; target: string; level: string }[], fail: new Map<string, unknown>(), unsafe: false, truncated: false, unread: false, next: 100, gone: null as N | null };
   const summary = (n: N) => ({ id: n.id, folder: n.folder, title: n.title, tags: n.tags, size: n.body.length, rev: String(n.rev) });
   const level = (n: N) => st.rules.find((r) => r.kind === "folder" && r.target === n.folder)?.level;
   const item = (n: N) => ({ ...summary(n), shared: n.shared, flagged: false, seenBy: n.shared && level(n) ? [{ agent: "default", level: level(n) }] : [] });
@@ -31,7 +31,7 @@ function backend(initial = seed()) {
       if (st.fail.has(cmd)) throw st.fail.get(cmd);
       const find = () => st.notes.find((n) => n.id === args.id)!;
       switch (cmd) {
-        case "note_list": return { notes: st.notes.map(item), bots: [BOT], bytes: 1, limit: 1000, truncated: st.truncated, accessUnsafe: st.unsafe } as T;
+        case "note_list": return { notes: st.notes.map(item), bots: [BOT], bytes: 1, limit: 1000, truncated: st.truncated, unread: st.unread, accessUnsafe: st.unsafe } as T;
         case "access_get": return { bots: [BOT], rules: st.rules, accessUnsafe: st.unsafe } as T;
         case "note_get": return { ...item(find()), body: find().body } as T;
         case "note_backlinks": return { linked: [], mentions: [] } as T;
@@ -1320,5 +1320,64 @@ describe("a draft for an older version of the note (#183 I4)", () => {
     expect($$(".note-banner.bad[role=alert]").map((e) => e.textContent)).toEqual([`${WORDS.shelfFull(SHELF_MAX)}${WORDS.discardChanges}`]);
     expect(shelf.drafts.get("stale:d")?.text).toBe("my draft");
     expect(shelf.drafts.size).toBe(SHELF_MAX + 1);
+  });
+});
+
+describe("levels, an unread folder, and the way back", () => {
+  test("a subcategory shows the level its category really gives, and nothing lower can be chosen", async () => {
+    const b = backend(seed().map((n) => (n.id === "d" ? { ...n, folder: "demo-app/deep", shared: true } : n)));
+    b.st.rules = [{ agent: "default", kind: "folder", target: "demo-app", level: "relevant" }];
+    await mount(b.api);
+    await click(btn(WORDS.whoSees("demo-app/deep")));
+    await flush();
+    const level = (word: string) => $$<HTMLButtonElement>(".lvl button").find((x) => x.textContent === word)!;
+    expect(level("When relevant").getAttribute("aria-pressed")).toBe("true");
+    expect(level("Never").getAttribute("aria-pressed")).toBe("false");
+    expect(level("Never").disabled).toBe(true);
+    expect(level("Always").disabled).toBe(false);
+    expect($(".tbl small")!.textContent).toBe("When relevant, from demo-app. To lower it, change demo-app.");
+  });
+
+  test("no rows because a folder can't be seen: it says so instead of looking like no notes, and Try again reads again", async () => {
+    const b = backend([]);
+    b.st.unread = true;
+    await mount(b.api);
+    expect($(".notes-empty")).toBeNull();
+    expect($(".nl [role=alert]")!.textContent).toContain("The Notes folder can’t be read right now.");
+    expect($(".nl")!.textContent).not.toContain(WORDS.count(0));
+    b.st.unread = false;
+    b.st.notes = seed();
+    await click(btn("Try again"));
+    await flush();
+    expect(b.last("note_list")).toEqual({ refresh: true });
+    expect($$(".nrow")).toHaveLength(3);
+    expect($(".nl [role=alert]")).toBeNull();
+  });
+
+  test("Back from a note puts the focus on its row", async () => {
+    const b = backend();
+    await mount(b.api);
+    await open("Test commands");
+    await click(btn("All notes"));
+    await flush();
+    expect(document.activeElement?.textContent).toContain("Test commands");
+    expect(document.activeElement?.classList.contains("nrow")).toBe(true);
+  });
+
+  test("a delete that failed and then worked leaves no old error beside Undo", async () => {
+    const b = backend();
+    await mount(b.api);
+    await open("Test commands");
+    b.st.fail.set("note_delete", { kind: "note_io", message: "x" });
+    await click(btn("More for this note"));
+    await click(btn("Delete note"));
+    await flush();
+    expect($(".note-banner.bad")).not.toBeNull();
+    b.st.fail.delete("note_delete");
+    await click(btn("More for this note"));
+    await click(btn("Delete note"));
+    await flush();
+    expect($(".note-gone")).not.toBeNull();
+    expect($(".note-banner.bad")).toBeNull();
   });
 });

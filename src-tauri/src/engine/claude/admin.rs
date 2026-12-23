@@ -116,6 +116,7 @@ fn error(kind: &'static str) -> ErrorPayload {
         "program_missing" => "there is no program at this path",
         "program_unsafe" => "the program can be changed by others",
         "program_shell" => "a shell is not a server",
+        "program_in_bot_folder" => "the program or a file is in a bot's folder or above them",
         "var_not_allowed" => "the variable is not passed to servers",
         "too_many" => "there are too many servers",
         "declined" => "the owner did not confirm",
@@ -208,6 +209,12 @@ impl McpAdmin {
         Self { bots, settings, data, confirm, gate: Mutex::new(()), removed: Mutex::new(BTreeMap::new()), guard: (MIN_READ, COOL_OFF), refused: Mutex::new(None) }
     }
 
+    /// S35: where this app makes bot folders, to say which entry reaches them
+    pub fn with_bot_home(mut self, home: Option<PathBuf>) -> Self {
+        self.bots = self.bots.with_home(home);
+        self
+    }
+
     /// Other times for the dialog guard (tests, whose confirmation answers at once)
     #[cfg(test)]
     pub(super) fn with_guard(mut self, min_read: Duration, cool_off: Duration) -> Self {
@@ -274,6 +281,8 @@ impl McpAdmin {
                 let (status, why) = match servers::parse_one(name, entry) {
                     Err(_) => ("failed", Some("other")),
                     Ok(c) if c.off => ("off", None),
+                    // said from the entry itself: no chat has to try the server first
+                    Ok(c) if servers::reaches_bots(&c, Some(&self.bots)) => ("failed", Some("bot_folder")),
                     Ok(_) => match board::live(name) {
                         Some(Live::Running) => ("running", None),
                         Some(Live::Failed(kind)) => ("failed", Some(kind)),
@@ -369,6 +378,9 @@ impl McpAdmin {
             "a variable name is not allowed" => error("var_not_allowed"),
             _ => error("other"),
         })?;
+        if servers::reaches_bots(&config, Some(&self.bots)) {
+            return Err(error("program_in_bot_folder"));
+        }
         let line = std::iter::once(config.command.to_string_lossy().into_owned()).chain(config.args.iter().map(|a| shown(a))).collect::<Vec<_>>().join(" ");
         let files = config.files.iter().map(|f| f.to_string_lossy().into_owned()).collect::<Vec<_>>();
         // the whole line, also a command and arguments an edit keeps: what the dialog shows is what runs (Security I46)
@@ -1040,6 +1052,54 @@ mod tests {
         let text = serde_json::to_string(&info).unwrap();
         assert_eq!(text, r#"[{"name":"TOKEN","set":true},{"name":"EMPTY","set":false}]"#);
         assert_eq!(kind(t.admin.edit_info("ghost").map(|_| Vec::new())), "other");
+    }
+
+    /// A program or a file kept in a bot's folder: not added, and one already on the list says why it is not used
+    #[test]
+    fn a_server_kept_in_a_bots_folder_is_refused_and_the_list_says_why() {
+        let t = T::new();
+        let folder = t.dir().join("Thoth/Bots/Maker");
+        std::fs::create_dir_all(&folder).unwrap();
+        let program = folder.join("server");
+        std::fs::copy("/usr/bin/true", &program).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let program = program.to_string_lossy().into_owned();
+        let mut i = t.input("notes");
+        i.program = Some(program.clone());
+        assert_eq!(kind(t.admin.save(i)), "program_in_bot_folder");
+        assert!(t.asked.lock().unwrap().is_empty() && t.names().is_empty() && !t.secret_file("notes").exists(), "nothing asked or written");
+        t.settings
+            .mcp_edit(|l| {
+                l.insert("a-program".into(), json!({"command": program}));
+                l.insert("b-file".into(), json!({"command": PROGRAM, "files": [folder]}));
+                l.insert("c-off".into(), json!({"command": program, "off": true}));
+                l.insert("d-ordinary".into(), json!({"command": PROGRAM, "files": ["/usr/share"]}));
+                Ok(())
+            })
+            .unwrap();
+        let said: Vec<_> = t.admin.list().into_iter().map(|s| (s.status, s.why)).collect();
+        assert_eq!(said, [("failed", Some("bot_folder")), ("failed", Some("bot_folder")), ("off", None), ("on", None)]);
+        // the folder that holds `Thoth/Bots`, by where this app makes it
+        std::fs::create_dir_all(t.dir().join("Thoth/tools")).unwrap();
+        let home = t.dir().to_path_buf();
+        let admin = McpAdmin::new(t.settings.clone(), home.clone(), t.admin.confirm.clone()).with_bot_home(Some(home.clone()));
+        t.settings
+            .mcp_edit(|l| {
+                l.clear();
+                l.insert("a-thoth".into(), json!({"command": PROGRAM, "files": [home.join("Thoth")]}));
+                l.insert("b-tools".into(), json!({"command": PROGRAM, "files": [home.join("Thoth/tools")]}));
+                Ok(())
+            })
+            .unwrap();
+        let before = t.settings.mcp_servers();
+        let said: Vec<_> = admin.list().into_iter().map(|s| (s.status, s.why)).collect();
+        assert_eq!(said, [("failed", Some("bot_folder")), ("on", None)]);
+        assert_eq!(t.settings.mcp_servers(), before, "a saved entry is said, not changed");
+        t.settings.mcp_edit(|l| { l.insert("b-file".into(), json!({"command": PROGRAM, "files": [folder]})); Ok(()) }).unwrap();
+        // an edit cannot keep such a file
+        let mut i = t.input("b-file");
+        i.edit = Some("b-file".into());
+        assert_eq!(kind(t.admin.save(i)), "program_in_bot_folder");
     }
 
     #[test]

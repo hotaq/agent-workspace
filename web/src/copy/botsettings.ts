@@ -45,7 +45,7 @@ export const BS = {
   mcpCodex: "Codex bots can’t use servers yet. These apply if you switch it to Claude.",
   mcpNone: "No servers yet. Add them in Settings.",
   mcpOff: "Off in Settings",
-  usedBy: (names: string[]) => `With Claude in project folders: ${named(names)}`,
+  usedBy: (names: string[]) => `With Claude: ${named(names)}`,
   use: (server: string) => `Use ${server}`,
   saved: "Saved",
   failed: "Couldn’t save this change. Try again.",

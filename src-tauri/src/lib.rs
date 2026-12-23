@@ -175,7 +175,7 @@ pub fn app<R: Runtime>(builder: tauri::Builder<R>, codex: &str) -> tauri::Builde
             use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
             handle.dialog().message(ask.body.as_str()).title(ask.title.as_str()).kind(MessageDialogKind::Warning).buttons(MessageDialogButtons::OkCancelCustom(ask.ok.into(), "Cancel".into())).blocking_show()
         });
-        let admin = std::sync::Arc::new(engine::claude::admin::McpAdmin::new(settings, data.clone(), confirm));
+        let admin = std::sync::Arc::new(engine::claude::admin::McpAdmin::new(settings, data.clone(), confirm).with_bot_home(bot_home()));
         app.manage(admin); // its start-up sweep runs in `run` (never in a test's mock app, whose data folder is the real app's)
         Ok(())
     })

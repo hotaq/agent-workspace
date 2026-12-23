@@ -108,6 +108,18 @@ impl Bots {
         in_bot_folders(folder) || self.bots_folder().is_some_and(|b| b.ancestors().any(|a| folded(a) == folded(folder)))
     }
 
+    /// Whether `path` is the real `Thoth/Bots`, is in it, or is a folder above it (also where a link of it leads): what can
+    /// be read or written there reaches the bots' folders
+    pub(crate) fn reaches_bot_folders(&self, path: &Path) -> bool {
+        let Some(bots) = self.bots_folder() else { return false };
+        let path = PathBuf::from(folded(path));
+        let real = std::fs::canonicalize(&bots).ok();
+        std::iter::once(bots).chain(real).any(|b| {
+            let b = PathBuf::from(folded(&b));
+            b.starts_with(&path) || path.starts_with(&b)
+        })
+    }
+
     /// `homes.json`, checked at each read; a missing file is empty
     pub(crate) fn homes(&self) -> Result<BTreeMap<String, String>, BotsError> {
         let Some(parent) = self.bots_folder() else { return Ok(BTreeMap::new()) };

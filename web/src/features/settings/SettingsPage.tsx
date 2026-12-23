@@ -27,7 +27,7 @@ const kindOf = (e: unknown) => (typeof e === "object" && e !== null && "kind" in
 /** The field an error belongs under; everything else goes above the buttons */
 const place = (kind: string): McpErrors =>
   kind === "name_invalid" || kind === "name_reserved" || kind === "name_taken" ? { name: kind }
-    : kind === "program_missing" || kind === "program_unsafe" || kind === "program_shell" ? { target: kind }
+    : kind === "program_missing" || kind === "program_unsafe" || kind === "program_shell" || kind === "program_in_bot_folder" ? { target: kind }
       : { form: kind };
 
 export function SettingsPage({ api, toolbar, behind, onClose }: {

@@ -317,6 +317,8 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
   const newChat = opening === undefined && turns.length === 0;
   const ownPath = (defaultHome ? defaultHome.path ?? dflt?.path : bot?.ownFolder) ?? madeOwn;
   const isOwn = (f: string | null) => f !== null && (f === ownPath || f === madeOwn);
+  // S35: a Default chat in a folder of Thoth/Bots that is not its own gets no servers (`owners_servers`), so no line says it does
+  const serversLine = !!defaultHome && (isOwn(folder) || folder === null || !/\/thoth\/bots(\/|$)/i.test(folder));
   const askHome = !!defaultHome && newChat && folderKnown && folder === null && !noHome && !skipped && phase === "ready" && !refolding;
   useEffect(() => {
     if (!askHome) return;
@@ -1750,12 +1752,12 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
             {claudeStartError === "failed" && <p role="alert">{T.claude.startFailed}</p>}
             {backError !== null && <p role="alert">{backError}</p>}
             {compactState === "running" && <p className="compacted" role="status"><span className="spin-s" aria-hidden="true" />{T.compacting}</p>}
-            {!signIn && claude && (opening === undefined || phase === "ready") && <ClaudeEmpty folder={workIn} mcp={defaultHome && workIn !== null ? T.folder.own.mcpClaude : undefined} later={later} unknown={homeUnknown} />}
+            {!signIn && claude && (opening === undefined || phase === "ready") && <ClaudeEmpty folder={workIn} mcp={serversLine && workIn !== null ? T.folder.own.mcpClaude : undefined} later={later} unknown={homeUnknown} />}
             {!signIn && !claude && (phase === "ready" || working) && (
               <>
                 <h2>{T.emptyTitle}</h2>
                 {!homeUnknown && <p>{workIn !== null ? T.folder.emptyFolder(workIn) : T.emptyTextOnly}</p>}
-                {defaultHome && workIn !== null && <p>{later ? `${T.folder.own.mcp} ${later}` : T.folder.own.mcp}</p>}
+                {serversLine && workIn !== null && <p>{later ? `${T.folder.own.mcp} ${later}` : T.folder.own.mcp}</p>}
                 <p>{T.emptySaved}</p>
               </>
             )}

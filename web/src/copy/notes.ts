@@ -137,6 +137,8 @@ export const N = {
   copyKept: "Changes apply to new chats only. A note already sent to a chat stays in that chat's history on this Mac until you delete the chat (archiving keeps it).",
   /** opening a note was refused for the folder: nothing was being written */
   openFailed: "The Notes folder can’t be read right now.",
+  /** rows are listed, but something could not be seen */
+  someUnread: "Some notes can’t be read right now.",
   // empty and load error
   emptyTitle: "No notes yet",
   emptyBody: "Write down what your bots should know: how you like answers, project facts, checklists. Link notes with [[ ]]. A new note is hidden from every bot until you choose who sees it.",

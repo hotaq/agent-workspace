@@ -1,5 +1,5 @@
 // Follow-up to the fold (S30), in the real built page (WebKit) with a fake Tauri, sample data only: the note icon sits level with the
-// first line of its text, the small buttons are a 32 px mouse target, and the Memory page's ✎ and × show with no hover at 420 px.
+// first line of its text, the small buttons are a 32 px mouse target, and a Memory row needs no hover.
 import { expect, test } from "@playwright/test";
 import { emit, fakeTauri, settle } from "./fake-tauri.ts";
 
@@ -42,25 +42,36 @@ for (const width of [1200, 420]) {
   });
 }
 
-test("at 420 the Memory page shows ⋯ with no hover; at 1200 it waits for a hover", async ({ page }) => {
-  for (const [width, shown] of [[420, true], [1200, false]] as const) {
+test("a memory row needs no hover, and its panel's buttons are 32 px mouse targets", async ({ page }) => {
+  for (const [width, high] of [[420, 44], [1200, 40]] as const) {
     await fakeTauri(page);
     await page.setViewportSize({ width, height: 600 });
     await page.goto("/");
+    await settle(page, "bot_list", true, { bots: [], pins: [], hidden: 0, broken: [], partial: false });
     await settle(page, "chat_list", true, { chats: [], next: null });
     await settle(page, "chat_new", true, { chat: "new" });
     if (width === 420) await page.getByRole("button", { name: /show sidebar/i }).click();
     await page.getByRole("button", { name: "Memory", exact: true }).click();
+    await settle(page, "memory_folders", true, { folders: [], unreadable: 0, hidden: 0, failed: [] });
     await settle(page, "memory_list", true, { notes: [{ id: "n1", text: "Uses pnpm", updatedAt: 1 }], bytes: 9, limit: 8192 });
-    const edit = page.getByRole("button", { name: "More for this memory" });
-    await expect(edit).toHaveCount(1);
-    await expect(edit).toHaveCSS("opacity", shown ? "1" : "0");
-    const b = (await edit.boundingBox())!;
-    expect(b.width).toBe(28);
-    const at = (dx: number, dy: number) => edit.evaluate((el, [x, y]) => document.elementFromPoint(x!, y!) === el, [b.x + b.width / 2 + dx, b.y + b.height / 2 + dy]);
-    if (shown) {
-      expect(await at(0, 15)).toBe(true); // 32 px target
-      expect(await at(15, 0)).toBe(true);
+    await settle(page, "memory_model_list", true, { notes: [], bytes: 0, limit: 8192 });
+    const row = page.locator(".mem-row");
+    await expect(row).toHaveCSS("opacity", "1");
+    expect((await row.boundingBox())!.height).toBeGreaterThanOrEqual(high);
+    await row.click();
+    for (const name of ["Delete", "Cancel", "Save"]) {
+      expect((await page.getByRole("button", { name, exact: true }).boundingBox())!.height, name).toBeGreaterThanOrEqual(32);
     }
+    // Delete is never the prominent button: no fill of its own.
+    await expect(page.getByRole("button", { name: "Delete", exact: true })).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    // a clicked switch keeps focus, so Esc closes the panel
+    const read = page.getByRole("switch");
+    await read.click();
+    await expect(read).toBeFocused();
+    await read.click(); // back as it was: a changed draft stays
+    await page.keyboard.press("Escape");
+    await expect(page.locator("[data-panel]")).toHaveCount(0);
+    await page.getByRole("button", { name: "Add a memory" }).click();
+    expect((await page.getByRole("combobox").boundingBox())!.height).toBeGreaterThanOrEqual(high === 44 ? 44 : 32);
   }
 });

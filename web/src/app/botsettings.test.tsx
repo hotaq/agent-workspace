@@ -193,44 +193,47 @@ describe("Bot settings (S33 PR 8c)", () => {
     expect(w.button(BS.deleteOpen)).toBeUndefined();
   });
 
-  test("Open memory shows the bot's own tab beside its work folder, and closing comes back to the button", async () => {
+  test("Open memory shows the bot's own group beside its work folder's, and closing comes back to the button", async () => {
     const w = await open("rev", { ...REV, folder: "/sample/demo-app" });
     await act(async () => w.button(BS.openMemory).focus());
     await click(w.button(BS.openMemory));
     const mem = () => w.$('section[aria-label="Memory"]')!;
-    const tabs = () => [...mem().querySelectorAll<HTMLButtonElement>('[role="tab"]')];
-    expect(tabs().map((t) => [t.textContent!.trim(), t.getAttribute("aria-selected")])).toEqual([["All chats", "false"], ["Review", "true"], ["demo-app", "false"]]);
-    expect(w.hub.calls.filter(([c]) => c === "memory_list" || c === "memory_model_list")).toEqual([["memory_list", { bot: "rev" }], ["memory_model_list", { bot: "rev" }]]);
-    await w.hub.resolve("memory_list", undefined, { notes: [], bytes: 0, limit: 8192 });
-    await w.hub.resolve("memory_model_list", undefined, { notes: [{ id: "m1", text: "From a page", updatedAt: 0, engine: "codex", outside: true }], bytes: 0, limit: 8192 });
-    expect(mem().textContent).toContain("Only Review reads these.");
-    await click(mem().querySelector('button[aria-label="More for this memory"]'));
-    await click(mem().querySelector('.menu [role="menuitem"]'));
-    expect(mem().querySelector(".pin-ask")!.textContent).toContain("Pin this? New chats with Review will read it first");
+    const none = { notes: [], bytes: 0, limit: 8192 };
+    const page = { id: "m1", text: "From a page", updatedAt: 0, engine: "codex", outside: true };
+    await w.hub.resolve("memory_folders", undefined, { folders: [], unreadable: 0, hidden: 0, failed: [] });
+    const asked = [{ folder: null }, { bot: "rev" }, { folder: "/sample/demo-app" }];
+    expect(w.hub.calls.filter(([c]) => c === "memory_list").map(([, a]) => a)).toEqual(asked);
+    for (const scope of asked) {
+      await w.hub.resolve("memory_list", undefined, none);
+      await w.hub.resolve("memory_model_list", undefined, "bot" in scope ? { ...none, notes: [page] } : none);
+    }
+    const heading = mem().querySelector(".mem-group h3")!;
+    expect(heading.textContent).toBe("Only Review uses this");
+    expect(document.activeElement).toBe(heading);
+    await click(mem().querySelector(".mem-row"));
+    expect(mem().querySelector(".mem-panel")!.getAttribute("aria-label")).toBe("Check this memory");
     const sees = mem().querySelector<HTMLDetailsElement>("details.sees")!;
-    expect(sees.querySelector("summary")!.textContent).toBe("What a new chat with Review sees in demo-app");
     await act(async () => { sees.open = true; sees.dispatchEvent(new Event("toggle")); });
+    expect(sees.textContent).toContain("For a new chat with Review in demo-app.");
     expect(w.hub.calls.at(-1)).toEqual(["memory_preview", { folder: "/sample/demo-app", bot: "rev" }]);
-    await key(tabs()[1]!, { key: "ArrowRight" });
-    expect(tabs()[2]!.getAttribute("aria-selected")).toBe("true");
-    expect(w.hub.calls.filter(([c]) => c === "memory_list").at(-1)).toEqual(["memory_list", { folder: "/sample/demo-app" }]);
-    await key(tabs()[2]!, { key: "ArrowRight" });
-    expect(tabs()[0]!.getAttribute("aria-selected")).toBe("true");
-    await key(tabs()[0]!, { key: "Escape" });
+    await key(mem().querySelector(".mem-panel")!, { key: "Escape" });
+    expect(mem().querySelector(".mem-panel")).toBeNull();
+    await key(mem().querySelector(".mem-row")!, { key: "Escape" });
     await act(async () => {});
     expect(w.page()).not.toBeNull();
     expect(document.activeElement).toBe(w.button(BS.openMemory));
   });
 
-  test("a refused bots file shows its sentence on the bot's tab, with nothing to add to", async () => {
+  test("a refused bots file shows its sentence on the Memory page, with nothing to add to", async () => {
     const w = await open();
     await click(w.button(BS.openMemory));
     await w.hub.reject("memory_list", undefined, "bot_unsafe", { path: "bots.json" });
-    const panel = w.$('section[aria-label="Memory"] [role="tabpanel"]')!.textContent;
-    expect(panel).toContain(B.unsafe);
-    expect(panel).toContain(B.unsafeFile("bots.json"));
-    expect(panel).not.toContain("No memories yet");
-    expect(panel).not.toContain("Add a memory");
+    await w.hub.resolve("memory_model_list", undefined, { notes: [], bytes: 0, limit: 8192 });
+    const page = w.$('section[aria-label="Memory"] main')!.textContent;
+    expect(page).toContain(B.unsafe);
+    expect(page).toContain("The file is bots.json. No memories were deleted.");
+    expect(page).not.toContain("Nothing yet");
+    expect(page).not.toContain("Add a memory");
   });
 
   const HOME = "/Users/x";

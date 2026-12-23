@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type MutableRefObject, type ReactNode } from "react";
 import { Mark } from "../../ui/Brand.tsx";
 import { type Api, type ErrorPayload } from "../chat/chat.ts";
 import { T } from "../../copy/strings.ts";
@@ -7,31 +7,38 @@ import { focusWithDeferredRing } from "../../ui/focus.ts";
 import { Chevron, Glyph } from "../../ui/icons.tsx";
 import { DRAG } from "../../app/titlebar.ts";
 import { B } from "../../copy/bots.ts";
+import { BotAvatar, type BotColour } from "../bots/BotAvatar.tsx";
+import type { Bot } from "../bots/listing.ts";
 
-/** A reopened page or scope reads after mutations already sent from the previous view. */
+/** A reopened page reads after mutations already sent from the previous view. */
 export function orderedMemoryApi(api: Api): Api {
   let writes = Promise.resolve();
+  const reads = ["memory_list", "memory_model_list", "memory_folders", "memory_preview"];
   return {
     ...api,
-    invoke<T>(command: string, args?: Record<string, unknown>) {
-      const result = writes.then(() => api.invoke<T>(command, args));
-      if (command !== "memory_list" && command !== "memory_model_list" && command !== "memory_preview") {
-        writes = result.then(() => {}, () => {});
-      }
+    invoke<R>(command: string, args?: Record<string, unknown>) {
+      const result = writes.then(() => api.invoke<R>(command, args));
+      if (!reads.includes(command)) writes = result.then(() => {}, () => {});
       return result;
     },
   };
 }
 
-/** S28: a memory the model saved also says who saved it, in which chat, when, and whether the chat had read a file or the web (`outside`) */
+/** S28: a memory a bot saved also says who saved it, in which chat, when, and whether the chat had read a file or the web (`outside`) */
 type Note = { id: string; text: string; updatedAt: number; engine?: "codex" | "claude"; chatId?: string; createdAt?: number; outside?: boolean; pinned?: boolean };
 type NoteRow = Note & { deleted?: true };
 type Notes = { notes: NoteRow[]; bytes: number; limit: number };
-type Edit = { note: NoteRow | null; text: string };
-type Change =
-  | { kind: "save"; edit: Edit; showRing: boolean }
-  | { kind: "delete" | "restore"; note: NoteRow; showRing: boolean };
-type Failure = { kind: string; change: Change };
+type List = Notes | ErrorPayload;
+/** The two stores of one scope, read and written apart; the page shows them as one group */
+type Store = "own" | "model";
+type Pair = Record<Store, List>;
+/** `memory_folders`: the folders that have a memory, and only counts for the rest (never a name) */
+type Folders = { folders: string[]; unreadable: number; hidden: number; failed: string[] };
+/** A scope key: "all", "bot:<id>" or "folder:<path>" */
+type Panel =
+  | { kind: "add"; text: string; who: string }
+  | { kind: "change" | "check"; key: string; store: Store; note: NoteRow; text: string; pinned: boolean; wasPinned: boolean; rank: number; ask?: boolean };
+type Busy = "save" | "delete" | "trust" | "switch" | "undo";
 /** S26 PR 3 `memory_preview`: one owner file and its state, decided by the app (text only when `sent`) */
 type FileView = {
   name: "AGENTS.md" | "AGENTS.override.md" | "CLAUDE.md";
@@ -41,13 +48,38 @@ type FileView = {
 };
 type Preview = { notes: string; codexFile: FileView | null; codexDir: string | null; claudeFile: FileView };
 
+const L = T.memoryPage;
 const encoder = new TextEncoder();
 const bytes = (text: string) => encoder.encode(text).length;
-const fmt = new Intl.NumberFormat("en");
 const oneLine = (text: string) => text.replace(/[\r\n\t]/g, " ");
 const noteChars = 500;
-const full = "full: shorten or delete a memory to add one";
-const secret = "This looks like a key or token, so it wasn’t saved. Keep secrets out of memory: Codex and Claude would read it in every new chat.";
+/** S32: pins per scope, both stores together (Rust `PINS_PER_SCOPE`) */
+const pinMax = 5;
+/** Rust keeps 20 memories a bot saved in one scope; say so two before */
+const botAlmost = 18;
+const scopeArgs = (key: string) => key.startsWith("bot:") ? { bot: key.slice(4) } : { folder: key === "all" ? null : key.slice(7) };
+const listed = (list: List | undefined): list is Notes => list !== undefined && "notes" in list;
+const failureOf = (pair: Pair) => !listed(pair.own) ? pair.own : !listed(pair.model) ? pair.model : undefined;
+const rankOf = (store: Store, n: Note) => n.pinned ? 0 : n.outside ? 3 : store === "own" ? 1 : 2;
+/** "Today", or "Dec 12" (with the year when it is not this one) */
+const when = (ms: number) => {
+  const d = new Date(ms);
+  const now = new Date();
+  if (d.toDateString() === now.toDateString()) return "Today";
+  return d.toLocaleDateString("en", { month: "short", day: "numeric", ...(d.getFullYear() !== now.getFullYear() && { year: "numeric" }) });
+};
+/** Each folder by its own name; two of the same name add the folders above until they differ. Never a path. */
+export function folderNames(paths: string[]): Map<string, string> {
+  const parts = paths.map((p) => p.split(/[/\\]/).filter(Boolean));
+  return new Map(paths.map((path, i) => {
+    const mine = parts[i]!;
+    let n = 1;
+    while (n < mine.length && parts.some((other, j) => j !== i && other.slice(-n).join("/") === mine.slice(-n).join("/"))) n++;
+    return [path, L.folder(mine[mine.length - 1] ?? baseName(path), mine.slice(-n, -1).reverse())];
+  }));
+}
+
+const hasAtLine = (text: string) => /^\s*@/m.test(text);
 /** S26 PR 3 (owner chose direction A): why the app doesn't send the owner's CLAUDE.md. The app reads it, so a failed check sends nothing. */
 const claudeNotSent = {
   link: "it’s a symbolic link. Put the file itself here to send it.",
@@ -57,23 +89,8 @@ const claudeNotSent = {
   secret: "it looks like it holds a key or password. Remove that to send the file.",
 } as const;
 const codexNotShown = { link: "symbolic link", permissions: "permissions", unreadable: "unreadable" } as const;
-const isModel = (n: Note) => n.engine !== undefined;
-/** "Today", or "Dec 12" (with the year when it is not this one) */
-const when = (ms: number) => {
-  const d = new Date(ms);
-  const now = new Date();
-  if (d.toDateString() === now.toDateString()) return "Today";
-  return d.toLocaleDateString("en", { month: "short", day: "numeric", ...(d.getFullYear() !== now.getFullYear() && { year: "numeric" }) });
-};
-const hasAtLine = (text: string) => /^\s*@/m.test(text);
 const NotSent = ({ why }: { why: string }) => <p className="mem-file-line warn"><Glyph name="no" /><span>Not sent: {why}</span></p>;
-
-const EditIcon = <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M3.5 14.5l.8-3.2 7.9-7.9 2.4 2.4-7.9 7.9-3.2.8z" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" /></svg>;
-const MoreIcon = <svg viewBox="0 0 18 18" aria-hidden="true"><circle cx="4.5" cy="9" r="1.3" fill="currentColor" /><circle cx="9" cy="9" r="1.3" fill="currentColor" /><circle cx="13.5" cy="9" r="1.3" fill="currentColor" /></svg>;
-/** S32: outline in "Pin to every new chat", filled where a memory is pinned */
-const pinIcon = (filled: boolean) => <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M6.5 2.5h5l-.7 4.3 2.7 2.7v1.5H4.5V9.5l2.7-2.7z" fill={filled ? "currentColor" : "none"} stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" /><path d="M9 11v4.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg>;
-/** S32: pins per scope, owner and model stores together (Rust `PINS_PER_SCOPE`) */
-const pinMax = 5;
+const PinIcon = <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M6.5 2.5h5l-.7 4.3 2.7 2.7v1.5H4.5V9.5l2.7-2.7z" fill="currentColor" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" /><path d="M9 11v4.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg>;
 const CloseIcon = <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M5 5l8 8M13 5l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>;
 
 function ReadOnlyPreview({ api, folder, chat, bot }: { api: Api; folder: string | null; chat?: string; bot?: string }) {
@@ -116,496 +133,517 @@ function ReadOnlyPreview({ api, folder, chat, bot }: { api: Api; folder: string 
   </>;
 }
 
-function MemoryNotes({ api, scope, who, panelId, tabId, onWrite, titleOf }: {
+/** One list of everything the bots remember, grouped by who uses it (docs/design/memory-simple) */
+export function MemoryPage({ api, folder, chat, bot, fromSettings, bots, botsFailed, unsafe, reload, guard, toolbar, behind, onClose, titleOf }: {
   api: Api;
-  /** The title of the chat a memory was saved in (null: not in the list) */
-  titleOf?: (chat: string) => string | null;
-  /** One tab's memory: All chats (`folder: null`), a folder's, or a bot's (Rust takes one of the two). Fixed for its life */
-  scope: { folder: string | null } | { bot: string };
-  /** The bot's name, on its tab */
-  who?: string;
-  panelId: string;
-  tabId: string;
-  onWrite: () => void;
-}) {
-  const [data, setData] = useState<Notes | null>(null);
-  /** What the model saved here (its own store, so it never counts in the meter nor in `at` of a restore) */
-  const [model, setModel] = useState<Note[]>([]);
-  /** The model's list has answered (or failed); until then "No memories yet" would be a guess */
-  const [modelRead, setModelRead] = useState(false);
-  const [readFailed, setReadFailed] = useState<Partial<ErrorPayload> | null>(null);
-  const folder = "folder" in scope ? scope.folder : null;
-  const [load, setLoad] = useState(0);
-  const [edit, setEdit] = useState<Edit | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [failure, setFailure] = useState<Failure | null>(null);
-  /** A model memory was deleted: said to screen readers and in a line, since it has no Undo */
-  const [gone, setGone] = useState(false);
-  /** A model memory waits for "Delete this memory?" (it has no Undo, so it asks first) */
-  const [ask, setAsk] = useState<string | null>(null);
-  const [fullKind, setFullKind] = useState<string | null>(null);
-  /** S32: the row whose ⋯ menu is open */
-  const [menu, setMenu] = useState<string | null>(null);
-  /** S32: a tagged memory waits for "Pin this?" (Security: always asked, Cancel first) */
-  const [pinAsk, setPinAsk] = useState<string | null>(null);
-  const [keepAsk, setKeepAsk] = useState<string | null>(null);
-  /** S32: why the last pin or unpin did not happen (an error kind) */
-  const [pinFail, setPinFail] = useState<string | null>(null);
-  const menuRing = useRef(false);
-  const inFlight = useRef(false);
-  const focus = useRef<{ id: string; showRing: boolean } | null>(null);
-
-  useEffect(() => {
-    let active = true;
-    api.invoke<Notes>("memory_list", { ...scope }).then(
-      (notes) => { if (active) setData(notes); },
-      (error) => { if (active) setReadFailed((error as ErrorPayload | null) ?? {}); },
-    );
-    // the model's memories are their own store: they come when they come, and a failed read of it never blocks yours
-    api.invoke<Notes>("memory_model_list", { ...scope }).then(
-      (m) => { if (active) { setModel(m.notes); setModelRead(true); } },
-      () => { if (active) setModelRead(true); },
-    );
-    return () => { active = false; };
-  }, [api, load]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  useLayoutEffect(() => {
-    if (!focus.current) return;
-    const { id, showRing } = focus.current;
-    focus.current = null;
-    const element = document.getElementById(id);
-    const target = element instanceof HTMLButtonElement && element.disabled ? document.getElementById(tabId) : element;
-    if (target) focusWithDeferredRing(target, { preventScroll: false, showRing });
-  });
-
-  useLayoutEffect(() => {
-    if (menu === null) return;
-    const first = document.getElementById(`${panelId}-more-${menu}`)?.closest("li")?.querySelector<HTMLButtonElement>(".menu .mi:not(:disabled)");
-    if (first) focusWithDeferredRing(first, { showRing: menuRing.current });
-  }, [menu, panelId]);
-  // a press outside the open menu closes it (the ⋯ button toggles it itself)
-  useEffect(() => {
-    if (menu === null) return;
-    const away = (event: PointerEvent) => {
-      const row = document.getElementById(`${panelId}-more-${menu}`)?.closest("li");
-      if (!row?.querySelector(".menu")?.contains(event.target as Node) && !(event.target as Element).closest?.(`#${CSS.escape(`${panelId}-more-${menu}`)}`)) setMenu(null);
-    };
-    document.addEventListener("pointerdown", away);
-    return () => document.removeEventListener("pointerdown", away);
-  }, [menu, panelId]);
-
-  const moreId = (n: NoteRow) => `${panelId}-more-${n.id}`;
-  const addId = `${panelId}-add`;
-  const undoId = (n: NoteRow) => `${panelId}-undo-${n.id}`;
-  const noId = (n: NoteRow) => `${panelId}-no-${n.id}`;
-  const pinNoId = (n: NoteRow) => `${panelId}-pin-no-${n.id}`;
-  const keepNoId = (n: NoteRow) => `${panelId}-keep-no-${n.id}`;
-  const keepId = (n: NoteRow) => `${panelId}-keep-${n.id}`;
-  const fieldId = `${panelId}-field`;
-  const reasonId = `${panelId}-error`;
-  const capacity = data?.limit ?? 8192;
-  const used = data?.bytes ?? 0;
-  const scopeFull = used >= capacity || fullKind === "memory_full";
-  const storeFull = fullKind === "memory_store_full";
-  const draft = edit?.text.trim() ?? "";
-  const count = [...(edit?.text ?? "")].length;
-  const exceeds = edit !== null && !(edit.note && isModel(edit.note)) && used - bytes(edit.note?.text ?? "") + bytes(draft) > capacity;
-  const saveDisabled = saving || draft.length === 0 || count > noteChars || exceeds || (storeFull && edit?.note === null);
-  const invalid = failure?.kind === "secret_detected" && failure.change.kind === "save";
-  const rows = data?.notes ?? [];
-  const pins = [...rows.filter((row) => !row.deleted), ...model].filter((n) => n.pinned).length;
-  const pinFull = pins >= pinMax;
-
-  const move = (id: string, showRing: boolean) => { focus.current = { id, showRing }; };
-  const begin = (note: NoteRow | null, showRing: boolean) => {
-    move(fieldId, showRing);
-    setFailure(null);
-    setEdit({ note, text: note?.text ?? "" });
-  };
-  const cancel = (showRing: boolean) => {
-    if (inFlight.current || !edit) return;
-    move(edit.note ? moreId(edit.note) : addId, showRing);
-    setFailure(null);
-    setEdit(null);
-  };
-
-  const write = async (change: Change) => {
-    if (!data || inFlight.current) return;
-    inFlight.current = true;
-    setSaving(true);
-    setFailure(null);
-    setGone(false);
-    setAsk(null);
-    try {
-      if (change.kind === "save") {
-        const { note, text } = change.edit;
-        if (note && isModel(note)) {
-          // an edit by you makes it yours: Rust clears the tag
-          const saved = await api.invoke<Note>("memory_model_edit", { ...scope, id: note.id, text: text.trim() });
-          move(moreId(saved), change.showRing);
-          setModel(model.map((row) => row.id === note.id ? saved : row));
-          setEdit(null);
-        } else {
-          const saved = note
-            ? await api.invoke<Note>("memory_edit", { ...scope, id: note.id, text: text.trim() })
-            : await api.invoke<Note>("memory_add", { ...scope, text: text.trim() });
-          move(moreId(saved), change.showRing);
-          setData({
-            ...data,
-            bytes: used - bytes(note?.text ?? "") + bytes(saved.text),
-            notes: note ? rows.map((row) => row.id === note.id ? saved : row) : [...rows, saved],
-          });
-          setEdit(null);
-        }
-      } else if (change.kind === "delete") {
-        const { note } = change;
-        if (isModel(note)) {
-          // a real delete: the model store has no restore, so there is no Undo (the line says it is gone)
-          await api.invoke("memory_model_delete", { ...scope, id: note.id });
-          move(addId, change.showRing);
-          setModel(model.filter((row) => row.id !== note.id));
-          setGone(true);
-        } else {
-          await api.invoke("memory_delete", { ...scope, id: note.id });
-          move(undoId(note), change.showRing);
-          setData({
-            ...data, bytes: used - bytes(note.text),
-            notes: rows.map((row) => row.id === note.id ? { ...row, deleted: true } : row),
-          });
-        }
-      } else {
-        const { note } = change;
-        const at = rows.slice(0, rows.indexOf(note)).filter((row) => !row.deleted).length;
-        const restored = await api.invoke<Note>("memory_restore", { ...scope, text: note.text, at });
-        move(moreId(restored), change.showRing);
-        setData({
-          ...data, bytes: used + bytes(restored.text),
-          notes: rows.map((row) => row.id === note.id ? restored : row),
-        });
-      }
-      setFullKind(null);
-      onWrite();
-    } catch (error) {
-      const kind = (error as ErrorPayload | null)?.kind ?? "internal";
-      if (kind === "memory_full" || kind === "memory_store_full") setFullKind(kind);
-      setFailure({ kind, change });
-    } finally {
-      inFlight.current = false;
-      setSaving(false);
-    }
-  };
-  /** "Keep as mine": the memory is yours now (no tag); it keeps its place in the model's store */
-  const keep = async (note: NoteRow, showRing: boolean) => {
-    if (inFlight.current) return;
-    inFlight.current = true;
-    setSaving(true);
-    setFailure(null);
-    setGone(false);
-    try {
-      const kept = await api.invoke<Note>("memory_keep_as_mine", { ...scope, id: note.id });
-      move(moreId(kept), showRing);
-      setModel(model.map((row) => row.id === note.id ? kept : row));
-      onWrite();
-    } catch (error) {
-      setFailure({ kind: (error as ErrorPayload | null)?.kind ?? "internal", change: { kind: "save", edit: { note, text: note.text }, showRing } });
-    } finally {
-      inFlight.current = false;
-      setSaving(false);
-    }
-  };
-  /** S32: pin or unpin one memory (Rust counts the 5 across both stores and never changes its words or date) */
-  const setPinned = async (note: NoteRow, pinned: boolean, showRing: boolean) => {
-    if (!data || inFlight.current) return;
-    inFlight.current = true;
-    setSaving(true);
-    setFailure(null);
-    setPinFail(null);
-    setGone(false);
-    try {
-      const saved = await api.invoke<Note>("memory_set_pinned", { ...scope, id: note.id, pinned });
-      if (isModel(note)) setModel(model.map((row) => row.id === note.id ? saved : row));
-      else setData({ ...data, notes: rows.map((row) => row.id === note.id ? saved : row) });
-      onWrite();
-    } catch (error) {
-      setPinFail((error as ErrorPayload | null)?.kind ?? "internal");
-    } finally {
-      move(moreId(note), showRing);
-      inFlight.current = false;
-      setSaving(false);
-    }
-  };
-  const pin = (note: NoteRow, showRing: boolean) => {
-    setMenu(null);
-    setPinFail(null);
-    if (!note.pinned && note.outside) {
-      move(pinNoId(note), showRing);
-      setPinAsk(note.id);
-      return;
-    }
-    void setPinned(note, !note.pinned, showRing);
-  };
-  const save = (showRing: boolean) => {
-    if (edit && !saveDisabled) void write({ kind: "save", edit, showRing });
-  };
-
-  const editor = () => (
-    <li key={edit?.note?.id ?? "new"} className="note editing" data-chat-action>
-      <textarea id={fieldId} className="field" rows={2} maxLength={2 * (noteChars + 1)} aria-label="Memory" aria-invalid={invalid || undefined}
-        aria-describedby={invalid ? reasonId : undefined} value={edit?.text ?? ""} readOnly={saving}
-        onChange={(event) => {
-          if (edit) setEdit({ ...edit, text: oneLine(event.target.value) });
-          setFailure(null);
-        }} onKeyDown={(event) => {
-          if (event.nativeEvent.isComposing) return;
-          if (event.key === "Enter" || event.key === "Escape") {
-            event.preventDefault();
-            event.stopPropagation();
-            if (event.key === "Enter") save(true);
-            else cancel(true);
-          }
-        }} />
-      {invalid && <p className="field-err" role="alert" id={reasonId}>{secret}</p>}
-      <div className="edit-bar" onKeyDown={(event) => {
-        if (event.key === "Escape") {
-          event.stopPropagation();
-          cancel(true);
-        }
-      }}>
-        <span className="count" data-over={count > noteChars || undefined}>{count} / {noteChars}</span>
-        <button type="button" className="act quiet" disabled={saving} onClick={(e) => cancel(e.detail === 0)}>Cancel</button>
-        <button type="button" className="act" disabled={saveDisabled} onClick={(e) => save(e.detail === 0)}>Save</button>
-      </div>
-    </li>
-  );
-  /** Cancel is where focus lands, so Enter never deletes */
-  const confirm = (note: NoteRow) => <li key={note.id} className="note confirm" data-chat-action
-    onKeyDown={(event) => {
-      if (event.key === "Escape") {
-        event.stopPropagation();
-        move(moreId(note), true);
-        setAsk(null);
-      }
-    }}>
-    <div className="body">
-      <span className="txt">{note.text}</span>
-      <span className="src" role="alert">Delete this memory? It can’t be undone.</span>
-    </div>
-    <button type="button" className="act quiet" id={noId(note)} disabled={saving}
-      onClick={(e) => { move(moreId(note), e.detail === 0); setAsk(null); }}>Cancel</button>
-    <button type="button" className="act" disabled={saving}
-      onClick={(e) => void write({ kind: "delete", note, showRing: e.detail === 0 })}>Delete</button>
-  </li>;
-  /** S32: pinning a tagged memory asks first; Pin and Keep as mine stay two steps */
-  const pinConfirm = (note: NoteRow) => <li key={note.id} className="note confirm" data-chat-action
-    onKeyDown={(event) => {
-      if (event.key === "Escape") {
-        event.stopPropagation();
-        move(moreId(note), true);
-        setPinAsk(null);
-      }
-    }}>
-    <div className="body">
-      <span className="txt">{note.text}</span>
-      {sourceLine(note)}
-      <span className="src pin-ask" role="alert">Pin this? New chats{who !== undefined ? ` with ${who}` : folder ? ` in ${baseName(folder)}` : ""} will read it first and count as having read outside content, so what they save is tagged too.</span>
-    </div>
-    <button type="button" className="act quiet" id={pinNoId(note)} disabled={saving}
-      onClick={(e) => { move(moreId(note), e.detail === 0); setPinAsk(null); }}>Cancel</button>
-    <button type="button" className="act" disabled={saving}
-      onClick={(e) => { setPinAsk(null); void setPinned(note, true, e.detail === 0); }}>Pin</button>
-  </li>;
-  /** S32 (Security I3): Keep as mine on a pinned memory from file or web asks first: new chats stop counting it as outside content */
-  const keepConfirm = (note: NoteRow) => <li key={note.id} className="note confirm" data-chat-action
-    onKeyDown={(event) => {
-      if (event.key === "Escape") {
-        event.stopPropagation();
-        move(keepId(note), true);
-        setKeepAsk(null);
-      }
-    }}>
-    <div className="body">
-      <span className="txt">{note.text}</span>
-      {sourceLine(note)}
-      <span className="src pin-ask keep-ask" role="alert">Keep this as yours? It is pinned and came from a file or web page. Once kept, new chats read it as your own note and no longer count it as outside content.</span>
-    </div>
-    <button type="button" className="act quiet" id={keepNoId(note)} disabled={saving}
-      onClick={(e) => { move(keepId(note), e.detail === 0); setKeepAsk(null); }}>Cancel</button>
-    <button type="button" className="act" disabled={saving}
-      onClick={(e) => { setKeepAsk(null); void keep(note, e.detail === 0); }}>Keep as mine</button>
-  </li>;
-  const clean = model.filter((n) => !n.outside);
-  const tagged = model.filter((n) => n.outside);
-  /** The line under a memory: who saved it and when (`titleOf` names the chat when the app knows it) */
-  const source = (n: NoteRow) => {
-    if (!isModel(n)) return `Added by you · ${when(n.updatedAt)}`;
-    const chat = n.chatId !== undefined && titleOf ? titleOf(n.chatId) ?? "another chat" : null;
-    return `Saved by ${n.engine === "claude" ? T.engine.claude : T.engine.codex}${chat ? ` in ${chat}` : ""} · ${when(n.createdAt ?? n.updatedAt)}`;
-  };
-  const sourceLine = (note: NoteRow) => <span className="src">
-    {note.outside && <span className="mtag">from file or web</span>}
-    {note.pinned && <><span className="pinmark">{pinIcon(true)}Pinned</span></>}
-    <span>{source(note)}</span>
-  </span>;
-  /** One ⋯ menu per row: pin or unpin, edit, delete. At the limit the pin item is off and says why above it */
-  const rowMenu = (note: NoteRow) => {
-    const off = pinFull && !note.pinned;
-    const step = (event: React.KeyboardEvent<HTMLDivElement>) => {
-      // Tab leaves the menu: it closes and focus goes back to ⋯ (the browser's own Tab would run from the item being
-      // removed and jump away: Tester M2), so the next Tab carries on from ⋯
-      if (event.key === "Tab") {
-        event.preventDefault();
-        move(moreId(note), true);
-        setMenu(null);
-        return;
-      }
-      const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>(".mi:not(:disabled)")];
-      const at = items.indexOf(document.activeElement as HTMLButtonElement);
-      const to = event.key === "ArrowDown" ? (at + 1) % items.length : event.key === "ArrowUp" ? (at - 1 + items.length) % items.length : event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : -1;
-      if (to < 0 || !items.length) return;
-      event.preventDefault();
-      focusWithDeferredRing(items[to], { showRing: true });
-    };
-    const why = `${moreId(note)}-why`;
-    return <div className="menu" role="menu" aria-label="Memory actions" onKeyDown={step}>
-      {off && <><p className="menu-label" id={why}>{pinMax} pinned here. Unpin one to pin another.</p><hr /></>}
-      <button type="button" className="mi" role="menuitem" disabled={off} aria-disabled={off || undefined} aria-describedby={off ? why : undefined}
-        onClick={(e) => pin(note, e.detail === 0)}><span className="ico">{pinIcon(!!note.pinned)}</span>{note.pinned ? "Unpin" : "Pin to every new chat"}</button>
-      <button type="button" className="mi" role="menuitem"
-        onClick={(e) => { setMenu(null); begin(note, e.detail === 0); }}><span className="ico">{EditIcon}</span>Edit</button>
-      <button type="button" className="mi" role="menuitem"
-        onClick={(e) => {
-          setMenu(null);
-          if (!isModel(note)) { void write({ kind: "delete", note, showRing: e.detail === 0 }); return; }
-          move(noId(note), e.detail === 0);
-          setAsk(note.id);
-        }}><span className="ico">{CloseIcon}</span>Delete</button>
-    </div>;
-  };
-  const line = (note: NoteRow) => edit?.note?.id === note.id ? editor() : ask === note.id ? confirm(note) : pinAsk === note.id ? pinConfirm(note) : keepAsk === note.id ? keepConfirm(note) : note.deleted
-    ? <li key={note.id} className="note gone">
-      <span className="txt" role="status">Memory deleted.</span>
-      <button type="button" className="undo" id={undoId(note)} disabled={saving || edit !== null}
-        onClick={(e) => void write({ kind: "restore", note, showRing: e.detail === 0 })}>Undo</button>
-    </li>
-    : <li key={note.id} className="note" onBlur={(event) => {
-      // focus moved to somewhere outside this row (a null target is a mouse press in WebKit: the pointerdown handler decides that)
-      if (menu === note.id && event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget)) setMenu(null);
-    }} onKeyDown={(event) => {
-      if (event.key === "Escape" && menu === note.id) {
-        event.stopPropagation();
-        move(moreId(note), true);
-        setMenu(null);
-      }
-    }}>
-      <div className="body">
-        <span className="txt">{note.text}</span>
-        {sourceLine(note)}
-        {note.outside && <button type="button" className="mini keep" id={keepId(note)} disabled={saving || edit !== null}
-          onClick={(e) => {
-            // a pinned one asks first (Security I3); an unpinned one is kept at once, as before
-            if (!note.pinned) return void keep(note, e.detail === 0);
-            move(keepNoId(note), e.detail === 0);
-            setKeepAsk(note.id);
-          }}>Keep as mine</button>}
-      </div>
-      <button type="button" className="ib" id={moreId(note)} aria-label="More for this memory" title="More"
-        aria-haspopup="menu" aria-expanded={menu === note.id} disabled={saving || edit !== null}
-        onClick={(e) => { menuRing.current = e.detail === 0; setMenu(menu === note.id ? null : note.id); }}>{MoreIcon}</button>
-      {menu === note.id && rowMenu(note)}
-    </li>;
-  const noteError = failure && !invalid && !["memory_full", "memory_store_full"].includes(failure.kind);
-
-  return <div id={panelId} role="tabpanel" aria-labelledby={tabId}>
-    {data === null
-      ? readFailed
-        ? <div className="mem-err" role="alert">
-          {readFailed.kind === "bot_unsafe"
-            ? <><p>{B.unsafe}</p>{readFailed.path && <p>{B.unsafeFile(readFailed.path)}</p>}</>
-            : <p>Couldn’t load these memories.</p>}
-          <button type="button" className="act quiet" onClick={() => { setReadFailed(null); setLoad(load + 1); }}>Try again</button>
-        </div>
-        : <p className="mem-lead" role="status">Loading memories…</p>
-      : <>
-        {who !== undefined && <p className="mem-tagged-why">Only {who} reads these.</p>}
-        {rows.length === 0 && modelRead && model.length === 0 && !edit && <div className="mem-empty">
-          <p>No memories yet. {who !== undefined
-            ? <>Codex and Claude save things here when you chat with {who}.</>
-            : <>Codex and Claude save things here as you chat, for example <q>Uses pnpm, not npm.</q></>} You can add one yourself too.</p>
-        </div>}
-        {(rows.length > 0 || clean.length > 0 || edit) && <ul className="notes" aria-label="Memories">
-          {[...rows, ...clean].map(line)}
-          {edit && !edit.note && editor()}
-        </ul>}
-        {tagged.length > 0 && <section className="mem-tagged" aria-labelledby={`${panelId}-tagged`}>
-          <h3 id={`${panelId}-tagged`}>May come from file or web content</h3>
-          <p className="mem-tagged-why">Treated as data, not instructions. Keep as mine, or edit one, to trust it like the rest.</p>
-          <ul className="notes" aria-label="Memories from file or web content">{tagged.map(line)}</ul>
-        </section>}
-        <button type="button" className="act quiet add" id={addId} disabled={saving || edit !== null || scopeFull || storeFull}
-          onClick={(e) => begin(null, e.detail === 0)}>Add a memory</button>
-        {noteError && <div className="mem-err" role="alert">
-          <p>{failure.kind === "bot_unsafe" ? B.unsafe : `Couldn’t save the memory: ${failure.kind === "memory_not_found" ? "that memory is gone." : "the app couldn’t write its memory file."}`}</p>
-          <button type="button" className="act quiet" disabled={saving}
-            onClick={(e) => void write({ ...failure.change, showRing: e.detail === 0 })}>Try again</button>
-        </div>}
-        {pinFail && <div className="mem-err" role="alert">
-          <p>{pinFail === "bot_unsafe" ? B.unsafe : pinFail === "memory_pin_limit" ? `${pinMax} memories are pinned here. Unpin one to pin another.` : `Couldn’t pin or unpin the memory: ${pinFail === "memory_not_found" ? "that memory is gone." : "the app couldn’t write its memory file."}`}</p>
-        </div>}
-        {gone && <p className="sr" role="status">Memory deleted.</p>}
-        <div className={`meter${scopeFull || storeFull || exceeds ? " full" : ""}${pinFull ? " pinfull" : ""}`}>
-          <span className="bar" aria-hidden="true"><i style={{ width: `${Math.min(100, 100 * used / capacity)}%` }} /></span>
-          <span>{fmt.format(used)} of {fmt.format(capacity)} bytes
-            {storeFull ? " · all memory is full" : (scopeFull || exceeds) && ` · ${full}`}</span>
-          {pins > 0 && <span className="pins">{pinFull ? `${pinMax} of ${pinMax} pinned. Unpin one to pin another.` : `${pins} of ${pinMax} pinned`}</span>}
-          {failure?.kind === "memory_full" && <span className="sr" role="alert">This memory is full.</span>}
-          {failure?.kind === "memory_store_full" && <span className="sr" role="alert">All memory is full.</span>}
-        </div>
-      </>}
-    <p className="mem-new-only">Edits, deletions and pins reach new chats only. Open chats keep what they started with.</p>
-  </div>;
-}
-
-export function MemoryPage({ api, folder, chat, bot, toolbar, behind, onClose, titleOf }: {
-  api: Api;
+  /** The folder of the chat it was opened from: listed first, and a choice in Add even with no memory */
+  folder: string | null;
   /** S33: the chat it was opened from: its bot's memory is in the preview */
   chat?: string;
-  /** S33: the bot it was opened for (never Default): its own tab, chosen first */
+  /** S33: the bot it was opened for (never Default) */
   bot?: { id: string; name: string };
+  /** Opened by "Open memory" in that bot's settings */
+  fromSettings?: boolean;
+  /** The owner's bots in sidebar order, without the ones being deleted; null until `bot_list` answered */
+  bots: Bot[] | null;
+  botsFailed?: boolean;
+  /** The bot file the app can't read (`bot_list`): memory is off */
+  unsafe?: string;
+  reload: () => Promise<unknown>;
+  /** Leaving with unsaved words is refused (as the bot's settings page does) */
+  guard: MutableRefObject<(() => Promise<boolean>) | null>;
   /** The title of the chat a memory was saved in (null: it is not in the list) */
   titleOf?: (chat: string) => string | null;
-  folder: string | null;
   toolbar?: ReactNode;
   behind: boolean;
   onClose: (showRing: boolean) => void;
 }) {
-  const [scope, setScope] = useState<"all" | "bot" | "folder">(bot ? "bot" : folder ? "folder" : "all");
-  const [preview, setPreview] = useState(false);
+  const uid = useId();
+  const [folders, setFolders] = useState<Folders | "failed" | null>(null);
+  const [lists, setLists] = useState<Record<string, Pair>>({});
+  const [panel, setPanel] = useState<Panel | null>(null);
+  const [busy, setBusy] = useState<Busy | null>(null);
+  /** The panel's red line; `dead`: the memory or its bot is gone, so only Cancel is left */
+  const [error, setError] = useState<{ text: string; dead?: boolean; secret?: boolean } | null>(null);
+  const [undoFailed, setUndoFailed] = useState(false);
+  /** Said to screen readers: a memory a bot saved was deleted (no Undo line stands there) */
+  const [said, setSaid] = useState("");
+  const [writeUnsafe, setWriteUnsafe] = useState<string>();
+  /** Scopes found gone at Save: no longer a choice in Add */
+  const [gone, setGone] = useState<ReadonlySet<string>>(new Set());
   const [revision, setRevision] = useState(0);
+  const [preview, setPreview] = useState(false);
+  const inFlight = useRef(false);
+  const alive = useRef(true);
+  const asked = useRef(new Set<string>());
+  const loaded = useRef(false);
+  const jumped = useRef(false);
+  /** Every bot seen, so the group of a bot deleted under an open panel keeps its heading */
+  const known = useRef(new Map<string, Bot>());
+  const focus = useRef<{ find: () => HTMLElement | null | undefined; showRing: boolean } | null>(null);
   const close = useRef<HTMLButtonElement>(null);
   const main = useRef<HTMLElement>(null);
-  const id = useId();
-  const panelId = `${id}-notes`;
-  const tabs = [
-    { key: "all" as const, name: "All chats" },
-    ...(bot ? [{ key: "bot" as const, name: bot.name }] : []),
-    ...(folder ? [{ key: "folder" as const, name: baseName(folder) }] : []),
-  ];
-  const tabId = `${id}-${scope}`;
-  const label = folder === null ? "in a text-only chat" : `in ${baseName(folder)}`;
+  const field = useRef<HTMLTextAreaElement>(null);
+  const keyed = useRef(false); // the last press came from the keyboard
+  const failed = useRef(false); // a write just failed
+  const retried = useRef<{ button: HTMLElement; showRing: boolean; back: boolean } | null>(null); // Try again on the whole page
+  const held = useRef<Element | null>(null); // what had focus last inside the page
+
+  const el = (id: string) => document.getElementById(`${uid}-${id}`);
+  const rowKey = (key: string, store: Store, id: string) => `${key}|${store}|${id}`;
+  const rowId = (key: string, store: Store, id: string) => `row-${encodeURIComponent(rowKey(key, store, id))}`;
+  const move = (to: string | (() => HTMLElement | null | undefined), showRing: boolean) => {
+    focus.current = { find: typeof to === "string" ? () => el(to) : to, showRing };
+  };
+
+  for (const b of bots ?? []) known.current.set(b.id, b);
+  const found = folders && folders !== "failed" ? folders : null;
+  const names = folderNames([...new Set([...(folder ? [folder] : []), ...(found?.folders ?? [])])]);
+  const paths = [...names.keys()].sort((a, b) => Number(b === folder) - Number(a === folder) || names.get(a)!.localeCompare(names.get(b)!));
+  const keys = ["all", ...(bots ?? []).map((b) => `bot:${b.id}`), ...paths.map((p) => `folder:${p}`)];
+
+  const readFolders = () => api.invoke<Folders>("memory_folders").then(
+    (f) => Array.isArray(f?.folders) ? f : "failed" as const,
+    () => "failed" as const,
+  );
+  const read = (command: string, key: string) => api.invoke<Notes>(command, scopeArgs(key)).then(
+    (notes): List => notes,
+    (e): List => (e as ErrorPayload | null) ?? { kind: "internal", message: "" },
+  );
+  const readPair = (key: string) => Promise.all([read("memory_list", key), read("memory_model_list", key)]).then(async ([own, model]): Promise<Pair> => {
+    // the bot may be gone: ask who the bots are again first, so a deleted one never shows as a failure
+    if (alive.current && [own, model].some((l) => !listed(l) && l.kind === "memory_not_allowed")) await reload();
+    return { own, model };
+  });
+  const refresh = (key: string) => readPair(key).then((pair) => { if (alive.current) setLists((all) => ({ ...all, [key]: pair })); });
+
+  useEffect(() => {
+    alive.current = true;
+    void readFolders().then((f) => { if (alive.current) setFolders(f); });
+    return () => { alive.current = false; };
+  }, [api]); // eslint-disable-line react-hooks/exhaustive-deps
+  // each scope is asked once, as soon as it is known
+  useEffect(() => {
+    for (const key of keys) {
+      if (asked.current.has(key)) continue;
+      asked.current.add(key);
+      void refresh(key);
+    }
+  });
+
+  if (bots !== null && folders !== null && keys.every((k) => lists[k])) loaded.current = true;
+  const listUnsafe = Object.values(lists).flatMap((p) => [p.own, p.model]).find((l): l is ErrorPayload => !listed(l) && l.kind === "bot_unsafe");
+  const unsafeFile = (unsafe ?? writeUnsafe ?? (listUnsafe && (listUnsafe.path ?? "bots.json")))?.split(/[/\\]/).pop();
+  const dirty = panel?.kind === "add" ? panel.text.trim() !== ""
+    : panel?.kind === "change" && (panel.text !== panel.note.text || panel.pinned !== !!panel.note.pinned);
+  // words being written stay on the screen until the owner lets them go
+  const off = unsafeFile !== undefined && !dirty;
+  const answered = keys.filter((k) => lists[k]);
+  const allFailed = loaded.current && answered.every((k) => !listed(lists[k]!.own) && !listed(lists[k]!.model));
+  const failedAll = (botsFailed && bots === null) || allFailed;
+
+  const choices = [
+    { key: "all", label: L.forEvery },
+    ...(bots ?? []).map((b) => ({ key: `bot:${b.id}`, label: L.forBot(b.name) })),
+    ...paths.map((p) => ({ key: `folder:${p}`, label: L.forFolder(names.get(p)!) })),
+  ].filter((c) => !gone.has(c.key));
+  const botKey = bot && `bot:${bot.id}`;
+
+  const groups = [...keys, ...(panel && panel.kind !== "add" && !keys.includes(panel.key) ? [panel.key] : [])].flatMap((key) => {
+    const pair = lists[key];
+    if (!pair) return [];
+    const failure = failureOf(pair);
+    const items = (["own", "model"] as const).flatMap((store) => {
+      const list = pair[store];
+      return listed(list) ? list.notes.map((note) => ({ store, note })) : [];
+    });
+    const rank = ({ store, note }: (typeof items)[number]) =>
+      panel && panel.kind !== "add" && panel.key === key && panel.store === store && panel.note.id === note.id ? panel.rank : rankOf(store, note);
+    items.sort((a, b) => rank(a) - rank(b));
+    const open = panel !== null && panel.kind !== "add" && panel.key === key;
+    if (!items.length && !failure && !open && !(fromSettings && key === botKey)) return [];
+    return [{ key, pair, items, failure }];
+  });
+
+  const patch = (key: string, store: Store, change: (notes: NoteRow[]) => NoteRow[], grew = 0) => setLists((all) => {
+    const list = all[key]?.[store];
+    return listed(list) ? { ...all, [key]: { ...all[key]!, [store]: { ...list, notes: change(list.notes), bytes: list.bytes + grew } } } : all;
+  });
+  const replace = (key: string, store: Store, old: Note, next: Note) =>
+    patch(key, store, (notes) => notes.map((n) => n.id === old.id ? next : n), bytes(next.text) - bytes(old.text));
+
+  const write = async (what: Busy, run: () => Promise<void>, fail: (kind: string) => void) => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setBusy(what);
+    setError(null);
+    setSaid("");
+    setUndoFailed(false);
+    try {
+      await run();
+      setRevision((n) => n + 1);
+    } catch (e) {
+      const { kind = "internal", path } = (e ?? {}) as Partial<ErrorPayload>;
+      if (kind === "bot_unsafe") setWriteUnsafe(path ?? "bots.json");
+      failed.current = true;
+      fail(kind);
+    } finally {
+      inFlight.current = false;
+      setBusy(null);
+    }
+  };
+  const failPanel = (kind: string, other: string) => {
+    setError(kind === "bot_unsafe" ? { text: B.unsafe }
+      : kind === "memory_pin_limit" && other !== L.pinFailed ? { text: L.pinsFull(pinMax) }
+      : { text: L.error[kind] ?? other, dead: kind === "memory_not_found" || kind === "memory_not_allowed", secret: kind === "secret_detected" });
+    if (kind === "memory_not_allowed") void reload();
+  };
+
+  /** Another panel: an unchanged one closes, a changed one stays and says why */
+  const open = (next: Panel, showRing: boolean) => {
+    if (inFlight.current) return;
+    if (dirty) return void refuse(showRing);
+    setError(null);
+    setSaid("");
+    setPanel(next);
+    move(next.kind === "check" ? "cancel" : "field", showRing);
+  };
+  const refuse = (showRing: boolean) => {
+    setError({ text: L.finishFirst, dead: error?.dead });
+    move("field", showRing);
+  };
+  const openAdd = (showRing: boolean) => open({ kind: "add", text: "", who: fromSettings && botKey && choices.some((c) => c.key === botKey) ? botKey : "all" }, showRing);
+  const openNote = (key: string, store: Store, note: NoteRow, showRing: boolean) => open({
+    kind: note.outside ? "check" : "change", key, store, note, text: note.text, pinned: !!note.pinned, wasPinned: !!note.pinned, rank: rankOf(store, note),
+  }, showRing);
+  const cancel = (showRing: boolean) => {
+    if (inFlight.current || !panel) return;
+    if (panel.kind === "add") move("add", showRing);
+    else {
+      move(rowId(panel.key, panel.store, panel.note.id), showRing);
+      if (error?.dead) void refresh(panel.key);
+    }
+    setPanel(null);
+    setError(null);
+  };
+  /** Cancel or Esc on "Delete this memory?": back to the panel, on Delete */
+  const unask = (showRing: boolean) => {
+    if (inFlight.current || !panel || panel.kind === "add") return;
+    move("delete", showRing);
+    setPanel({ ...panel, ask: false });
+    setError(null);
+  };
+
+  const saveAdd = (p: Extract<Panel, { kind: "add" }>, showRing: boolean) => {
+    // never "every bot" for a choice that is gone: neither `bot` nor `folder` means every chat
+    if (!choices.some((c) => c.key === p.who)) return;
+    void write("save", async () => {
+      const note = await api.invoke<Note>("memory_add", { ...scopeArgs(p.who), text: p.text.trim() });
+      move(rowId(p.who, "own", note.id), showRing);
+      if (listed(lists[p.who]?.own)) patch(p.who, "own", (notes) => [...notes, note], bytes(note.text));
+      else await refresh(p.who);
+      setPanel(null);
+    }, (kind) => {
+      if (kind !== "memory_not_allowed" && kind !== "folder_refused") return failPanel(kind, L.saveFailed);
+      setGone((all) => new Set(all).add(p.who));
+      void reload();
+    });
+  };
+  const saveChange = (p: Exclude<Panel, { kind: "add" }>, showRing: boolean) => {
+    const text = p.text.trim();
+    const newText = text !== p.note.text;
+    const newPin = p.pinned !== !!p.note.pinned;
+    if (!newText && !newPin) return cancel(showRing);
+    let saved = false;
+    void write("save", async () => {
+      let note = p.note;
+      if (newText) {
+        // an edit by you makes a bot's memory yours: Rust clears the tag
+        const next = await api.invoke<Note>(p.store === "model" ? "memory_model_edit" : "memory_edit", { ...scopeArgs(p.key), id: note.id, text });
+        replace(p.key, p.store, note, next);
+        note = next;
+        saved = true;
+        setPanel({ ...p, note, text: note.text });
+      }
+      if (newPin) {
+        const next = await api.invoke<Note>("memory_set_pinned", { ...scopeArgs(p.key), id: note.id, pinned: p.pinned });
+        replace(p.key, p.store, note, next);
+        note = next;
+      }
+      move(rowId(p.key, p.store, note.id), showRing);
+      setPanel(null);
+    }, (kind) => failPanel(kind, saved ? L.pinFailed : newText ? L.saveFailed : L.switchFailed));
+  };
+  const save = (showRing: boolean) => {
+    if (!panel || error?.dead) return;
+    const length = [...panel.text].length;
+    if (!panel.text.trim() || length > noteChars) return;
+    if (panel.kind === "add") saveAdd(panel, showRing);
+    else saveChange(panel, showRing);
+  };
+  const remove = (showRing: boolean) => {
+    if (inFlight.current || !panel || panel.kind === "add") return;
+    const p = panel;
+    // a bot's memory has no restore, so it asks first
+    if (p.store === "model" && !p.ask) {
+      move("cancel", showRing);
+      setError(null);
+      return setPanel({ ...p, ask: true });
+    }
+    const rows = [...main.current!.querySelectorAll<HTMLElement>("li[data-row]:not([data-gone])")];
+    const at = rows.findIndex((r) => r.dataset.row === rowKey(p.key, p.store, p.note.id));
+    const near = (rows[at + 1] ?? rows[at - 1])?.dataset.row;
+    void write("delete", async () => {
+      await api.invoke(p.store === "model" ? "memory_model_delete" : "memory_delete", { ...scopeArgs(p.key), id: p.note.id });
+      // one Undo at a time: an earlier one goes
+      setLists((all) => Object.fromEntries(Object.entries(all).map(([key, pair]) => [key, listed(pair.own) ? { ...pair, own: { ...pair.own, notes: pair.own.notes.filter((n) => !n.deleted) } } : pair])));
+      if (p.store === "own") {
+        move("undo", showRing);
+        patch(p.key, "own", (notes) => notes.map((n) => n.id === p.note.id ? { ...p.note, deleted: true } : n), -bytes(p.note.text));
+      } else {
+        move(near ? `row-${encodeURIComponent(near)}` : "add", showRing);
+        patch(p.key, "model", (notes) => notes.filter((n) => n.id !== p.note.id), -bytes(p.note.text));
+        setSaid(L.deleted);
+      }
+      setPanel(null);
+    }, (kind) => failPanel(kind, L.deleteFailed));
+  };
+  const restore = (key: string, note: NoteRow, showRing: boolean) => {
+    const list = lists[key]?.own;
+    if (!listed(list)) return;
+    const at = list.notes.slice(0, list.notes.indexOf(note)).filter((n) => !n.deleted).length;
+    void write("undo", async () => {
+      const back = await api.invoke<Note>("memory_restore", { ...scopeArgs(key), text: note.text, at });
+      move(rowId(key, "own", back.id), showRing);
+      patch(key, "own", (notes) => notes.map((n) => n.id === note.id ? back : n), bytes(back.text));
+    }, () => setUndoFailed(true));
+  };
+  const trust = (p: Exclude<Panel, { kind: "add" }>, showRing: boolean) => void write("trust", async () => {
+    const kept = await api.invoke<Note>("memory_keep_as_mine", { ...scopeArgs(p.key), id: p.note.id });
+    move(rowId(p.key, p.store, kept.id), showRing);
+    replace(p.key, p.store, p.note, kept);
+    setPanel(null);
+  }, (kind) => failPanel(kind, L.trustFailed));
+  /** Check has no Save: a pinned memory that waits is unpinned at once, and not pinned again until trusted */
+  const unpin = (p: Exclude<Panel, { kind: "add" }>) => void write("switch", async () => {
+    const next = await api.invoke<Note>("memory_set_pinned", { ...scopeArgs(p.key), id: p.note.id, pinned: false });
+    replace(p.key, p.store, p.note, next);
+    setPanel({ ...p, note: next, pinned: false });
+  }, (kind) => failPanel(kind, L.switchFailed));
+
+  /** Try again: the button keeps focus while it runs; gone, focus goes to the first row it brought back */
+  const after = (button: HTMLElement, showRing: boolean, first: () => HTMLElement | null | undefined) =>
+    move(() => button.isConnected ? button : first(), showRing);
+  const retryGroup = (key: string, button: HTMLElement, showRing: boolean) => void readPair(key).then((pair) => {
+    if (!alive.current) return;
+    after(button, showRing, () => el(`list-${encodeURIComponent(key)}`)?.querySelector("button"));
+    setLists((all) => ({ ...all, [key]: pair }));
+  });
+  const retryFolders = (button: HTMLElement, showRing: boolean) => void readFolders().then((f) => {
+    if (!alive.current) return;
+    after(button, showRing, () => main.current?.querySelector<HTMLElement>('[data-scope^="folder:"] li button'));
+    setFolders(f);
+  });
+  const retryAll = (button: HTMLElement, showRing: boolean) => {
+    const again = { button, showRing, back: false as boolean };
+    retried.current = again;
+    // what left the page is forgotten, so it is asked again if it comes back
+    for (const k of asked.current) if (!keys.includes(k)) asked.current.delete(k);
+    setLists((all) => Object.fromEntries(Object.entries(all).filter(([k]) => keys.includes(k))));
+    void reload()
+      .then(() => Promise.all([readFolders(), Promise.all(keys.map(readPair))]))
+      .then(([f, pairs]) => {
+        if (!alive.current) return;
+        again.back = true;
+        setWriteUnsafe(undefined);
+        setFolders(f);
+        // added to what is there: a bot that came back while this ran has its own answer already
+        setLists((all) => ({ ...all, ...Object.fromEntries(keys.map((k, i) => [k, pairs[i]!])) }));
+      });
+  };
+
+  useEffect(() => {
+    guard.current = () => {
+      if (!dirty) return Promise.resolve(true);
+      refuse(true);
+      return Promise.resolve(false);
+    };
+    return () => { guard.current = null; };
+  });
   useLayoutEffect(() => {
     if (close.current) return focusWithDeferredRing(close.current);
   }, []);
-  const select = (next: typeof scope) => {
-    if (next === scope) return;
-    setScope(next);
-    main.current?.scrollTo({ top: 0 });
+  // from a bot's settings: its heading
+  useLayoutEffect(() => {
+    if (!fromSettings || jumped.current || !loaded.current) return;
+    const heading = el(`head-${encodeURIComponent(botKey ?? "")}`);
+    if (!heading) return;
+    jumped.current = true;
+    heading.scrollIntoView?.({ block: "start" });
+    focusWithDeferredRing(heading, { preventScroll: true, showRing: false });
+  });
+  useLayoutEffect(() => {
+    const box = field.current;
+    if (!box) return;
+    box.style.height = "auto";
+    box.style.height = `${box.scrollHeight}px`;
+  });
+  // the whole page tried again: its button goes before the lists are all back, so the first row is waited for
+  useLayoutEffect(() => {
+    const again = retried.current;
+    if (!again) return;
+    const at = document.activeElement;
+    if (at !== document.body && at !== close.current && at !== again.button) retried.current = null; // the owner moved on
+    else if (again.back && keys.every((k) => lists[k])) {
+      retried.current = null;
+      after(again.button, again.showRing, () => main.current?.querySelector<HTMLElement>("li[data-row] button"));
+    } else if (at === document.body && close.current) focusWithDeferredRing(close.current, { showRing: again.showRing });
+  });
+  useLayoutEffect(() => {
+    if (!focus.current) return;
+    const { find, showRing } = focus.current;
+    focus.current = null;
+    // never the page itself
+    const target = find() ?? el("add") ?? close.current;
+    if (!target) return;
+    focusWithDeferredRing(target, { preventScroll: false, showRing });
+    if (target instanceof HTMLTextAreaElement) target.setSelectionRange(target.value.length, target.value.length);
+  });
+
+  // after a failed write the pressed button may be gone or off: focus never falls to the page
+  useLayoutEffect(() => {
+    if (!failed.current || busy !== null) return;
+    failed.current = false;
+    const at = document.activeElement;
+    if (at !== document.body && !at?.matches(":disabled")) return;
+    const next = main.current?.querySelector<HTMLElement>("[data-panel] select") ?? el("cancel") ?? main.current?.querySelector<HTMLElement>(".mem-retry");
+    if (next) focusWithDeferredRing(next, { preventScroll: false, showRing: keyed.current });
+  });
+
+  // what had focus left the page (a gone memory after the next read): focus never falls to the page
+  useLayoutEffect(() => {
+    if (!held.current || held.current.isConnected || document.activeElement !== document.body) return;
+    held.current = null;
+    const next = main.current?.querySelector<HTMLElement>("li[data-row] button") ?? el("add") ?? close.current;
+    if (next) focusWithDeferredRing(next, { preventScroll: false, showRing: keyed.current });
+  });
+
+  const source = (n: Note) => n.engine === undefined
+    ? L.byYou(when(n.updatedAt))
+    : L.bySaver(n.engine === "claude" ? T.engine.claude : T.engine.codex, (n.chatId !== undefined && titleOf?.(n.chatId)) || null, when(n.createdAt ?? n.updatedAt));
+  const line = error && <p className="field-err" role="alert" id={`${uid}-error`}>{error.text}</p>;
+  const click = (run: (showRing: boolean) => void) => (e: React.MouseEvent) => run(e.detail === 0);
+
+  const textbox = (p: Exclude<Panel, { kind: "check" }>, label?: string) => {
+    const length = [...p.text].length;
+    return <>
+      <textarea ref={field} id={`${uid}-field`} className="field" rows={1} maxLength={2 * (noteChars + 1)} aria-label={label}
+        aria-invalid={error?.secret || undefined} aria-describedby={error ? `${uid}-error` : undefined}
+        value={p.text} readOnly={busy !== null || error?.dead}
+        onChange={(event) => {
+          setPanel({ ...p, text: oneLine(event.target.value) } as Panel);
+          if (!error?.dead) setError(null);
+        }}
+        onKeyDown={(event) => {
+          if (event.key !== "Enter" || event.nativeEvent.isComposing || event.keyCode === 229) return; // 229: Enter that confirms Thai IME text
+          event.preventDefault();
+          save(true);
+        }} />
+      {length >= 450 && <p className="count" data-over={length > noteChars || undefined}>{L.count(length)}</p>}
+    </>;
+  };
+  const saveButton = (p: Panel, blocked = false) => <button type="button" className="act" aria-disabled={busy === "save" || undefined}
+    disabled={blocked || !p.text.trim() || [...p.text].length > noteChars} onClick={click(save)}>{L.save}</button>;
+  const cancelButton = (run: (showRing: boolean) => void) => <button type="button" className="act quiet" id={`${uid}-cancel`} onClick={click(run)}>{L.cancel}</button>;
+
+  const addPanel = (p: Extract<Panel, { kind: "add" }>) => {
+    const lost = !choices.some((c) => c.key === p.who);
+    return <div className="mem-panel" data-panel role="group" aria-label={L.add}>
+      <label htmlFor={`${uid}-field`}>{L.addLabel}</label>
+      {textbox(p)}
+      {line}
+      {lost && <p className="field-err" role="alert">{p.who.startsWith("bot:") ? L.botGone : L.folderGone(names.get(p.who.slice(7)) ?? L.folder(baseName(p.who.slice(7)), []))}</p>}
+      <div className="bar">
+        <span className="bot-select">
+          <select className="field" aria-label={L.who} value={lost ? "" : p.who} onChange={(e) => { setPanel({ ...p, who: e.target.value }); setError(null); }}>
+            {lost && <option value="" disabled>{L.chooseWho}</option>}
+            {choices.map((c) => <option key={c.key} value={c.key}>{c.label}</option>)}
+          </select>
+          <Chevron to="down" />
+        </span>
+        {cancelButton(cancel)}
+        {saveButton(p, lost)}
+      </div>
+    </div>;
   };
 
-  return <section className="pane mem" inert={behind || undefined} aria-label="Memory" onKeyDown={(event) => {
-    if (event.key === "Escape" && !event.nativeEvent.isComposing && !document.getElementById(`${panelId}-field`)) {
-      event.stopPropagation();
-      onClose(true);
+  const notePanel = (p: Exclude<Panel, { kind: "add" }>, pins: number) => {
+    if (p.ask) {
+      return <div className="mem-panel" data-panel role="group" aria-label={L.deleteThis} aria-describedby={`${uid}-words ${uid}-src`}>
+        <p className="words" id={`${uid}-words`}>{p.note.text}</p>
+        <p className="src" id={`${uid}-src`}>{L.ask}</p>
+        {line}
+        <div className="bar">
+          {cancelButton(error?.dead ? cancel : unask)}
+          {!error?.dead && <button type="button" className="act danger" aria-disabled={busy === "delete" || undefined} onClick={click(remove)}>{L.delete}</button>}
+        </div>
+      </div>;
     }
+    const full = pins >= pinMax && !p.pinned && !p.note.pinned;
+    const check = p.kind === "check";
+    const on = check ? busy !== "switch" && !!p.note.pinned : p.pinned;
+    const locked = check ? !p.note.pinned : full;
+    return <div className="mem-panel" data-panel role="group" aria-label={check ? L.checkThis : L.changeThis}
+      aria-describedby={check ? `${uid}-words ${uid}-src` : undefined}>
+      {p.kind === "check" ? <p className="words" id={`${uid}-words`}>{p.note.text}</p> : textbox(p as Exclude<Panel, { kind: "check" }>, L.field)}
+      <p className="src" id={`${uid}-src`}>
+        {source(p.note)}{check && <>. {L.outside}{p.note.pinned && ` ${L.outsidePinned}`}</>}
+      </p>
+      {check && p.wasPinned && !p.note.pinned && <p className="src" id={`${uid}-why`} role="status">{L.unpinned}</p>}
+      {(!check || p.wasPinned) && !error?.dead && <div className="mem-switch">
+        <span>{L.switch}{!check && full && <small id={`${uid}-why`}>{L.pinsFull(pinMax)}</small>}</span>
+        <button type="button" className="sw" role="switch" aria-checked={on} aria-label={L.switch} aria-disabled={locked || busy !== null || undefined}
+          aria-describedby={locked ? `${uid}-why` : undefined}
+          onClick={() => {
+            if (locked || inFlight.current) return;
+            if (check) unpin(p);
+            else setPanel({ ...p, pinned: !p.pinned });
+          }} />
+      </div>}
+      {line}
+      <div className="bar">
+        {!error?.dead && <button type="button" className="act quiet flat" id={`${uid}-delete`} aria-disabled={busy === "delete" || undefined} onClick={click(remove)}>{L.delete}</button>}
+        {cancelButton(cancel)}
+        {!error?.dead && (check
+          ? <button type="button" className="act quiet" aria-disabled={busy === "trust" || undefined} onClick={click((ring) => trust(p, ring))}>{L.trust}</button>
+          : saveButton(p))}
+      </div>
+    </div>;
+  };
+
+  const title = (key: string, one: boolean) => {
+    if (key === "all") return <>{L.everyBot(one)}</>;
+    if (key.startsWith("folder:")) return <><Glyph name="folder" />{L.anyBot(names.get(key.slice(7)) ?? L.folder(baseName(key.slice(7)), []), one)}</>;
+    const b = known.current.get(key.slice(4));
+    return <>{b && <BotAvatar role={b.role} colour={(b.color >= 1 && b.color <= 8 ? b.color : 8) as BotColour} size={24} />}{L.onlyBot(b?.name ?? bot?.name ?? "", one)}</>;
+  };
+  const tryAgain = (run: (button: HTMLElement, showRing: boolean) => void) =>
+    <button type="button" className="act quiet mem-retry" onClick={(e) => run(e.currentTarget, e.detail === 0)}>{L.tryAgain}</button>;
+
+  const ready = loaded.current && !off && !failedAll;
+  const folderTrouble = folders === "failed" || !!found && (found.unreadable > 0 || found.failed.length > 0);
+  const hidden = found?.hidden ?? 0;
+  const empty = ready && groups.length === 0 && !folderTrouble && hidden === 0;
+  const adding = panel?.kind === "add" ? panel : null;
+  const addButton = <button type="button" className="act quiet add" id={`${uid}-add`} onClick={click(openAdd)}>{L.add}</button>;
+  const current = bot && (bots?.find((b) => b.id === bot.id)?.name ?? bot.name);
+
+  return <section className="pane mem" inert={behind || undefined} aria-label="Memory" onFocusCapture={(event) => { held.current = event.target; }} onKeyDown={(event) => {
+    if (event.key !== "Escape" || event.nativeEvent.isComposing || event.keyCode === 229) return;
+    event.stopPropagation();
+    if (!panel || !ready) onClose(true);
+    else if (panel.kind !== "add" && panel.ask && !error?.dead) unask(true);
+    else cancel(true);
   }}>
     <header {...DRAG}>
       {toolbar}
@@ -613,30 +651,93 @@ export function MemoryPage({ api, folder, chat, bot, toolbar, behind, onClose, t
       <button type="button" ref={close} className="icon memory-close" aria-label="Close Memory"
         onClick={(e) => onClose(e.detail === 0)}>{CloseIcon}</button>
     </header>
-    <main ref={main}>
+    {/* a key still held, or a second click, presses nothing that the first press put under it */}
+    <main ref={main} onMouseDownCapture={(event) => {
+      // the second press of a double click often lands on a blank part: focus stays in the panel
+      const inPanel = document.activeElement?.closest("[data-panel]");
+      if (event.detail > 1 && inPanel && !(event.target as Element).closest("textarea,select")) event.preventDefault();
+    }} onKeyDownCapture={(event) => {
+      keyed.current = true;
+      if (event.key === "Enter" && event.repeat) { event.preventDefault(); event.stopPropagation(); }
+    }} onClickCapture={(event) => {
+      const at = event.target as Element;
+      if (event.detail > 1 && at.closest("li,[data-panel]")) { event.preventDefault(); event.stopPropagation(); return; }
+      keyed.current = event.detail === 0;
+      // WebKit leaves a clicked button unfocused, and Esc only works from inside the page
+      const pressed = event.detail && at.closest<HTMLElement>("[data-panel] button");
+      if (pressed) focusWithDeferredRing(pressed);
+    }}>
       <div className="col">
-        <div className="mem-head"><h2>Memory</h2></div>
-        <p className="mem-lead">Codex and Claude save what’s worth keeping as you chat, and read it when it helps. Pin one to put it in every new chat. You can edit or delete any memory.</p>
-        <div className="scopes" role="tablist" aria-label="Memory for" onKeyDown={(event) => {
-          if (tabs.length < 2 || !["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
-          event.preventDefault();
-          const at = tabs.findIndex((t) => t.key === scope);
-          const next = tabs[event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : (at + (event.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length]!.key;
-          select(next);
-          const target = document.getElementById(`${id}-${next}`);
-          if (target) focusWithDeferredRing(target, { showRing: true });
-        }}>
-          {tabs.map((t) => <button key={t.key} type="button" className="scope" role="tab" id={`${id}-${t.key}`} aria-controls={panelId}
-            aria-selected={scope === t.key} tabIndex={scope === t.key ? 0 : -1} title={t.key === "all" ? undefined : t.name}
-            onClick={() => select(t.key)}>{t.key === "folder" && <><Glyph name="folder" /> </>}<span>{t.name}</span></button>)}
+        <div className="mem-head">
+          <h2>{L.title}</h2>
+          {ready && !empty && !adding && addButton}
         </div>
-        <MemoryNotes key={tabId} api={api} scope={scope === "bot" && bot ? { bot: bot.id } : { folder: scope === "folder" ? folder : null }}
-          who={scope === "bot" ? bot?.name : undefined} panelId={panelId} tabId={tabId}
-          onWrite={() => setRevision((value) => value + 1)} titleOf={titleOf} />
-        <details className="sees" onToggle={(e) => setPreview(e.currentTarget.open)}>
-          <summary><Chevron to="right" />What a new chat {bot && `with ${bot.name} `}sees {label}</summary>
-          {preview && <ReadOnlyPreview key={revision} api={api} folder={folder} chat={chat} bot={bot?.id} />}
-        </details>
+        {off ? <div className="mem-err" role="alert">
+          <p>{B.unsafe}</p><p>{L.fileKept(unsafeFile!)}</p>
+          {tryAgain(retryAll)}
+        </div>
+        : failedAll ? <div className="mem-err" role="alert"><p>{L.cantLoad}</p>{tryAgain(retryAll)}</div>
+        : !loaded.current ? <p className="mem-lead" role="status">{L.loading}</p>
+        : <>
+          <p className="mem-lead">{empty ? L.empty : L.lead}</p>
+          {adding ? addPanel(adding) : empty && <div className="mem-empty">
+            <p>{L.forExample}</p>
+            <p className="say">{L.example}</p>
+            {addButton}
+          </div>}
+          {groups.map(({ key, pair, items, failure }) => {
+            const id = encodeURIComponent(key);
+            const { own, model } = pair;
+            const pins = items.filter(({ note }) => !note.deleted && note.pinned).length;
+            return <section key={key} className="mem-group" data-scope={key}>
+              <h3 id={`${uid}-head-${id}`} tabIndex={-1}>{title(key, items.filter(({ note }) => !note.deleted).length === 1)}</h3>
+              <ul className="mem-list" id={`${uid}-list-${id}`} aria-labelledby={`${uid}-head-${id}`}>
+                {items.map(({ store, note }) => {
+                  const row = rowKey(key, store, note.id);
+                  if (panel && panel.kind !== "add" && panel.key === key && panel.store === store && panel.note.id === note.id) {
+                    return <li key={row} data-row={row}>{notePanel(panel, pins)}</li>;
+                  }
+                  if (note.deleted) {
+                    return <li key={row} data-row={row} data-gone>
+                      <div className="mem-gone">
+                        <span role="status">{L.deleted}</span>
+                        <button type="button" className="mini" id={`${uid}-undo`} aria-disabled={busy === "undo" || undefined}
+                          onClick={click((ring) => restore(key, note, ring))}>{L.undo}</button>
+                      </div>
+                      {undoFailed && <p className="field-err" role="alert">{L.undoFailed}</p>}
+                    </li>;
+                  }
+                  return <li key={row} data-row={row}>
+                    <button type="button" className="mem-row" id={`${uid}-${rowId(key, store, note.id)}`} aria-expanded="false"
+                      onClick={click((ring) => openNote(key, store, note, ring))}>
+                      <span className="txt">{note.text}{note.outside && <span className="src">{L.notChecked}</span>}</span>
+                      {note.pinned && <span className="pinmark">{PinIcon}<span className="sr">{L.readFirst}</span></span>}
+                      {note.outside && <span className="mini">{L.check}</span>}
+                    </button>
+                  </li>;
+                })}
+              </ul>
+              {!items.length && !failure && <p className="mem-lead">{L.nothingHere}</p>}
+              {listed(own) && own.bytes >= 0.9 * own.limit && <p className="mem-lead">{L.almostFullOwn}</p>}
+              {listed(model) && (model.bytes >= 0.9 * model.limit || model.notes.length >= botAlmost) && <p className="mem-lead">{L.almostFullBot}</p>}
+              {failure && <div className="mem-err" role="alert">
+                <p>{failure.kind === "folder_refused" ? L.cantOpenFolder(names.get(key.slice(7)) ?? "folder") : L.cantLoadGroup}</p>
+                {tryAgain((button, ring) => retryGroup(key, button, ring))}
+              </div>}
+            </section>;
+          })}
+          {folderTrouble && <div className="mem-err" role="alert"><p>{L.cantReadFolders}</p>{tryAgain(retryFolders)}</div>}
+          {hidden > 0 && <p className="mem-new-only">{L.hidden(hidden)}</p>}
+          <p className="sr" role="status">{said}</p>
+          <p className="mem-new-only">{L.newChats}</p>
+          <details className="sees" onToggle={(e) => setPreview(e.currentTarget.open)}>
+            <summary><Chevron to="right" />{L.reads}</summary>
+            {preview && <>
+              <p className="mem-lead">{L.readsFor(current, folder ? baseName(folder) : undefined)}</p>
+              <ReadOnlyPreview key={revision} api={api} folder={folder} chat={chat} bot={bot?.id} />
+            </>}
+          </details>
+        </>}
       </div>
     </main>
   </section>;

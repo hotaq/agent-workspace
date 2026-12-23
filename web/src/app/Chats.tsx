@@ -1449,7 +1449,9 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
       ))}
       {memory && <MemoryPage key={`${memory.folder ?? ""}\n${memory.bot?.id ?? ""}`} api={memoryApi} folder={memory.folder} chat={memory.chat}
         bot={memory.bot && { id: memory.bot.id, name: ownBots(listing).find((b) => b.id === memory.bot!.id)?.name ?? memory.bot.name }}
-        toolbar={toolbar} behind={narrow && listShown} onClose={closeMemory} titleOf={(chat) => rows.find((r) => r.chat === chat)?.title ?? null} />}
+        fromSettings={memory.from !== undefined} bots={listing && bots.flatMap((row) => (row.gone ? [] : ownBots(listing).find((b) => b.id === row.id) ?? []))}
+        botsFailed={listFailed} unsafe={refusedFile(listing)} reload={() => loadBots()} guard={leaveGuard}
+        toolbar={toolbar} behind={narrow && listShown} onClose={(ring) => leaving(() => closeMemory(ring))} titleOf={(chat) => rows.find((r) => r.chat === chat)?.title ?? null} />}
       {notesOpen && (
         <Suspense fallback={null}>
           <NotesPage api={api} toolbar={toolbar} behind={narrow && listShown} onClose={closeNotes} shelf={noteShelf} />

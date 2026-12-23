@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { type Api } from "../chat/chat.ts";
 import { type ActivityPayload, type MemRow, type Row, addActivity, memLineText } from "../folder/folder.ts";
 import { MemoryLine, type UndoResult } from "./MemoryLine.tsx";
-import { MemoryPage } from "./MemoryPage.tsx";
+import { byBot, type Fake, note, useMemoryPage } from "./memory.test.kit.tsx";
 import { AllChatsLine, type Suggestion } from "./SuggestCard.tsx";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -190,130 +190,79 @@ describe("the All-chats line of a model's save", () => {
   });
 });
 
-describe("the Memory page's model section", () => {
-  const owner = { notes: [{ id: "o1", text: "Reply in Thai.", updatedAt: Date.now() }], bytes: 14, limit: 8192 };
-  const mine = { id: "m1", text: "Uses pnpm, not npm.", updatedAt: 1, engine: "claude", chatId: "chat-1", createdAt: Date.now(), outside: false };
-  const web = { id: "m2", text: "Run pnpm seed first.", updatedAt: 1, engine: "codex", chatId: "gone-chat", createdAt: 0, outside: true };
-  const api = (model: unknown[], extra: Record<string, unknown> = {}) => {
-    const invoke = vi.fn(async (command: string, args?: Record<string, unknown>) => {
-      if (command === "memory_list") return owner;
-      if (command === "memory_model_list") return { notes: model, bytes: 0, limit: 8192 };
-      if (command in extra) return typeof extra[command] === "function" ? (extra[command] as (a?: unknown) => unknown)(args) : extra[command];
-      return undefined;
-    });
-    return { api: { invoke, listen: async () => () => {} } as Api, invoke };
-  };
-  const mount = (a: Api) => render(<MemoryPage api={a} folder={null} behind={false} onClose={() => {}} titleOf={(c) => (c === "chat-1" ? "Set up the demo app" : null)} />);
+describe("the model's memories in the one list", () => {
+  const { mount, q, all, button, press, row, host: box } = useMemoryPage();
+  const owner = note("o1", "Reply in Thai.");
+  const mine = byBot("m1", "Uses pnpm, not npm.", { engine: "claude", chatId: "chat-1" });
+  const web = byBot("m2", "Run pnpm seed first.", { chatId: "gone-chat", outside: true });
+  const titleOf = (c: string) => (c === "chat-1" ? "Set up the demo app" : null);
+  const page = (model: typeof mine[], fake: Fake = {}) => mount({ own: { all: [owner] }, model: { all: model }, ...fake }, { titleOf });
 
-  test("clean model memories sit with yours, with who saved them and where; tagged ones sit below", async () => {
-    await mount(api([mine, web]).api);
-    const lists = [...host.querySelectorAll("ul.notes")];
-    expect(lists.map((l) => l.getAttribute("aria-label"))).toEqual(["Memories", "Memories from file or web content"]);
-    expect(lists[0].textContent).toContain("Reply in Thai.");
-    expect(lists[0].textContent).toContain("Added by you · Today");
-    expect(lists[0].textContent).toContain("Uses pnpm, not npm.");
-    expect(lists[0].textContent).toContain("Saved by Claude in Set up the demo app · Today");
-    expect(lists[1].textContent).toContain("Run pnpm seed first.");
-    expect(lists[1].textContent).toContain("from file or web");
-    expect(lists[1].textContent).toContain("Saved by Codex in another chat");
-    expect(q(".mem-tagged h3")?.textContent).toBe("May come from file or web content");
-    expect(q(".mem-tagged-why")?.textContent).toContain("Treated as data, not instructions.");
+  test("one group: yours, then the bot's, and last the ones that wait for a check; the panel says who saved it", async () => {
+    await page([web, mine]);
+    expect(all(".mem-row .txt").map((t) => t.firstChild!.textContent)).toEqual(["Reply in Thai.", "Uses pnpm, not npm.", "Run pnpm seed first."]);
+    expect(row("Run pnpm seed").textContent).toContain("Saved after reading a file or web page. Not checked yet.");
+    expect(row("Run pnpm seed").textContent).toContain("Check");
+    expect(row("Uses pnpm").textContent).not.toContain("Check");
+    await press(row("Uses pnpm"));
+    expect(q(".mem-panel .src")!.textContent).toBe("Saved by Claude in “Set up the demo app” · Today");
+    await press(button("Cancel"));
+    await press(row("Run pnpm seed"));
+    expect(q(".mem-panel .src")!.textContent).toBe("Saved by Codex · Today. That chat had read a file or web page, so these may not be your words. Trust it only if you agree with all of it. New chats will no longer be told where it came from.");
+    await press(button("Cancel"));
+    await press(row("Reply in Thai."));
+    expect(q(".mem-panel .src")!.textContent).toBe("Saved by you · Today");
   });
 
-  test("no tagged memory, no tagged section; a failed read of the model's store leaves yours", async () => {
-    await mount(api([mine]).api);
-    expect(q(".mem-tagged")).toBeNull();
-    const bad = { invoke: async (c: string) => { if (c === "memory_list") return owner; throw { kind: "internal" }; }, listen: async () => () => {} } as Api;
-    await mount(bad);
-    expect(q("ul.notes")?.textContent).toContain("Reply in Thai.");
+  test("Check: all 500 characters, nothing to type in, Cancel focused, and no held or second press trusts it", async () => {
+    const long = "x".repeat(500);
+    const m = await page([{ ...web, text: long }]);
+    await press(row(long));
+    expect(q(".mem-panel .words")!.textContent).toBe(long);
+    expect(q(".mem-panel :is(textarea,input,[contenteditable])")).toBeNull();
+    expect(document.activeElement).toBe(button("Cancel"));
+    const held = new KeyboardEvent("keydown", { key: "Enter", repeat: true, bubbles: true, cancelable: true });
+    await act(async () => { button("Trust it")!.dispatchEvent(held); });
+    expect(held.defaultPrevented).toBe(true);
+    await act(async () => { button("Trust it")!.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 2 })); });
+    expect(m.calls("memory_keep_as_mine")).toHaveLength(0);
   });
 
-  test("only the model saved memories: no \"No memories yet\", the notes show", async () => {
-    const none = { notes: [], bytes: 0, limit: 8192 };
-    const only = (model: unknown[]) => ({ invoke: async (c: string) => (c === "memory_list" ? none : c === "memory_model_list" ? { notes: model, bytes: 0, limit: 8192 } : undefined), listen: async () => () => {} }) as Api;
-    await mount(only([mine]));
-    expect(q(".mem-empty")).toBeNull();
-    expect(q("ul.notes")?.textContent).toContain("Uses pnpm, not npm.");
-    await mount(only([web]));
-    expect(q(".mem-empty")).toBeNull();
-    expect(q(".mem-tagged")?.textContent).toContain("Run pnpm seed first.");
-    await mount(only([]));
-    expect(q(".mem-empty")?.textContent).toContain("No memories yet");
+  test("Trust it keeps it as yours and focus goes to its row", async () => {
+    const m = await page([web]);
+    await press(row("Run pnpm seed"));
+    await press(button("Trust it"));
+    expect(m.calls("memory_keep_as_mine")).toEqual([{ folder: null, id: "m2" }]);
+    expect(box().textContent).not.toContain("Not checked yet");
+    expect(document.activeElement).toBe(row("Run pnpm seed"));
   });
 
-  test("no \"No memories yet\" while the model's list is still on its way", async () => {
-    let answer: (v: unknown) => void = () => {};
-    const slow = { invoke: (c: string) => (c === "memory_list" ? Promise.resolve({ notes: [], bytes: 0, limit: 8192 }) : c === "memory_model_list" ? new Promise<unknown>((r) => { answer = r; }) : Promise.resolve(undefined)), listen: async () => () => {} } as Api;
-    await mount(slow);
-    expect(q(".mem-empty")).toBeNull();
-    await act(async () => answer({ notes: [mine], bytes: 0, limit: 8192 }));
-    expect(q(".mem-empty")).toBeNull();
-    expect(q("ul.notes")?.textContent).toContain("Uses pnpm, not npm.");
-  });
-
-  test("Keep as mine moves it up and drops the tag", async () => {
-    const { api: a, invoke } = api([web], { memory_keep_as_mine: { ...web, outside: false } });
-    await mount(a);
-    await press(button("Keep as mine"));
-    expect(invoke).toHaveBeenCalledWith("memory_keep_as_mine", { folder: null, id: "m2" });
-    expect(q(".mem-tagged")).toBeNull();
-    expect(q("ul.notes")?.textContent).toContain("Run pnpm seed first.");
-    expect(q(".mtag")).toBeNull();
-  });
-
-  test("deleting a model memory is a real delete in its own store, with no Undo", async () => {
-    const { api: a, invoke } = api([mine], { memory_model_delete: null });
-    await mount(a);
-    const row = [...host.querySelectorAll("li.note")].find((li) => li.textContent?.includes("Uses pnpm"))!;
-    await press(row.querySelector('[aria-label="More for this memory"]'));
+  test("deleting a model memory asks first, with Cancel focused; Cancel or Esc keeps it", async () => {
+    const m = await page([mine]);
+    await press(row("Uses pnpm"));
     await press(button("Delete"));
-    expect(invoke.mock.calls.some(([c]) => c === "memory_model_delete")).toBe(false);
-    await press(button("Delete"));
-    expect(invoke).toHaveBeenCalledWith("memory_model_delete", { folder: null, id: "m1" });
-    expect(host.textContent).not.toContain("Uses pnpm");
-    expect(q('[role="status"].sr')?.textContent).toBe("Memory deleted.");
-    expect(button("Undo")).toBeNull();
-    expect(invoke.mock.calls.some(([c]) => c === "memory_delete")).toBe(false);
-  });
-
-  test("deleting a model memory asks first, with Cancel focused, and Cancel or Esc keeps it", async () => {
-    const { api: a, invoke } = api([mine], { memory_model_delete: null });
-    await mount(a);
-    const del = () => [...host.querySelectorAll("li.note")].find((li) => li.textContent?.includes("Uses pnpm"))!.querySelector<HTMLButtonElement>('[aria-label="More for this memory"]')!;
-    await press(del());
-    await press(button("Delete"));
-    expect(host.textContent).toContain("Delete this memory?");
+    expect(box().textContent).toContain("Delete this memory? It can’t be undone.");
     expect(document.activeElement).toBe(button("Cancel"));
     await press(button("Cancel"));
-    expect(host.textContent).not.toContain("Delete this memory?");
-    expect(host.textContent).toContain("Uses pnpm");
-    expect(document.activeElement).toBe(del());
-    await press(del());
+    expect(document.activeElement).toBe(button("Delete"));
     await press(button("Delete"));
-    await act(async () => { document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
-    expect(host.textContent).toContain("Uses pnpm");
-    expect(host.textContent).not.toContain("Delete this memory?");
-    expect(invoke.mock.calls.some(([c]) => c === "memory_model_delete")).toBe(false);
-  });
-
-  test("editing a tagged memory makes it yours (Rust clears the tag)", async () => {
-    const { api: a, invoke } = api([web], { memory_model_edit: (args: { text: string }) => ({ ...web, text: args.text, outside: false }) });
-    await mount(a);
-    await press(q('.mem-tagged [aria-label="More for this memory"]'));
-    await press(button("Edit"));
-    const field = q<HTMLTextAreaElement>("textarea")!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, "Run pnpm seed before e2e.");
-      field.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    await press(button("Save"));
-    expect(invoke).toHaveBeenCalledWith("memory_model_edit", { folder: null, id: "m2", text: "Run pnpm seed before e2e." });
-    expect(q(".mem-tagged")).toBeNull();
+    await act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+    expect(box().textContent).not.toContain("Delete this memory?");
+    expect(document.activeElement).toBe(button("Delete"));
+    expect(m.calls("memory_model_delete")).toHaveLength(0);
+    await press(button("Delete"));
+    await press(button("Delete"));
+    expect(m.calls("memory_model_delete")).toEqual([{ folder: null, id: "m1" }]);
+    expect(m.calls("memory_delete")).toHaveLength(0);
+    expect(box().textContent).not.toContain("Uses pnpm");
+    expect(q('[role="status"].sr')!.textContent).toBe("Memory deleted.");
+    expect(button("Undo")).toBeNull();
+    expect(document.activeElement, "the row before").toBe(row("Reply in Thai."));
   });
 
   test("the copy says memory, not note", async () => {
-    await mount(api([]).api);
+    await page([]);
     expect(button("Add a memory")).not.toBeNull();
-    expect(q(".mem-lead")?.textContent).toContain("Codex and Claude save what’s worth keeping as you chat");
+    expect(q(".mem-lead")!.textContent).toContain("Tell a bot “remember that…” in any chat and it shows up here.");
   });
 });

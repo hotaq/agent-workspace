@@ -192,6 +192,8 @@ struct Index {
     truncated: bool,
     /// ids of note files the last walk saw but did not take in
     skipped: HashSet<String>,
+    /// one of them is more than a link to a plain file (which hides no note), so the list lacks a note that is there
+    lacks: bool,
     /// a folder could not be opened or listed to its end, or is a link (never followed), or an entry's kind could not be
     /// told, so which ids are there is not known
     unopened: bool,
@@ -210,6 +212,8 @@ impl Index {
 struct Walk {
     /// the id of every `<id>.md` entry, taken in or not
     seen: HashSet<String>,
+    /// those of `seen` on an entry that is not a link to a plain file
+    real: HashSet<String>,
     unopened: bool,
     found: Vec<Arc<Entry>>,
     bytes: u64,
@@ -712,7 +716,7 @@ impl Vault {
                     (index.epoch, index.notes.clone())
                 }
             };
-            let mut walk = Walk { seen: HashSet::new(), unopened: false, found: vec![], bytes: 0, truncated: false };
+            let mut walk = Walk { seen: HashSet::new(), real: HashSet::new(), unopened: false, found: vec![], bytes: 0, truncated: false };
             #[cfg(test)]
             {
                 self.walks.fetch_add(1, Ordering::Relaxed);
@@ -740,6 +744,7 @@ impl Vault {
                 next.notes.insert(e.summary.id.clone(), e);
             }
             // collected anew, so a full list does not keep room for every id it saw
+            next.lacks = walk.real.iter().any(|id| !next.notes.contains_key(id));
             next.skipped = walk.seen.into_iter().filter(|id| !next.notes.contains_key(id)).collect();
             *index = next;
             self.ready.store(true, Ordering::Release);
@@ -805,9 +810,13 @@ impl Vault {
             let id = name.strip_suffix(".md").filter(|id| is_id(id));
             // what may hold notes and was not walked: a folder that could not be opened (one that could be was walked above),
             // an entry whose kind cannot be told, a link that may lead to a folder (whatever it is named)
-            w.unopened |= matches!(kind, libc::DT_DIR | libc::DT_UNKNOWN) || (kind == libc::DT_LNK && !links_to_file(dir.as_raw_fd(), &name));
+            let to_file = kind == libc::DT_LNK && links_to_file(dir.as_raw_fd(), &name);
+            w.unopened |= matches!(kind, libc::DT_DIR | libc::DT_UNKNOWN) || (kind == libc::DT_LNK && !to_file);
             let Some(id) = id else { continue };
             w.seen.insert(id.to_owned());
+            if !to_file {
+                w.real.insert(id.to_owned());
+            }
             if !matches!(kind, libc::DT_REG | libc::DT_UNKNOWN) {
                 continue;
             }
@@ -1054,7 +1063,7 @@ impl Vault {
     /// Whether the last read could not see into something, so the list may lack notes that are there
     pub fn unread(&self) -> bool {
         let index = self.index.lock().unwrap_or_else(|e| e.into_inner());
-        index.unopened || !index.skipped.is_empty()
+        index.unopened || index.lacks
     }
 
     /// Whether a note is not in the list though its file may be there, so who may see it cannot be checked

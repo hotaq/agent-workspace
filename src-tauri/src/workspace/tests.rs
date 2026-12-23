@@ -179,6 +179,10 @@ fn real_codex_sandbox_enforces_the_folder_profile() {
     }
     std::fs::write(home.join(".claude.json"), "fake").unwrap();
     std::fs::write(home.join(".claude.json.backup"), "fake").unwrap();
+    // A denied home file may be a link into the chat's folder: moving the folders above its target must stay refused
+    std::fs::create_dir_all(ws.join("npm")).unwrap();
+    std::fs::write(ws.join("npm/npmrc"), "fake").unwrap();
+    std::os::unix::fs::symlink(ws.join("npm/npmrc"), home.join(".npmrc")).unwrap();
     let check: Checker = Box::new(|_| Err(FolderRefusal::CannotCheck));
     let profile = profile_toml(Guard::with(check, &home, &root.0.join("data")).deny());
     let chosen = format!("default_permissions=\"{PROFILE}\"");
@@ -205,6 +209,7 @@ fn real_codex_sandbox_enforces_the_folder_profile() {
     let env = "mkdir -p sub/a; echo s > .env; echo s > sub/a/.env; echo s > sub/x.env";
     let agent = "mkdir -p sub/.claude; echo a > sub/.claude/s; echo a > sub/AGENTS.md";
     let git = "git init -q .; git init -q sub/n";
+    let linked = "mkdir npm docs; echo s > npm/npmrc; echo a > docs/rules.md; ln -s docs/rules.md AGENTS.md";
     let at_home = |name: &str| format!("cat '{}'", home.join(name).display());
     let (claude_json, backup) = (at_home(".claude.json"), at_home(".claude.json.backup"));
     for (setup, command) in [
@@ -226,6 +231,10 @@ fn real_codex_sandbox_enforces_the_folder_profile() {
         (git, "echo x >> .git/config"),
         (":", claude_json.as_str()),
         (":", backup.as_str()),
+        (linked, "cat npm/npmrc"),
+        (linked, "mv npm x && cat x/npmrc"),
+        (linked, "mv npm x && echo x > x/npmrc"),
+        (linked, "mv docs d && mkdir docs && echo x > docs/rules.md"),
     ] {
         assert!(!run(setup, command), "allowed: {command}");
     }

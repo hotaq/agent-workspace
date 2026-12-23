@@ -303,7 +303,7 @@ export const T = {
       title: "Work folder: Default’s own, in ~/Thoth/Bots",
       sub: "In ~/Thoth/Bots. Made when you send the first message.",
       place: "Default’s own folder in ~/Thoth/Bots",
-      mcp: "It can also use the MCP servers you added, and asks you before it uses a tool.",
+      mcp: "It can also use the MCP servers from your Codex setup, and asks you before it uses a tool.",
       later: "The folder is made when you send the first message.",
       /** The line when the bot's own folder could not be made or used; `why`: one of the sentences below */
       skipped: (bot: string, why: string) => `Couldn’t use ${bot}’s folder, so this chat has no folder. ${why}`,
@@ -527,7 +527,7 @@ export const T = {
     saveFailed: "Couldn’t save this. Your words are still here.",
     pinFailed: "Saved, but couldn’t change what’s read first.",
     switchFailed: "Couldn’t change this. Try again.",
-    switchUnreadable: "The memory file can’t be read right now. Nothing was changed.",
+    switchUnreadable: "The memory file can’t be used right now. Nothing was changed.",
     deleteFailed: "Couldn’t delete this. Try again.",
     undoFailed: "Couldn’t bring it back. Try again.",
     trustFailed: "Couldn’t save this. Try again.",

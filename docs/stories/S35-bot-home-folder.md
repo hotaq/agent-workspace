@@ -47,7 +47,7 @@ Owner's words (2026-12-23): "ให้บอตทุกตัวมีโฟล
 - [ ] Test rule: try the app only as a debug build with `THOTH_DEV_BOT_ROOT` set. A release build takes the home folder from the system account, not from `HOME`, so it writes the real `~/Thoth` even under a made-up `HOME`. A release build is for the owner's own trial only.
 
 ### Default (PR 2)
-- [ ] Default is text only today when it has no folder. With its own folder it becomes a folder chat: it can edit files and run commands there. A Codex chat in it also gets the owner's MCP servers, which ask before a tool is used; a Claude chat in it gets none (F8). The change log and the screen say so.
+- [ ] Default is text only today when it has no folder. With its own folder it becomes a folder chat: it can edit files and run commands there. A Codex chat in it also gets the MCP servers set up in Codex (not the ones added in Thoth's Settings), which ask before a tool is used; a Claude chat in it gets none (F8). The change log and the screen say so.
 - [ ] Opening the app, with nothing sent, makes no folder for Default, starts no process in it and starts no MCP server for it (decision 4). This is about Default's own folder; a start-up chat in the last used folder works as it does today.
 - [ ] MCP calls keep today's rule: a card for each call, except the same tool with the same arguments after the owner chose "Allow for this chat".
 - [ ] When Default's folder cannot be made at the first message, the message is not sent and stays in the text box, with the reason. The owner can choose a folder or send again as text only.
@@ -94,27 +94,41 @@ Owner's words (2026-12-23): "ให้บอตทุกตัวมีโฟล
 - F5: `THOTH_DEV_BOT_ROOT` must be a full path that passes the guard, with a test that a release build does not contain the name.
 - F6: Claude refuses a folder on a disk that tells upper and lower case apart; the screen needs a reason for it.
 - F7, known limit: in a Codex chat's folder, commands are kept from `.env` files, `*.env.*` files and folders named like that. A folder named `.env` or `real.env` is not covered, because `.env/` is often a Python virtual environment.
-- F8: give a Claude chat of Default in its own folder the owner's MCP servers too, with the same check of which bot it is (`owners_servers`). Needs a new Security review.
+- F8: give a Claude chat of Default in its own folder the MCP servers added in Thoth's Settings, with the same check of which bot it is (`owners_servers`). Today those servers can't be used in Default's own folder at all (Claude gets none there and Codex never reads that list), so this is the next work after the follow-up PR: a PR of its own, with a new Security review.
 - F9: refuse a new-chat request that asks for the own folder and also names a folder or the last one. The screen never sends this.
 - F10 (UX/UI): better next steps in the lines for a folder with a refused path and for a folder that can't be found, and name the chat's engine where the screen turns an unknown reason into words.
+- F11, known limit: the line saying why a chat has no folder lives in the screen. It stays until that chat's page is closed and does not come back after that. Accepted; keeping it would need a Rust change.
 
 ## Tasks
 
-- [ ] PR 1, Rust: make, record and use the folder for bots (not Default); skip it as last used folder; tests; no screen change
-- [ ] PR 2, screen: Bot settings, New bot, delete box; Default's own folder
-- [ ] User test in the built app, at most 3 real engine calls
-- [ ] Retro
+- [x] PR 1, Rust: make, record and use the folder for bots (not Default); skip it as last used folder; tests; no screen change (#354)
+- [x] PR 2, screen: Bot settings, New bot, delete box; Default's own folder (#358, merged 2026-12-23 as `9ffc271c`)
+- [ ] User test in the built app, at most 3 real engine calls: 2 of 3 used, both passed (Codex 1, Claude 1). The third was not used: a Codex chat takes MCP servers only from the user's own Codex config, so no test server could be added. **A real MCP tool card in a Codex chat of Default has not been tried; the owner accepted that.**
+- [x] Retro (`docs/retro/2026-12-23-s35-bot-folders.md`)
 
 ## Numbers
 
 | Measure | Value | Source |
 |---|---|---|
+| Lines, PR 1 (Rust) | +599 / −27 in 13 files | #354 |
+| Lines, PR 2 (screens and Default) | +719 / −112 in 31 files | #358 |
+| Tests after merging `main` | vitest 1085/1085 | #358 |
+| Tests before that merge | `cargo test --lib` 1205 passed, 7 ignored; Playwright WebKit 250/250 | #358 |
+| App JS and CSS, gzip | 194,901 to 196,615 bytes | #358 |
+| Cost of a new bot chat | one lock hold, at most two `mkdir` for the levels, one read of `homes.json` | #354 |
+| Follow-up PR | vitest 1086/1086, Playwright WebKit 260/260; JS and CSS gzip 198,706 to 198,737 bytes (+31) | follow-up PR |
+| New dependencies | none | |
 
 ## Reviews
 
 | Reviewer | Result | Commit | Link |
 |---|---|---|---|
 | Security (story) | The plan stands; conditions B1 to B12 added | f5e53ceb | report kept with the team until I88 is fixed |
+| Security (PR 1) | Pass, B1 to B10 met; Low follow-ups only | 70d5b297 | #354 |
+| Tester (PR 1) | Pass on macOS | 70d5b297 | #354 |
+| Security (PR 2) | Pass | 4c00cf74 | #358 |
+| UX/UI (PR 2) | Pass | 9dfad029 | #358 |
+| Tester (PR 2) | Pass, no blockers | 9dfad029 | #358 |
 
 ## Log
 
@@ -125,4 +139,6 @@ Owner's words (2026-12-23): "ให้บอตทุกตัวมีโฟล
 - 2026-12-23: the owner accepted that Codex bots can read outside their folder, and approved the mock pictures.
 - 2026-12-23: UX/UI's spec updated (f5058fa3): true wording for what Codex can read, and Default before its first message. Story ready.
 - 2026-12-23: PR 1 (Rust). No owner MCP server in any chat in a bot's folder, by where the folder is (also one the owner picks by hand). Change log: a Codex bot can read most files on this Mac outside its own folder without asking; the screen wording comes with PR 2.
-- 2026-12-23: PR 2 (screen and Default). Default gets its own folder at its first message: it can then edit files and run commands there without asking. In Codex chats only, it can use the MCP servers the owner added and asks before it uses a tool. Codex can read most files on this Mac. A folder chat whose folder can't be used says so, in both engines. Still open: real-app pictures and the owner's approval of them.
+- 2026-12-23: PR 2 (screen and Default). Default gets its own folder at its first message: it can then edit files and run commands there without asking. In Codex chats only, it can use the MCP servers set up in Codex (not the ones added in Thoth's Settings) and asks before it uses a tool. Codex can read most files on this Mac. A folder chat whose folder can't be used says so, in both engines. Still open: real-app pictures and the owner's approval of them.
+- 2026-12-23: follow-ups after review: the two lines about servers added in Thoth's Settings now say Claude and a project folder the owner chose (Codex reads its own config, not that list); the line in Default's Codex chat says its servers come from the Codex setup; a chat sent with no folder keeps the reason on screen. Retro written. Real engine calls: 2 of 3, see Tasks.
+- 2026-12-23: the owner approved #358 and accepted that a real MCP tool card in a Codex chat of Default has not been tried. #358 merged as `9ffc271c`.

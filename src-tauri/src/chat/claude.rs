@@ -1132,13 +1132,14 @@ impl Chats {
                     | CodexError::Missing
                     | CodexError::Unsafe(_)
                     | CodexError::IndexFull
-                    | CodexError::UnsafeFolder(_) => ErrorPayload::from(&e),
+                    | CodexError::UnsafeFolder(_)
+                    // I93: it is the folder, whether Claude had started or not: the screen says so
+                    | CodexError::FolderRefused(_) => ErrorPayload::from(&e),
                     // Claude did not start (or its init did not pass) and never got the message: not an answer that failed
                     _ if !handed_over.get() => error(
                         "claude_start_failed",
                         "Claude couldn't start. Try sending again.",
                     ),
-                    CodexError::FolderRefused(_) => ErrorPayload::from(&e),
                     _ => error(
                         "claude_answer_failed",
                         "Claude couldn't answer. Try sending again.",
@@ -1156,7 +1157,7 @@ impl Chats {
     fn claude_folder_still(&self, folder: &Path) -> Result<(), CodexError> {
         let again = self.workspace()?.guard().folder(folder).map_err(CodexError::FolderRefused)?;
         if again != folder {
-            return Err(CodexError::Unsafe("the chat's folder is not the same folder any more"));
+            return Err(CodexError::FolderRefused(crate::workspace::folder::FolderRefusal::CannotCheck));
         }
         if self.folder_provider(folder)?.is_some_and(|p| p != EngineId::Claude) {
             return Err(CodexError::NotOurs);

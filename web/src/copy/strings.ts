@@ -83,6 +83,7 @@ export const T = {
     // a Claude turn found the sign-in revoked while the app still said Ready (copy: UX/UI, 2026-12-14; role=alert)
     claude_signed_out: "You’re signed out of Claude. Your message is back in the box. Sign in, then send it again.",
     steer_back: "Couldn’t add it to the reply. Your message is back in the box.",
+    steer_folder: "Not added: this chat’s folder can’t be used. Your message is back in the box.", // S35: a folder refusal
     // S19: the box's `/compact` (copy: UX/UI, S19-slash-menu)
     // S25 (copy: UX/UI, S25-claude-compact-copy): `/compact` works in Claude chats, except folder chats (R7)
     compact_claude: "/compact isn’t available in folder chats yet. Nothing was sent.", // Enter in a folder chat
@@ -323,6 +324,7 @@ export const T = {
     /** Why a folder was refused (Rust `FolderRefusal::code`) */
     why: {
       cannot_check: "This folder couldn’t be checked.",
+      missing: "This folder can’t be found.",
       not_directory: "Choose a folder.",
       symlink: "Symbolic links can’t be used as a work folder.",
       not_owned: "Choose a folder you own.",

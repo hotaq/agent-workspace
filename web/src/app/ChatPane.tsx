@@ -796,7 +796,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
       } else {
         // Stop won, the turn failed, or Codex refused it: back in the box, never dropped
         backToBox(s.text, s.id, key);
-        if (kind !== "not_running" && kind !== "stopping" && (running || done)) setNotice("steer_back");
+        if (kind !== "not_running" && kind !== "stopping" && (running || done)) setNotice(kind === "folder_refused" ? "steer_folder" : "steer_back");
       }
     }
     flushBack();

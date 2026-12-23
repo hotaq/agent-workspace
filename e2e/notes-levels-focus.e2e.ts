@@ -8,13 +8,13 @@ import { fakeTauri, settle } from "./fake-tauri.ts";
 const SHOTS = process.env.NOTES_SHOTS; // a folder: the screenshots of each state are written there
 
 /** `unread`: a folder could not be seen, so nothing is listed (`some`: the rest still is). `shut`: no note opens */
-type Store = { unread?: boolean; some?: boolean; shut?: boolean };
+type Store = { unread?: boolean; some?: boolean; shut?: boolean; agent?: string };
 async function notesStore(page: Page, store: Store) {
-  await page.addInitScript(({ unread, some, shut }) => {
+  await page.addInitScript(({ unread, some, shut, agent = "default" }) => {
     const w = window as unknown as { __TAURI_INTERNALS__: { invoke: (cmd: string, args: Record<string, unknown>) => Promise<unknown> } };
     const bot = { agent: "default", label: "Default" };
     const notes = unread && !some ? [] : ["Release checklist", "Test commands"].map((title, i) => ({ id: `n${i}`, folder: "demo-app/release", title, tags: [], size: 8, rev: "1", shared: true, flagged: false, seenBy: [] }));
-    const rules = [{ agent: "default", kind: "folder", target: "demo-app", level: "relevant" }];
+    const rules = [{ agent, kind: "folder", target: "demo-app", level: "relevant" }];
     const orig = w.__TAURI_INTERNALS__.invoke;
     w.__TAURI_INTERNALS__.invoke = (cmd, args) => {
       switch (cmd) {
@@ -124,10 +124,10 @@ for (const width of [1200, 420]) {
   });
 
   test(`${width} px: bot settings shows a level that can't be picked the same way`, async ({ page }) => {
-    await openApp(page, width);
+    await openApp(page, width, { agent: "rev" }); // Default has no form, so another bot
     await settle(page, "chat_folders", true, { chats: [], partial: false });
-    await settle(page, "bot_list", true, { bots: [{ id: "default", name: "Default", role: "General", color: 8, chats: 0, unread: 0 }], pins: [], hidden: 0, broken: [], partial: false });
-    await page.locator('nav [data-bot="default"]').click({ button: "right" });
+    await settle(page, "bot_list", true, { bots: [{ id: "rev", name: "Code Reviewer", role: "Code", color: 2, chats: 0, unread: 0 }], pins: [], hidden: 0, broken: [], partial: false });
+    await page.locator('nav [data-bot="rev"]').click({ button: "right" });
     await page.getByRole("menuitem", { name: "Bot settings" }).click();
     const group = page.getByRole("group", { name: "demo-app/release" });
     await group.scrollIntoViewIfNeeded();

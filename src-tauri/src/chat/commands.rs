@@ -289,6 +289,10 @@ pub async fn chat_send<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats
     let turn = entry.turns.fetch_add(1, Ordering::SeqCst) + 1;
     // reserved here, before the worker: a Stop that comes after this finds the turn (one before it is kept by number)
     let reserved = Chats::reserve(&entry, turn, &text);
+    // S33 DL3: after the turn is reserved, so a delete that marked the bot either is seen here or finds this turn
+    if let Some(refused) = chats.refused_deleting(&chat) {
+        return Err(refused);
+    }
     // S11: a Stop or release from here on drops this turn's suggestions. Taken here, before the turn starts (not when it ends):
     // a count read late would hide a Stop that came during the turn, and its cards would be offered (Security I29)
     let expiries = entry.expiries();
@@ -378,6 +382,9 @@ pub async fn chat_compact<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Ch
     let since = chats.epoch();
     let entry = chats.entry(&chat).ok_or_else(|| not_open().in_chat(&chat))?;
     let turn = entry.turns.load(Ordering::SeqCst);
+    if let Some(refused) = chats.refused_deleting(&chat) {
+        return Err(refused);
+    }
     work(move || {
         if entry.engine == EngineId::Claude {
             let compacted = || drop(app.emit(COMPACTED, CompactedPayload { chat: chat.clone(), turn }));
@@ -409,6 +416,9 @@ pub fn chat_capabilities() -> SteerModes {
 #[tauri::command]
 pub async fn chat_steer(state: State<'_, Arc<Chats>>, chat: String, text: String, turn: u64) -> Result<Steered, ErrorPayload> {
     let entry = chats(&state).entry(&chat).ok_or_else(not_open)?;
+    if let Some(refused) = chats(&state).refused_deleting(&chat) {
+        return Err(refused);
+    }
     if entry.engine.steer() != Steer::Midturn { return Err(claude::error("claude_unsupported", "Claude cannot steer an active answer")); }
     // S19: turn 0 is a manual compaction's label (the screen numbers its messages from 1): a steer for it is refused as
     // busy, like a compaction during a turn, and never reaches Codex (Security I24)

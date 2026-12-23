@@ -234,6 +234,12 @@ impl McpAdmin {
         self.bots.drop_mcp(name).map_err(|e| crate::bots::payload(&e))
     }
 
+    /// S33: runs `f` with the names of the owner's list, which no change of the list can touch meanwhile
+    pub(crate) fn holding<T>(&self, f: impl FnOnce(&[String]) -> T) -> T {
+        let _hold = self.hold();
+        f(&self.entries().keys().cloned().collect::<Vec<_>>())
+    }
+
     fn hold(&self) -> std::sync::MutexGuard<'_, ()> {
         self.gate.lock().unwrap_or_else(|e| e.into_inner())
     }

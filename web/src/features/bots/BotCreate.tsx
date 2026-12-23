@@ -10,15 +10,15 @@ import { BackButton } from "./BotsLook.tsx";
 import { type Bot, MAX_BOTS } from "./listing.ts";
 import { type BotDraft, type BotErrorKind, type BotErrors, chars, INSTRUCTIONS_MAX, NewBot, nextColour } from "./NewBot.tsx";
 
-const NAME_MAX = 40;
-const ROLE_MAX = 24;
+export const NAME_MAX = 40;
+export const ROLE_MAX = 24;
 /** Claude's model when a bot names none (Rust's `MODELS[1]`) */
 export const CLAUDE_DEFAULT = CLAUDE_MODELS[1][0];
 
-const CLOSE = <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M5 5l8 8M13 5l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>;
+export const CLOSE = <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M5 5l8 8M13 5l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>;
 
 /** What Rust refused, as the field's own word; anything else is the form's "could not save" */
-function refusal(e: ErrorPayload | undefined): BotErrors {
+export function refusal(e: ErrorPayload | undefined): BotErrors {
   const field = e?.why;
   if (field === "name" || field === "role" || field === "instructions") {
     const what = e?.kind === "bot_too_long" ? "long" : e?.kind === "secret_detected" ? "secret" : e?.kind === "bot_empty" ? "empty" : null;

@@ -35,7 +35,7 @@ for (const width of [1200, 820, 760, 700, 620, 561, 420]) {
           case "access_preview": return Promise.resolve({ always: [], relevant: [] });
           case "note_backlinks": return Promise.resolve({ linked: [{ note: { ...note, id: "l", title: long.slice(0, 112) }, snippet: long }], mentions: [] });
           case "note_get": return Promise.resolve({ ...note, body });
-          case "note_create": return Promise.reject({ kind: w.__refuse, message: "x" });
+          case "note_create": { const [kind, why] = w.__refuse.split("-"); return Promise.reject({ kind, message: "x", why }); }
           default: return orig(cmd, args);
         }
       };
@@ -84,10 +84,10 @@ for (const width of [1200, 820, 760, 700, 620, 561, 420]) {
 
     // a refused action: one line is level with the button; more lines (or a narrow window) start at the top left
     const bar = page.locator(".notes-pane > .note-banner.bad");
-    for (const kind of ["note_io", "note_secret_detected"]) {
+    for (const kind of ["note_io", "note_secret_detected", "note_secret_detected-folder"]) { // the last has the longest words
       await page.evaluate((k) => { (window as unknown as { __refuse: string }).__refuse = k; }, kind);
       await body.getByRole("button", { name: "Create" }).click();
-      await expect(bar).toBeVisible();
+      await expect(bar).toContainText({ note_io: "can’t be written", note_secret_detected: "the note wasn’t saved" }[kind] ?? "it uses this note’s Category");
       await notes.locator(".nv h2").scrollIntoViewIfNeeded();
       if (SHOTS) await page.screenshot({ path: `${SHOTS}/${width}-bar-${kind}.png` });
       const [text, btn] = [(await bar.locator("p").boundingBox())!, (await bar.locator(".act").boundingBox())!];

@@ -4127,6 +4127,12 @@ fn s33_a_deleted_bot_or_a_dropped_chat_is_told_nothing() {
     let file = t.data.join("bots").join("bots.json");
     std::fs::write(&file, std::fs::read_to_string(&file).unwrap().replace(r#""mcp":[]"#, r#""mcp":[],"deleting":true"#)).unwrap();
     assert_eq!(Bots::at(&t.data).who(&chat), crate::bots::Who::NoBot, "the file is marked");
+    // DL3: nothing is sent in the chat of a bot being deleted
+    let refused = t.call("chat_send", json!({ "chat": chat, "text": "say:ok" })).unwrap_err();
+    assert_eq!(refused["kind"], "bot_unknown", "{refused}");
+    // the record gone altogether (B4): the chat is sent in, and told nothing of it
+    let marked = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, marked.replace(&a, "00000000-0000-4000-8000-000000000000")).unwrap();
     t.call("chat_send", json!({ "chat": chat, "text": "say:ok" })).unwrap();
     let told = || hub.start_instructions().last().unwrap().as_str().unwrap_or_default().to_owned();
     let text = told();
@@ -4230,4 +4236,101 @@ fn s33_speed_of_the_sidebar_lists_at_60_and_500_chats() {
         let (list, rows, chats) = (median("chat_list", json!({})), median("bot_list", json!({})), median("bot_chats", json!({ "bot": bot, "archived": false })));
         println!("{n} chats: chat_list {list:.1} ms, bot_list {rows:.1} ms, bot_chats {chats:.1} ms");
     }
+}
+
+/// S33 PR 8b: `bot_save` makes and edits a bot; a refusal names the field and nothing is written (I3, F1, U1, P1); an edit
+/// of the instructions reaches the bot's empty chats (I13)
+#[test]
+fn s33_bot_save_checks_every_field_and_an_edit_reaches_empty_chats() {
+    use crate::bots::Bots;
+    use crate::engine::claude::admin::McpAdmin;
+    let hub = HubFake::new("ok", (0, 0), &[]);
+    let folder = crate::testkit::FolderFake::new("resume_missing");
+    // not under `$TMPDIR`: its random part looks like a token
+    let t = TestApp::build_in(PathBuf::from(format!("/tmp/aw-s33-save-{}", std::process::id())), |data| {
+        std::fs::create_dir_all(data.join("project")).unwrap();
+        let ws = Workspace::for_tests(&folder.program(), data);
+        let bots = Arc::new(Bots::at(data));
+        crate::app_with(mock_builder(), Chats::with_workspace(&hub.program(), data.join("chats"), Some(ws)).with_bots(Bots::at(data)).with_memory(Memory::at(data).with_bots(bots)))
+    });
+    let settings = Arc::new(crate::settings::Settings::at(&t.data));
+    settings
+        .mcp_edit(|list| {
+            list.insert("s33-own".into(), json!({ "command": "/usr/bin/true" }));
+            Ok(())
+        })
+        .unwrap();
+    t.app.manage(Arc::new(McpAdmin::new(settings, t.data.clone(), Arc::new(|_| true))));
+    let project = t.project().to_string_lossy().into_owned();
+    let ask = |extra: Value| {
+        let mut body = json!({ "name": "Scribe", "color": 3, "instructions": "say HERON" });
+        body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        t.call("bot_save", body)
+    };
+    let made = ask(json!({ "mcp": ["s33-own"], "folder": format!("{project}/../project") })).unwrap();
+    let id = made["id"].as_str().unwrap().to_owned();
+    assert_eq!((made["role"].as_str(), made["folder"].as_str(), &made["mcp"]), (Some("General"), Some(project.as_str()), &json!(["s33-own"])), "{made}");
+    let file = t.data.join("bots/bots.json");
+    let before = std::fs::read(&file).unwrap();
+    let secret = "ghp_aB3dE6gH9jK2mN5pQ8sT1vW4yZ7bC0eF3hJ6";
+    let data = t.data.to_string_lossy().into_owned();
+    for (extra, kind, why) in [
+        (json!({ "instructions": "x".repeat(2001) }), "bot_too_long", Some("instructions")),
+        (json!({ "name": "" }), "bot_empty", Some("name")),
+        (json!({ "name": secret }), "secret_detected", Some("name")),
+        (json!({ "role": "AKIAIOSFODNN7EXAMPLE" }), "secret_detected", Some("role")),
+        (json!({ "instructions": format!("use {secret}") }), "secret_detected", Some("instructions")),
+        (json!({ "model": secret }), "secret_detected", Some("model")),
+        (json!({ "effort": secret }), "secret_detected", Some("effort")),
+        (json!({ "folder": format!("/tmp/{secret}") }), "secret_detected", Some("folder")),
+        (json!({ "mcp": [secret] }), "secret_detected", Some("mcp")),
+        (json!({ "mcp": ["not-the-owners"] }), "bot_bad_value", Some("mcp")),
+        (json!({ "color": 8 }), "bot_bad_value", Some("color")),
+        (json!({ "engine": "other" }), "bot_bad_value", Some("engine")),
+        (json!({ "folder": data }), "folder_refused", None),
+    ] {
+        for bot in [json!({}), json!({ "bot": id })] {
+            let mut extra = extra.clone();
+            extra.as_object_mut().unwrap().extend(bot.as_object().unwrap().clone());
+            let error = ask(extra.clone()).unwrap_err();
+            assert_eq!(error["kind"], kind, "{extra}: {error}");
+            if why.is_some() {
+                assert_eq!(error["why"].as_str(), why, "{extra}: {error}");
+            }
+            assert!(!error.to_string().contains(secret), "the refused text is never sent back");
+        }
+    }
+    assert_eq!(ask(json!({ "bot": "default" })).unwrap_err()["kind"], "bot_unknown", "Default has no settings page");
+    assert_eq!(std::fs::read(&file).unwrap(), before, "a refusal writes nothing");
+    // I13: an empty chat is told the instructions as they are when its first message goes
+    let chat = t.call("chat_new", json!({ "bot": id })).unwrap();
+    let chats = t.app.state::<Arc<Chats>>().inner().clone();
+    let entry = chats.entry(chat["chat"].as_str().unwrap()).unwrap();
+    entry.told.store(0, std::sync::atomic::Ordering::SeqCst); // as a chat that was told already
+    ask(json!({ "bot": id, "instructions": "say EGRET" })).unwrap();
+    assert_eq!(entry.told.load(std::sync::atomic::Ordering::SeqCst), u64::MAX, "told again before its first message");
+    t.call("chat_send", json!({ "chat": chat["chat"], "text": "say:ok" })).unwrap();
+    let told = folder.requests("thread/start").last().unwrap()["developerInstructions"].as_str().unwrap().to_owned();
+    assert!(told.contains("EGRET") && !told.contains("HERON"), "{told}");
+    // a bot being deleted is not edited
+    let marked = String::from_utf8(std::fs::read(&file).unwrap()).unwrap().replace(r#""mcp":[]"#, r#""mcp":[],"deleting":true"#);
+    std::fs::write(&file, marked).unwrap();
+    assert_eq!(ask(json!({ "bot": id })).unwrap_err()["kind"], "bot_unknown");
+    chats.close();
+}
+
+/// S33 (debt): a bot's thinking level that still waits for a model is not lost when its chat is archived and opened again
+#[test]
+fn s33_a_waiting_level_survives_archive() {
+    let hub = HubFake::new("ok", (0, 0), &[]);
+    let t = TestApp::new(&hub.program());
+    let chats = t.app.state::<Arc<Chats>>().inner().clone();
+    let chat = t.new_chat();
+    t.call("chat_send", json!({ "chat": chat, "text": "say:ok" })).unwrap();
+    *chats.entry(&chat).unwrap().level.lock().unwrap() = Some("low".into());
+    t.call("chat_archive", json!({ "chat": chat })).unwrap();
+    t.call("chat_unarchive", json!({ "chat": chat })).unwrap();
+    t.call("chat_open", json!({ "chat": chat })).unwrap();
+    assert_eq!(chats.entry(&chat).unwrap().level.lock().unwrap().as_deref(), Some("low"));
+    chats.close();
 }

@@ -639,22 +639,165 @@ fn the_larger_level_wins_and_a_rule_without_one_is_the_smaller() {
 }
 
 #[test]
-fn delete_unlinks_the_file_and_gives_the_text_back() {
+fn delete_unlinks_the_file_and_restore_puts_it_back_under_a_new_id() {
     let d = Data::new();
     let v = d.vault();
     let a = v.create("area3", "Plan", &["t".into()], "the text").unwrap();
     let keep = new(&v, "", "Keep", "k");
+    let before = fs::read(d.notes().join("area3").join(format!("{}.md", a.id))).unwrap();
     let gone = v.delete(&a.id).unwrap();
-    assert_eq!((gone.summary.title.as_str(), gone.body.as_str(), gone.summary.tags.clone()), ("Plan", "the text", vec!["t".to_string()]));
+    assert_eq!((gone.title.as_str(), gone.tags.clone()), ("Plan", vec!["t".to_string()]));
     assert!(!d.notes().join("area3").join(format!("{}.md", a.id)).exists());
     assert_eq!(ids(&v.owner_list()), [keep.id.as_str()]);
     assert_eq!(v.delete(&a.id), Err(VaultError::NotFound));
     assert_eq!(ids(&d.vault().owner_list()), [keep.id.as_str()], "and after a restart");
-    // the title is free again, and a restore is a new note
-    let back = v.create("area3", &gone.summary.title, &gone.summary.tags, &gone.body).unwrap();
+    assert_eq!(d.vault().restore(&a.id), Err(VaultError::NotFound), "the bytes were only in memory");
+    let back = v.restore(&a.id).unwrap();
     assert_ne!(back.id, a.id);
-    // deleting makes room under the total cap
+    assert_eq!((back.folder.as_str(), back.title.as_str()), ("area3", "Plan"));
+    assert_eq!(fs::read(d.notes().join("area3").join(format!("{}.md", back.id))).unwrap(), before);
+    assert_eq!(v.restore(&a.id), Err(VaultError::NotFound), "once");
+    assert_eq!(v.restore(&keep.id), Err(VaultError::NotFound), "never deleted");
+    assert_eq!(v.owner_list().len(), 2);
     assert_eq!(v.delete("../etc/passwd"), Err(VaultError::NotFound));
+    assert_eq!(v.restore("../etc/passwd"), Err(VaultError::NotFound));
+}
+
+#[test]
+fn restore_takes_a_note_with_a_key_back_flagged_and_no_bot_sees_it() {
+    let d = Data::new();
+    // written by another program: the app's own create and update refuse it
+    let text = format!("---\ntitle: Hand\nextra: kept\n---\nsk-ant-api03-{}\n", "A1b2".repeat(20));
+    d.vault(); // makes the notes folder, private
+    put(&d.notes().join("work"), ID_A, &text);
+    let v = d.vault();
+    assert_eq!(v.create("work", "Again", &[], &text), Err(VaultError::SecretDetected(Field::Text)));
+    v.delete(ID_A).unwrap();
+    let back = v.restore(ID_A).unwrap();
+    assert_eq!(fs::read_to_string(d.notes().join("work").join(format!("{}.md", back.id))).unwrap(), text);
+    assert!(v.secret_ids().contains(&back.id));
+    let always = Rule { level: Level::Always, ..rule("a1", Kind::Folder, "work") };
+    assert!(v.list(&shared_in(&v, vec![always]), &BOT).is_empty());
+}
+
+#[test]
+fn only_the_last_delete_is_kept_and_a_title_taken_meanwhile_does_not_lose_the_text() {
+    let d = Data::new();
+    let v = d.vault();
+    let (a, b) = (new(&v, "", "A", "first"), new(&v, "", "B", "second"));
+    v.delete(&a.id).unwrap();
+    v.delete(&b.id).unwrap();
+    assert_eq!(v.restore(&a.id), Err(VaultError::NotFound));
+    new(&v, "", "B", "another note with that title");
+    let back = v.restore(&b.id).unwrap();
+    assert_eq!(v.owner_get(&back.id).unwrap().body, "second");
+    assert_eq!(v.owner_list().len(), 2);
+}
+
+#[test]
+fn a_restore_that_fails_keeps_the_bytes_and_leaves_one_file() {
+    let d = Data::new();
+    let v = d.vault();
+    let a = new(&v, "work", "Plan", "the text");
+    let dir = d.notes().join("work");
+    let files = || fs::read_dir(&dir).unwrap().count();
+    v.delete(&a.id).unwrap();
+    // the folder cannot be written
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
+    assert_eq!(v.restore(&a.id), Err(VaultError::Io));
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    // the folder is now a link to somewhere else
+    let away = d.0.join("away");
+    fs::rename(&dir, &away).unwrap();
+    symlink(&away, &dir).unwrap();
+    assert_eq!(v.restore(&a.id), Err(VaultError::Unsafe));
+    assert_eq!(fs::read_dir(&away).unwrap().count(), 0);
+    fs::remove_file(&dir).unwrap();
+    fs::rename(&away, &dir).unwrap();
+    // a reindex in between changes nothing
+    v.reindex().unwrap();
+    // a try that wrote the file and then failed: the next writes the same file
+    let next = v.gone.lock().unwrap().as_ref().unwrap().next.clone();
+    fs::write(dir.join(format!("{next}.md")), "half").unwrap();
+    assert_eq!(v.restore(&a.id).unwrap().id, next);
+    assert_eq!(files(), 1);
+    assert_eq!(v.owner_get(&next).unwrap().body, "the text");
+}
+
+#[test]
+fn a_restore_the_reindex_already_read_is_not_written_or_counted_again() {
+    let d = Data::new();
+    let v = d.vault();
+    let a = new(&v, "", "Plan", "the text");
+    let bytes = fs::read(d.notes().join(format!("{}.md", a.id))).unwrap();
+    v.delete(&a.id).unwrap();
+    let next = v.gone.lock().unwrap().as_ref().unwrap().next.clone();
+    let file = d.notes().join(format!("{next}.md"));
+    put(&d.notes(), &next, std::str::from_utf8(&bytes).unwrap());
+    v.reindex().unwrap();
+    let written = fs::metadata(&file).unwrap().modified().unwrap();
+    assert_eq!(v.restore(&a.id).unwrap().id, next);
+    assert_eq!(fs::metadata(&file).unwrap().modified().unwrap(), written);
+    assert_eq!(v.index.lock().unwrap().total, bytes.len() as u64);
+    assert_eq!(v.restore(&a.id), Err(VaultError::NotFound));
+}
+
+#[test]
+fn two_restores_at_once_make_one_note() {
+    let d = Data::new();
+    let v = d.vault();
+    let a = new(&v, "", "Plan", "the text");
+    v.delete(&a.id).unwrap();
+    let both = std::thread::scope(|s| [s.spawn(|| v.restore(&a.id)), s.spawn(|| v.restore(&a.id))].map(|t| t.join().unwrap()));
+    assert_eq!(both.iter().filter(|r| r.is_ok()).count(), 1);
+    assert_eq!(v.owner_list().len(), 1);
+    assert_eq!(fs::read_dir(d.notes()).unwrap().filter(|f| f.as_ref().unwrap().path().extension().is_some_and(|e| e == "md")).count(), 1);
+}
+
+#[test]
+fn an_undo_goes_past_a_full_vault_by_its_one_note_and_nothing_new_does() {
+    let text = format!("---\ntitle: Hand\n---\nsk-ant-api03-{}\n", "A1b2".repeat(20));
+    // full by the number of files, then full by the total size
+    for (total, files) in [(VAULT_BYTES, 1), (text.len() as u64, MAX_FILES)] {
+        let d = Data::new();
+        let v = d.vault().with_limits(NOTE_BYTES, total, files);
+        put(&d.notes().join("work"), ID_A, &text);
+        v.reindex().unwrap();
+        v.delete(ID_A).unwrap();
+        // another program takes the room the delete made
+        let other = put(&d.notes(), ID_B, &text);
+        v.reindex().unwrap();
+        assert!(!v.truncated());
+        let back = v.restore(ID_A).unwrap();
+        let file = d.notes().join("work").join(format!("{}.md", back.id));
+        assert_eq!(fs::read_to_string(&file).unwrap(), text);
+        assert!(v.secret_ids().contains(&back.id));
+        assert_eq!(v.create("", "New", &[], ""), Err(VaultError::TooBig));
+        // the next read finds more than it holds: the file stays on disk and no bot is given it
+        v.reindex().unwrap();
+        assert!(v.truncated() && file.exists());
+        let always = Rule { level: Level::Always, ..rule("a1", Kind::Folder, "work") };
+        assert!(v.list(&shared_in(&v, vec![always]), &BOT).is_empty());
+        assert_eq!(v.create("", "New", &[], ""), Err(VaultError::Truncated));
+        // room made again: it is listed, and still flagged
+        fs::remove_file(other).unwrap();
+        v.reindex().unwrap();
+        assert!(!v.truncated() && v.secret_ids().contains(&back.id));
+    }
+}
+
+#[test]
+fn a_cut_index_lets_an_undo_through_and_nothing_new() {
+    let d = Data::new();
+    d.vault(); // makes the notes folder, private
+    put(&d.notes().join("1/2/3/4/5/6/7/8/9"), ID_B, "---\ntitle: Too deep\n---\n");
+    put(&d.notes(), ID_A, "---\ntitle: Plan\n---\nthe text");
+    let v = d.vault();
+    assert!(v.truncated());
+    v.delete(ID_A).unwrap();
+    assert_eq!(v.create("", "Plan", &[], "the text"), Err(VaultError::Truncated));
+    let back = v.restore(ID_A).unwrap();
+    assert_eq!(v.owner_get(&back.id).unwrap().body, "the text");
 }
 
 #[test]

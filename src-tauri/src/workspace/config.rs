@@ -40,7 +40,8 @@ pub(crate) const CORE_ENV: [&str; 10] = ["HOME", "USER", "LOGNAME", "PATH", "SHE
 /// Told to Codex at `thread/start` (it survives `thread/resume`, which cannot replace it: S10 probe 8)
 pub(super) const INSTRUCTIONS: &str = "Commands run in a sandbox: writes only inside the working folder, no network. Never ask to \
 run a command outside the sandbox (that is always declined). When you need more, ask with the permission request tool \
-for exactly the files you need (read or write); network is never granted.";
+for exactly the files you need (read or write); network is never granted. Git data of nested repositories is blocked: git \
+status here does not show uncommitted changes inside them.";
 
 /// The approval policy of every folder chat (rule 7)
 pub fn granular() -> Value {

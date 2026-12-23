@@ -99,7 +99,7 @@ for (const width of [1200, 420]) {
     const notes = await openNotes(page, width, { shut: true });
     const row = notes.locator(".nrow").filter({ hasText: "Test commands" });
     await row.press("Enter");
-    await expect(notes.locator(".note-banner.bad")).toContainText("The Notes folder can’t be read right now.");
+    await expect(notes.locator(".note-banner.bad")).toContainText("This note can’t be read right now.");
     const [again, dismiss] = ["Try again", "Dismiss"].map((name) => notes.getByRole("button", { name }));
     await expect(again!).toBeFocused();
     if (width === 420) { // one column: the two buttons go under the words, side by side

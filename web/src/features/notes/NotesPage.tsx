@@ -22,7 +22,7 @@ const encoder = new TextEncoder();
 
 type Item = Summary & { shared: boolean; flagged: boolean; seenBy: Seen[] };
 type Full = Item & { body: string };
-type Listing = { notes: Item[]; bots: Bot[]; bytes: number; limit: number; truncated: boolean; unread?: boolean; accessUnsafe: boolean };
+type Listing = { notes: Item[]; bots: Bot[]; bytes: number; limit: number; truncated: boolean; unread?: boolean; linked?: boolean; accessUnsafe: boolean };
 type Rule = { agent: string; kind: "folder" | "note"; target: string; level: "always" | "relevant" };
 type AccessData = { bots: Bot[]; rules: Rule[]; accessUnsafe: boolean };
 type Preview = { always: Summary[]; relevant: Summary[] };
@@ -89,6 +89,9 @@ function detect(text: string, caret: number): { start: number; query: string } |
   const m = /\[\[([^[\]\n|#]{0,100})$/.exec(text.slice(0, caret));
   return m ? { start: m.index, query: m[1] } : null;
 }
+
+/** a slow open or list never pulls the focus out of a box being typed in */
+const typing = () => !!document.activeElement?.matches("input, textarea");
 
 const CloseIcon = <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M5 5l8 8M13 5l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>;
 
@@ -265,7 +268,8 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
       if (token !== nav.current || !alive.current) return;
       setView({ t: "none" });
       setActionError({ ...asError(e), opened: id });
-      focusSel(".notes-pane > .note-banner button", ring); // Try again when there is one, else Dismiss
+      if (typing()) focus.current = null;
+      else focusSel(".notes-pane > .note-banner button", ring); // Try again when there is one, else Dismiss
       void refresh();
     }
   }, [api, refresh]);
@@ -425,7 +429,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
       const ids = titles.get(foldTitle(title));
       return !ids ? "missing" : ids.length === 1 ? ids[0] : "ambiguous";
     },
-    onNote: (id) => void openNote(id, false),
+    onNote: (id, keyboard) => void openNote(id, keyboard),
     onCreate: (title) => {
       const folder = current?.folder ?? "";
       void makeEmpty(folder, title.trim()).then((r) => {
@@ -605,7 +609,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
   const retryList = async (ring: boolean) => {
     const l = await refresh(true);
     const box = l && !(l.unread && l.notes.length === 0) && row(null);
-    if (box) focusWithDeferredRing(box, { showRing: ring });
+    if (box && !typing()) focusWithDeferredRing(box, { showRing: ring });
   };
 
   const listPane = loaded && (
@@ -615,10 +619,11 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
       {unseen && !retryId && <div className="note-banner bad" role="alert"><p>{N.loadFailedBody}</p><button type="button" className="act quiet" onClick={(e) => void retryList(e.detail === 0)}>{N.tryAgain}</button></div>}
       <NoteList
         folders={groups} total={unseen ? undefined : notes.length} current={view.t === "note" ? view.id : undefined} query={query} hits={hits}
-        plain={N.unsorted} onQuery={setQuery} onOpen={(id) => leaving(() => void openNote(id, false))} onNew={() => leaving(() => beginNew(false))}
+        plain={N.unsorted} onQuery={setQuery} onOpen={(id, keyboard) => leaving(() => void openNote(id, keyboard))} onNew={() => leaving(() => beginNew(false))}
         onFolder={(folder) => leaving(() => openAccess(folder, false))}
       />
       {loaded.unread && notes.length > 0 && <div role="status"><p className="nl-note">{N.someUnread}</p></div>}
+      {loaded.linked && <div role="status"><p className="nl-note">{N.linked}</p></div>}
     </>
   );
 
@@ -668,7 +673,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
           : <UnsharedBanner who={sees(item.folder)} onChoose={item.folder ? () => void choose() : undefined} />}
         {ask && <LinkConfirm url={ask} onOpen={() => openUrl(ask)} onCancel={() => setAsk(null)} />}
         {open && <NoteBody><NoteMarkdown text={open.body} notes={links2} onOpen={setAsk} /></NoteBody>}
-        {open && links && <Backlinks title={open.title} linked={links.linked} mentions={links.mentions} onOpen={(id) => void openNote(id, false)} />}
+        {open && links && <Backlinks title={open.title} linked={links.linked} mentions={links.mentions} onOpen={(id, keyboard) => void openNote(id, keyboard)} />}
       </>
     );
   }
@@ -676,7 +681,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
   let body: ReactNode;
   if (list === "failed") body = <NotesLoadError onRetry={() => void refresh(true)} why={whyFailed === "note_indexing" || whyFailed === "note_truncated" ? N.error[whyFailed] : undefined} />;
   else if (loaded === null) body = null;
-  else if (empty) body = <NotesEmpty onNew={() => beginNew(false)} />;
+  else if (empty) body = <NotesEmpty onNew={() => beginNew(false)} note={loaded.linked ? N.linked : undefined} />;
   else body = <NotesSplit show={view.t === "none" && !draft ? "list" : "note"} list={listPane}>{detail}</NotesSplit>;
 
   return (

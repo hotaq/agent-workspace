@@ -1137,15 +1137,17 @@ fn a_link_to_a_plain_file_does_not_leave_the_list_unread_but_a_note_file_not_tak
     symlink(outside.0.join("readme.txt"), d.notes().join(format!("{ID_B}.md"))).unwrap(); // named like a note
     v.reindex().unwrap();
     assert!(!v.unread(), "no note is behind it");
+    assert!(v.linked(), "but the link is said");
     assert_eq!(v.owner_get(ID_B).map(|_| ()), Err(VaultError::Unreadable), "its id is still not called deleted");
     // a real file that is not taken in (two names for one file) counts, also under the same id as the link
     let file = put(&d.notes().join("work"), ID_B, &doc("Plan", "", "x"));
     fs::hard_link(&file, outside.0.join("copy.md")).unwrap();
     v.reindex().unwrap();
     assert!(v.unread());
+    assert!(!v.linked(), "a real file with that id is what is said");
     fs::remove_file(&file).unwrap();
     v.reindex().unwrap();
-    assert!(!v.unread());
+    assert!(!v.unread() && v.linked());
     // and so does a link to a folder
     symlink(&outside.0, d.notes().join("linked")).unwrap();
     v.reindex().unwrap();

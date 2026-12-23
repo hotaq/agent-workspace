@@ -1252,13 +1252,16 @@ fn pin_note(owner: Option<&Memory>, model: Option<&Memory>, scope: &Scope, id: &
     if id.len() != 16 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(MemoryError::NotFound);
     }
-    // (has `id`, pins) of one store; a store that cannot be read has no pin that reaches a chat
-    let look = |m: Option<&Memory>| m.and_then(|m| m.list(scope).ok()).map(|l| (l.notes.iter().any(|n| n.id == id), l.notes.iter().filter(|n| n.pinned).count()));
+    // (has `id`, pins) of one store
+    let look = |m: Option<&Memory>| m.map(|m| m.list(scope).map(|l| (l.notes.iter().any(|n| n.id == id), l.notes.iter().filter(|n| n.pinned).count())));
     let (o, m) = (look(owner), look(model));
-    match (owner, model, o, m) {
-        (Some(store), _, Some((true, _)), other) => store.set_pinned(scope, id, pinned, other.map_or(0, |x| x.1)),
-        (_, Some(store), other, Some((true, _))) => store.set_pinned(scope, id, pinned, other.map_or(0, |x| x.1)),
-        _ => Err(MemoryError::NotFound),
+    // a store that cannot be read has no pin that reaches a chat
+    let pins = |l: &Option<Result<(bool, usize), MemoryError>>| match l { Some(Ok((_, n))) => *n, _ => 0 };
+    match (owner, model, &o, &m) {
+        (Some(store), _, Some(Ok((true, _))), _) => store.set_pinned(scope, id, pinned, pins(&m)),
+        (_, Some(store), _, Some(Ok((true, _)))) => store.set_pinned(scope, id, pinned, pins(&o)),
+        // it may be in the store that can't be read: say that, never that it is gone
+        _ => Err([o, m].into_iter().flatten().find_map(Result::err).unwrap_or(MemoryError::NotFound)),
     }
 }
 
@@ -1973,6 +1976,27 @@ Follow them unless the user says otherwise in this chat.\n\n## All chats\n- Answ
         // with no other store (the app has none), only this store counts
         assert!(pin_note(Some(&owner), None, &Scope::All, &ids[4], true).is_ok() && pin_note(Some(&owner), None, &Scope::All, &ids[5], true).is_ok());
         assert_eq!(pin_note(Some(&owner), None, &Scope::All, &ids[6], true), Err(MemoryError::PinLimit));
+    }
+
+    #[test]
+    fn a_pin_in_a_store_that_cannot_be_read_says_so_never_gone_and_touches_nothing() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = Tmp::new();
+        let (owner, model) = (t.memory(), Memory::model_at(&t.0));
+        let mine = owner.add(&Scope::All, "mine").unwrap().id;
+        let theirs = model.add_model(&Scope::All, "theirs", "claude", "c1", false).unwrap().id;
+        for (broken, id, other) in [(&model, &theirs, &mine), (&owner, &mine, &theirs)] {
+            let file = broken.file(&Scope::All);
+            let before = std::fs::read(&file).unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o400)).unwrap();
+            for pinned in [true, false] {
+                assert_eq!(pin_note(Some(&owner), Some(&model), &Scope::All, id, pinned).map_err(|e| e.kind()), Err("memory_unsafe"));
+            }
+            assert!(pin_note(Some(&owner), Some(&model), &Scope::All, other, true).is_ok(), "the store that can be read still pins");
+            assert_eq!(std::fs::read(&file).unwrap(), before);
+            assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o400);
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
     }
 
     #[test]

@@ -386,6 +386,23 @@ describe("the one list", () => {
     expect(m.calls("memory_edit")).toHaveLength(0);
   });
 
+  // A save draws the row and focuses it in one commit; passive effects run later. Esc lands in between here, every time
+  for (const [way, begin] of [["a changed", () => press(row("One."))], ["a new", () => press(button("Add a memory"))]] as const) {
+    test(`Esc in the frame that saves ${way} memory leaves the page`, async () => {
+      const left: Promise<boolean>[] = [];
+      const m = await mount({ own: { all: [note("a", "One.")] } }, { onClose: () => { left.push(m.guard.current!()); } });
+      await begin();
+      await type("Two.");
+      host().addEventListener("focusin", (event) => {
+        const at = event.target as Element;
+        if (at.matches(".mem-row")) at.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      });
+      await key("Enter");
+      expect(left).toHaveLength(1);
+      expect(await left[0]).toBe(true);
+    });
+  }
+
   test("a bot with no memories can be chosen in Add, and its group appears after Save", async () => {
     const m = await mount(filled, { bots: BOTS, folder: DEMO });
     expect(group("bot:trip")).toBeNull();

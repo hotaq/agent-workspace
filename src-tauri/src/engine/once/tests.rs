@@ -22,7 +22,7 @@ fn s34_a_codex_run_sends_its_own_instructions_and_schema_and_leaves_nothing_behi
 
 #[test]
 fn s34_a_codex_answer_that_came_with_any_sign_of_a_tool_is_dropped() {
-    for mode in ["once_tool", "once_two_requests", "once_no_usage", "once_other_thread", "once_new_thread", "once_asks", "once_two_answers", "once_goals_on"] {
+    for mode in ["once_tool", "once_two_requests", "once_no_usage", "once_other_thread", "once_new_thread", "once_asks", "once_two_answers", "once_goals_on", "once_loose", "once_late_thread"] {
         let fake = Fake::new(mode);
         let reply = run(&fake, "[1]", SHORT, &RunHandle::default());
         assert!(matches!(reply, Err(CodexError::Unsafe(_))), "{mode}: {reply:?}");
@@ -36,6 +36,28 @@ fn s34_a_codex_turn_that_fails_or_says_nothing_is_an_error() {
     assert!(matches!(run(&fake, "[1]", SHORT, &RunHandle::default()), Err(CodexError::TurnFailed { .. })));
     let fake = Fake::new("once_no_answer");
     assert!(matches!(run(&fake, "[1]", SHORT, &RunHandle::default()), Err(CodexError::Protocol(_))));
+}
+
+#[test]
+fn s34_a_codex_run_needs_a_sign_in_and_drops_an_answer_over_the_limit() {
+    let fake = Fake::new("once_signed_out");
+    assert!(matches!(run(&fake, "[1]", SHORT, &RunHandle::default()), Err(CodexError::NotSignedIn)));
+    fake.assert_none_running();
+    // the fake answers with what it was sent and more, so the largest text gives an answer over the limit
+    let fake = Fake::new("once_ok");
+    let reply = run(&fake, &"a".repeat(crate::codex::MAX_TEXT_BYTES), SHORT, &RunHandle::default());
+    assert!(matches!(reply, Err(CodexError::Protocol("the answer is too long"))), "{reply:?}");
+    fake.assert_none_running();
+}
+
+#[test]
+fn s34_a_claude_process_that_started_after_cancel_is_ended_at_once() {
+    let handle = RunHandle::default();
+    handle.cancel();
+    let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen = ended.clone();
+    handle.on_cancel(move || seen.store(true, std::sync::atomic::Ordering::SeqCst));
+    assert!(ended.load(std::sync::atomic::Ordering::SeqCst));
 }
 
 #[test]

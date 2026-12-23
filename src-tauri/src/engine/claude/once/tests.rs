@@ -74,6 +74,14 @@ fn s34_an_answer_that_came_with_a_tool_or_a_second_request_is_dropped() {
 }
 
 #[test]
+fn s34_an_answer_over_the_limit_is_dropped() {
+    let dir = Dir::new();
+    let reply = dir.run("ok", &"a".repeat(crate::codex::MAX_TEXT_BYTES), LONG, &RunHandle::default());
+    assert!(matches!(reply, Err(CodexError::Protocol("the answer is too long"))), "{reply:?}");
+    dir.assert_ended();
+}
+
+#[test]
 fn s34_the_time_limit_ends_the_process() {
     let dir = Dir::new();
     let reply = dir.run("hang", "[1]", Duration::from_secs(2), &RunHandle::default());

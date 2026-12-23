@@ -620,7 +620,14 @@ mod tests {
     impl Base {
         fn new() -> Self {
             static N: AtomicUsize = AtomicUsize::new(0);
-            let dir = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("thoth-s27-admin-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+            // a program saved by a test lies here, so it must pass the owner's-chain rule: the temp folder of a Mac does, but /tmp of
+            // a Linux runner (open to all) does not by design, so the build folder is the next place (as in the tests of `servers`)
+            let parent = [std::env::temp_dir(), Path::new(env!("CARGO_MANIFEST_DIR")).join("target")]
+                .into_iter()
+                .filter_map(|p| std::fs::canonicalize(p).ok())
+                .find(|p| servers::chain_safe(p))
+                .expect("a folder that only the owner and root can change");
+            let dir = parent.join(format!("thoth-s27-admin-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
             Self(dir)

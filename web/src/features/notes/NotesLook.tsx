@@ -5,6 +5,8 @@
 import { useEffect, useId, useRef, type ReactNode } from "react";
 import { T } from "../../copy/strings.ts";
 import { N } from "../../copy/notes.ts";
+import { BS } from "../../copy/botsettings.ts";
+import { RANK } from "./level.ts";
 import { Chevron, type Engine, EngineIcon, ErrGlyph, Glyph } from "../../ui/icons.tsx";
 
 /** The shapes note_* returns (Dev 2, camelCase) */
@@ -41,7 +43,8 @@ export const NotesSplit = ({ show, list, children }: { show: "list" | "note"; li
 
 /** The list: search, then each category's notes; `hits` (a search) replaces the categories, [] says nothing matched */
 export const NoteList = ({ folders, total, current, query, hits, plain, onQuery, onOpen, onNew, onFolder }: {
-  folders: [string, Summary[]][]; total: number; current?: string; query: string; hits?: Hit[] | null;
+  /** `total`: left out when the count is not known (nothing listed because the folder can't be seen) */
+  folders: [string, Summary[]][]; total?: number; current?: string; query: string; hits?: Hit[] | null;
   /** the group that is not a category (notes at the top of the folder): no "who sees" button */
   plain?: string;
   onQuery: (q: string) => void; onOpen: (id: string) => void; onNew?: () => void; onFolder?: (folder: string) => void;
@@ -57,7 +60,7 @@ export const NoteList = ({ folders, total, current, query, hits, plain, onQuery,
     {hits
       ? hits.length
         ? <ul aria-label={N.search}>{hits.map((h) => (
-            <li key={h.note.id}><button type="button" className="nrow hit" aria-current={h.note.id === current || undefined} onClick={() => onOpen(h.note.id)}>
+            <li key={h.note.id}><button type="button" className="nrow hit" data-note={h.note.id} aria-current={h.note.id === current || undefined} onClick={() => onOpen(h.note.id)}>
               <span className="t">{h.note.title}</span><small>{marked(h.snippet, query)}</small>
             </button></li>
           ))}</ul>
@@ -69,28 +72,29 @@ export const NoteList = ({ folders, total, current, query, hits, plain, onQuery,
               {onFolder && name !== plain && <button type="button" className="icon" aria-label={N.whoSees(name)} title={N.whoSees(name)} onClick={() => onFolder(name)}><Glyph name="more" /></button>}
             </h3>
             <ul>{notes.map((n) => (
-              <li key={n.id}><button type="button" className="nrow" aria-current={n.id === current || undefined} onClick={() => onOpen(n.id)}>
+              <li key={n.id}><button type="button" className="nrow" data-note={n.id} aria-current={n.id === current || undefined} onClick={() => onOpen(n.id)}>
                 <span className="t">{n.title}</span><span className="end">{kb(n.size)}</span>
               </button></li>
             ))}</ul>
           </section>
         ))}
-    {!hits && <p className="nl-note">{N.count(total)}</p>}
+    {!hits && total !== undefined && <p className="nl-note">{N.count(total)}</p>}
   </>
 );
 
 /** Back to the list: shown on a narrow window only, where the list is hidden */
-const Back = ({ onBack }: { onBack?: () => void }) =>
-  onBack ? <button type="button" className="icon back" aria-label={N.back} title={N.back} onClick={onBack}><Chevron to="right" /></button> : null;
+type OnBack = (keyboard: boolean) => void;
+const Back = ({ onBack }: { onBack?: OnBack }) =>
+  onBack ? <button type="button" className="icon back" aria-label={N.back} title={N.back} onClick={(e) => onBack(e.detail === 0)}><Chevron to="right" /></button> : null;
 
 /** Where the open note is ("demo-app › editing"), with Back on a narrow window */
-export const NoteCrumb = ({ folder, where, onBack }: { folder: string; where: string; onBack?: () => void }) => (
+export const NoteCrumb = ({ folder, where, onBack }: { folder: string; where: string; onBack?: OnBack }) => (
   <div className="crumb"><Back onBack={onBack} /><span>{folder}</span><Chevron to="right" /><span>{where}</span></div>
 );
 
 /** Above a note: where it is, its title, and what the owner can do with it. `menu` is open under More when given */
 export const NoteHead = ({ folder, where, title, onBack, onEdit, onAccess, onMore, menu }: {
-  folder: string; where: string; title: string; onBack?: () => void; onEdit?: () => void; onAccess?: () => void;
+  folder: string; where: string; title: string; onBack?: OnBack; onEdit?: () => void; onAccess?: () => void;
   onMore?: () => void; menu?: ReactNode;
 }) => (
   <>
@@ -115,7 +119,7 @@ export const NoteMenu = ({ onDelete, onUnshare }: { onDelete: () => void; onUnsh
 );
 
 /** After Delete: the note's text is kept until the page closes, so Undo puts it back; Back (narrow window) returns to the list */
-export const NoteDeleted = ({ title, onUndo, onBack }: { title: string; onUndo?: () => void; onBack?: () => void }) => (
+export const NoteDeleted = ({ title, onUndo, onBack }: { title: string; onUndo?: () => void; onBack?: OnBack }) => (
   <p className="note-gone" role="status"><Back onBack={onBack} />{N.deleted(title)}{onUndo && <button type="button" className="act quiet" onClick={onUndo}>{N.undo}</button>}</p>
 );
 
@@ -268,9 +272,11 @@ export const LinkPicker = ({ query, items, active, onPick, onNew }: {
 );
 
 /** Who sees a category: one row per bot with Always / When relevant / Never. `sent`: what each bot gets per chat */
-export const AccessView = ({ folder, count, size, bots, levels, sent, onLevel, onBack }: {
+export const AccessView = ({ folder, count, size, bots, levels, above, sent, onLevel, onBack }: {
   folder: string; count: number; size: number; bots: Bot[]; levels: Record<string, Level>; sent?: Record<string, string>;
-  onLevel: (agent: string, level: Level) => void; onBack?: () => void;
+  /** per bot, what a category above already gives and which one: nothing lower can be chosen here */
+  above?: Record<string, { floor: Level; from?: string }>;
+  onLevel: (agent: string, level: Level) => void; onBack?: OnBack;
 }) => (
   <>
     <div className="crumb"><Back onBack={onBack} /><span>{N.category}</span></div>
@@ -280,11 +286,12 @@ export const AccessView = ({ folder, count, size, bots, levels, sent, onLevel, o
       <thead><tr><th>{N.colBot}</th><th>{N.colSees}</th>{sent && <th className="sent">{N.colSent}</th>}</tr></thead>
       <tbody>{bots.map((b) => {
         const now = levels[b.agent] ?? "never";
+        const { floor = "never", from } = above?.[b.agent] ?? {};
         return (
           <tr key={b.agent}>
-            <td>{b.label}</td>
-            <td><span className="lvl" role="group" aria-label={N.levelLabel(b.label)}>
-              {LEVELS.map((l) => <button key={l} type="button" aria-pressed={l === now} onClick={() => onLevel(b.agent, l)}>{N.levels[l]}</button>)}
+            <td>{b.label}{from && <small id={`above-${b.agent}`}>{BS.notesFrom(N.levels[floor], from, now !== floor)}</small>}</td>
+            <td><span className="lvl" role="group" aria-label={N.levelLabel(b.label)} aria-describedby={from && `above-${b.agent}`}>
+              {LEVELS.map((l) => <button key={l} type="button" aria-pressed={l === now} disabled={RANK[l] < RANK[floor]} onClick={() => onLevel(b.agent, l)}>{N.levels[l]}</button>)}
             </span></td>
             {sent && <td className="sent">{sent[b.agent] ?? "—"}</td>}
           </tr>

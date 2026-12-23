@@ -1040,6 +1040,12 @@ impl Vault {
         }
     }
 
+    /// Whether the last read could not see into something, so the list may lack notes that are there
+    pub fn unread(&self) -> bool {
+        let index = self.index.lock().unwrap_or_else(|e| e.into_inner());
+        index.unopened || !index.skipped.is_empty()
+    }
+
     /// Whether a note is not in the list though its file may be there, so who may see it cannot be checked
     pub fn unlisted(&self, id: &str) -> bool {
         let index = self.index.lock().unwrap_or_else(|e| e.into_inner());

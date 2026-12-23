@@ -252,12 +252,13 @@ fn links_and_odd_files_are_skipped_and_nothing_blocks() {
     let path = d.notes().join("real").join(format!("{}.md", ok.id));
     fs::remove_file(&path).unwrap();
     symlink(elsewhere.0.join(format!("{ID_A}.md")), &path).unwrap();
-    assert_eq!(v.owner_get(&ok.id), Err(VaultError::NotFound));
+    assert_eq!(v.owner_get(&ok.id), Err(VaultError::Unreadable));
     // a folder swapped for a link is not entered
     fs::remove_file(&path).unwrap();
     fs::rename(d.notes().join("real"), d.notes().join("moved")).unwrap();
     symlink(d.notes().join("moved"), d.notes().join("real")).unwrap();
-    assert_eq!(v.owner_get(&ok.id), Err(VaultError::NotFound));
+    // its file is gone, but what a link leads to is not looked into, so it is not said to be deleted
+    assert_eq!(v.owner_get(&ok.id), Err(VaultError::Unsafe));
 }
 
 #[test]
@@ -755,16 +756,35 @@ fn two_restores_at_once_make_one_note() {
 }
 
 #[test]
-fn a_full_vault_refuses_a_restore_as_it_does_a_new_note() {
-    let d = Data::new();
-    let v = d.vault().with_limits(NOTE_BYTES, VAULT_BYTES, 1);
-    let a = new(&v, "", "A", "first");
-    v.delete(&a.id).unwrap();
-    let b = new(&v, "", "B", "took its place");
-    assert_eq!(v.restore(&a.id), Err(VaultError::TooBig));
-    fs::remove_file(d.notes().join(format!("{}.md", b.id))).unwrap();
-    v.reindex().unwrap();
-    assert!(v.restore(&a.id).is_ok());
+fn an_undo_goes_past_a_full_vault_by_its_one_note_and_nothing_new_does() {
+    let text = format!("---\ntitle: Hand\n---\nsk-ant-api03-{}\n", "A1b2".repeat(20));
+    // full by the number of files, then full by the total size
+    for (total, files) in [(VAULT_BYTES, 1), (text.len() as u64, MAX_FILES)] {
+        let d = Data::new();
+        let v = d.vault().with_limits(NOTE_BYTES, total, files);
+        put(&d.notes().join("work"), ID_A, &text);
+        v.reindex().unwrap();
+        v.delete(ID_A).unwrap();
+        // another program takes the room the delete made
+        let other = put(&d.notes(), ID_B, &text);
+        v.reindex().unwrap();
+        assert!(!v.truncated());
+        let back = v.restore(ID_A).unwrap();
+        let file = d.notes().join("work").join(format!("{}.md", back.id));
+        assert_eq!(fs::read_to_string(&file).unwrap(), text);
+        assert!(v.secret_ids().contains(&back.id));
+        assert_eq!(v.create("", "New", &[], ""), Err(VaultError::TooBig));
+        // the next read finds more than it holds: the file stays on disk and no bot is given it
+        v.reindex().unwrap();
+        assert!(v.truncated() && file.exists());
+        let always = Rule { level: Level::Always, ..rule("a1", Kind::Folder, "work") };
+        assert!(v.list(&shared_in(&v, vec![always]), &BOT).is_empty());
+        assert_eq!(v.create("", "New", &[], ""), Err(VaultError::Truncated));
+        // room made again: it is listed, and still flagged
+        fs::remove_file(other).unwrap();
+        v.reindex().unwrap();
+        assert!(!v.truncated() && v.secret_ids().contains(&back.id));
+    }
 }
 
 #[test]
@@ -876,6 +896,351 @@ fn first_hidden_names_the_first_note_a_bot_may_not_see_and_fails_closed() {
     let cold = Vault::bare(&d.0, None).unwrap();
     assert!(!cold.ready());
     assert_eq!(cold.first_hidden(&acc, &BOT, &set(&[&seen.id])), Some(seen.id.clone()));
+}
+
+/// Two notes in a vault that holds one: the second file is on disk, but the index is cut before it
+fn one_note_left_out(d: &Data) -> Vault {
+    let v = d.vault().with_limits(300, 10_000, 1);
+    put(&d.notes(), ID_A, &doc("Kept", "", ""));
+    put(&d.notes(), ID_B, &doc("Left out", "", ""));
+    v.reindex().unwrap();
+    assert_eq!((ids(&v.owner_list()), v.truncated()), ([ID_A].to_vec(), true));
+    v
+}
+
+#[test]
+fn a_note_a_cut_index_left_out_stays_hidden_from_a_bot() {
+    let d = Data::new();
+    let v = one_note_left_out(&d);
+    // it could be one no bot is given: its rules and its secret mark cannot be read
+    let sent = std::collections::BTreeSet::from([ID_B.to_string()]);
+    assert_eq!(v.first_hidden(&access(vec![]), &BOT, &sent), Some(ID_B.into()));
+}
+
+#[test]
+fn a_note_a_cut_index_left_out_is_not_called_deleted() {
+    let d = Data::new();
+    let v = one_note_left_out(&d);
+    assert_eq!(v.owner_get(ID_B).map(|_| ()), Err(VaultError::Truncated));
+    assert_eq!(v.update(ID_B, "x", "Left out", &[], "").map(|_| ()), Err(VaultError::Truncated));
+    assert_eq!(v.delete(ID_B).map(|_| ()), Err(VaultError::Truncated));
+    assert_eq!(v.owner_summary(ID_B).map(|_| ()), Err(VaultError::Truncated));
+    assert!(d.notes().join(format!("{ID_B}.md")).exists());
+}
+
+#[test]
+fn a_note_file_the_index_skipped_stays_hidden_from_a_bot_and_is_not_called_deleted() {
+    // each leaves ID_A's file on disk but out of the index, with no cap passed
+    let spoil: [(&str, fn(&Data)); 4] = [
+        ("an id on two files", |d| {
+            put(&d.notes().join("copy"), ID_A, &doc("Copy", "", ""));
+        }),
+        ("over 128 KB", |d| {
+            put(&d.notes(), ID_A, &doc("Plan", "", &"x".repeat(NOTE_BYTES as usize)));
+        }),
+        ("cannot be parsed", |d| {
+            put(&d.notes(), ID_A, "no front matter");
+        }),
+        ("cannot be opened", |d| fs::set_permissions(d.notes().join(format!("{ID_A}.md")), fs::Permissions::from_mode(0o000)).unwrap()),
+    ];
+    let sent = std::collections::BTreeSet::from([ID_A.to_string()]);
+    let (mut let_through, mut called_deleted) = (vec![], vec![]);
+    for (why, spoil) in spoil {
+        let d = Data::new();
+        let v = d.vault();
+        put(&d.notes(), ID_A, &doc("Plan", "", "x"));
+        v.reindex().unwrap();
+        let allowed = access(vec![rule("a1", Kind::Note, ID_A)]);
+        assert_eq!(v.first_hidden(&allowed, &BOT, &sent), None, "{why}");
+        spoil(&d);
+        v.reindex().unwrap();
+        assert!(v.owner_list().is_empty() && !v.truncated(), "{why}");
+        // the owner has taken the access away
+        if v.first_hidden(&access(vec![]), &BOT, &sent).is_none() {
+            let_through.push(why);
+        }
+        if v.owner_get(ID_A).map(|_| ()) == Err(VaultError::NotFound) || v.delete(ID_A).map(|_| ()) == Err(VaultError::NotFound) {
+            called_deleted.push(why);
+        }
+        // a bot is told the same as for no such note
+        assert_eq!(v.get(&allowed, &BOT, ID_A).map(|_| ()), Err(VaultError::NotFound), "{why}");
+    }
+    assert!(let_through.is_empty() && called_deleted.is_empty(), "let through: {let_through:?}; called deleted: {called_deleted:?}");
+}
+
+#[test]
+fn a_listed_note_whose_file_broke_since_the_last_read_is_not_called_deleted() {
+    let d = Data::new();
+    let v = d.vault();
+    put(&d.notes(), ID_A, &doc("Plan", "", "x"));
+    v.reindex().unwrap();
+    let rev = v.owner_get(ID_A).unwrap().summary.rev;
+    let allowed = access(vec![rule("a1", Kind::Note, ID_A)]);
+    for text in ["no front matter".to_owned(), doc("Plan", "", &"x".repeat(NOTE_BYTES as usize))] {
+        put(&d.notes(), ID_A, &text);
+        assert_eq!(v.owner_get(ID_A).map(|_| ()), Err(VaultError::Unreadable));
+        assert_eq!(v.update(ID_A, &rev, "Plan", &[], "y").map(|_| ()), Err(VaultError::Unreadable));
+        assert_eq!(v.delete(ID_A).map(|_| ()), Err(VaultError::Unreadable));
+        assert_eq!(v.get(&allowed, &BOT, ID_A).map(|_| ()), Err(VaultError::NotFound));
+    }
+    fs::remove_file(d.notes().join(format!("{ID_A}.md"))).unwrap();
+    assert_eq!(v.owner_get(ID_A).map(|_| ()), Err(VaultError::NotFound));
+}
+
+#[test]
+fn a_listed_note_moved_since_the_last_read_is_looked_for_before_it_is_called_deleted() {
+    let d = Data::new();
+    let v = d.vault();
+    let file = put(&d.notes(), ID_A, &doc("Plan", "", "x"));
+    v.reindex().unwrap();
+    let rev = v.owner_get(ID_A).unwrap().summary.rev;
+
+    // to another folder: found there, and saved there
+    let folder = d.notes().join("work");
+    fs::create_dir_all(&folder).unwrap();
+    let moved = folder.join(format!("{ID_A}.md"));
+    fs::rename(&file, &moved).unwrap();
+    let saved = v.update(ID_A, &rev, "Plan", &[], "y").unwrap();
+    assert!(!file.exists() && fs::read_to_string(&moved).unwrap().ends_with('y'));
+
+    // below the depth limit: not read, and not said to be deleted
+    let deep = d.notes().join("1/2/3/4/5/6/7/8/9");
+    fs::create_dir_all(&deep).unwrap();
+    for at in ["get", "update", "delete"] {
+        fs::rename(&moved, deep.join(format!("{ID_A}.md"))).unwrap();
+        let said = match at {
+            "get" => v.owner_get(ID_A).map(|_| ()),
+            "update" => v.update(ID_A, &saved.rev, "Plan", &[], "z").map(|_| ()),
+            _ => v.delete(ID_A).map(|_| ()),
+        };
+        assert_eq!(said, Err(VaultError::Truncated), "{at}");
+        // back where the list had it, for the next one
+        fs::rename(deep.join(format!("{ID_A}.md")), &moved).unwrap();
+        v.reindex().unwrap();
+    }
+}
+
+#[test]
+fn what_the_owner_fixed_on_disk_works_at_the_next_try() {
+    // nothing here calls `reindex` or `refresh` after the fix: trying again is enough
+    let mut still_failing = vec![];
+    let start = || {
+        let d = Data::new();
+        let v = d.vault();
+        put(&d.notes().join("work"), ID_A, &doc("Plan", "", "x"));
+        v.reindex().unwrap();
+        let rev = v.owner_get(ID_A).unwrap().summary.rev;
+        (d, v, rev)
+    };
+    let deep = "1/2/3/4/5/6/7/8/9";
+
+    let (d, v, rev) = start();
+    fs::create_dir_all(d.notes().join(deep)).unwrap();
+    v.reindex().unwrap();
+    assert_eq!(v.update(ID_A, &rev, "Plan", &[], "y").map(|_| ()), Err(VaultError::Truncated));
+    assert_eq!(v.create("", "New", &[], "").map(|_| ()), Err(VaultError::Truncated));
+    fs::remove_dir_all(d.notes().join("1")).unwrap();
+    if v.create("", "New", &[], "").is_err() {
+        still_failing.push("a new note after a too deep folder");
+    }
+
+    let (d, v, rev) = start();
+    fs::create_dir_all(d.notes().join(deep)).unwrap();
+    let (at, away) = (d.notes().join("work").join(format!("{ID_A}.md")), d.notes().join(deep).join(format!("{ID_A}.md")));
+    fs::rename(&at, &away).unwrap();
+    assert_eq!(v.update(ID_A, &rev, "Plan", &[], "y").map(|_| ()), Err(VaultError::Truncated));
+    fs::rename(&away, &at).unwrap();
+    fs::remove_dir_all(d.notes().join("1")).unwrap();
+    if v.update(ID_A, &rev, "Plan", &[], "y").is_err() {
+        still_failing.push("a note moved back from a too deep folder");
+    }
+
+    let (d, v, rev) = start();
+    let copy = put(&d.notes().join("copy"), ID_A, &doc("Copy", "", ""));
+    v.reindex().unwrap();
+    assert_eq!(v.update(ID_A, &rev, "Plan", &[], "y").map(|_| ()), Err(VaultError::Unreadable));
+    fs::remove_file(copy).unwrap();
+    if v.update(ID_A, &rev, "Plan", &[], "y").is_err() {
+        still_failing.push("an id on two files");
+    }
+
+    let (d, v, _) = start();
+    let folder = d.notes().join("work");
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o000)).unwrap();
+    v.reindex().unwrap();
+    let said = v.owner_get(ID_A).map(|_| ());
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap(); // before any assert, so the folder can be removed
+    assert_eq!(said, Err(VaultError::Unsafe));
+    if v.owner_get(ID_A).is_err() {
+        still_failing.push("a folder that can be opened again");
+    }
+
+    assert!(still_failing.is_empty(), "still failing after the fix on disk: {still_failing:?}");
+}
+
+#[test]
+fn a_note_in_a_folder_turned_into_a_link_is_not_called_deleted_and_no_bot_is_given_it() {
+    let d = Data::new();
+    let v = d.vault();
+    let folder = d.notes().join("work");
+    put(&folder, ID_A, &doc("Plan", "", "x"));
+    v.reindex().unwrap();
+    let rev = v.owner_get(ID_A).unwrap().summary.rev;
+    let allowed = access(vec![rule("a1", Kind::Note, ID_A)]);
+    let sent = std::collections::BTreeSet::from([ID_A.to_string()]);
+    // the folder is moved out of the vault and linked back: the note is still there, through the link
+    let outside = Data::new();
+    let away = outside.0.join("work");
+    fs::rename(&folder, &away).unwrap();
+    symlink(&away, &folder).unwrap();
+    let text = fs::read(away.join(format!("{ID_A}.md"))).unwrap();
+    assert_eq!(v.owner_get(ID_A).map(|_| ()), Err(VaultError::Unsafe));
+    assert_eq!(v.update(ID_A, &rev, "Plan", &[], "y").map(|_| ()), Err(VaultError::Unsafe));
+    assert_eq!(v.delete(ID_A).map(|_| ()), Err(VaultError::Unsafe));
+    assert_eq!(v.first_hidden(&access(vec![]), &BOT, &sent), Some(ID_A.into()));
+    assert!(v.unlisted(ID_A));
+    // a bot gets nothing from behind the link, rule or no rule
+    assert_eq!(v.get(&allowed, &BOT, ID_A).map(|_| ()), Err(VaultError::NotFound));
+    assert!(v.list(&allowed, &BOT).is_empty());
+    assert_eq!(fs::read(away.join(format!("{ID_A}.md"))).unwrap(), text, "nothing was written or removed through the link");
+    // the link leads nowhere for now (a drive that is not plugged in)
+    let unplugged = outside.0.join("unplugged");
+    fs::rename(&away, &unplugged).unwrap();
+    assert_eq!(v.owner_get(ID_A).map(|_| ()), Err(VaultError::Unsafe));
+    // the folder is put back: the next try works
+    fs::remove_file(&folder).unwrap();
+    fs::rename(&unplugged, &folder).unwrap();
+    assert!(v.owner_get(ID_A).is_ok());
+}
+
+#[test]
+fn a_link_to_a_file_does_not_make_a_deleted_note_block() {
+    let d = Data::new();
+    let v = d.vault();
+    let file = put(&d.notes(), ID_A, &doc("Plan", "", "x"));
+    let outside = Data::new();
+    fs::write(outside.0.join("readme.txt"), "text").unwrap();
+    symlink(outside.0.join("readme.txt"), d.notes().join("readme.txt")).unwrap();
+    symlink(outside.0.join("readme.txt"), d.notes().join(format!("{ID_B}.md"))).unwrap(); // named like a note
+    v.reindex().unwrap();
+    fs::remove_file(file).unwrap();
+    assert_eq!(v.owner_get(ID_A).map(|_| ()), Err(VaultError::NotFound));
+    assert_eq!(v.first_hidden(&access(vec![]), &BOT, &std::collections::BTreeSet::from([ID_A.to_string()])), None);
+}
+
+#[test]
+fn a_link_named_like_a_note_that_leads_to_a_folder_is_a_folder_not_looked_into() {
+    let d = Data::new();
+    let v = d.vault();
+    let folder = d.notes().join("work");
+    put(&folder, ID_A, &doc("Plan", "", "x"));
+    v.reindex().unwrap();
+    let outside = Data::new();
+    let away = outside.0.join("work");
+    fs::rename(&folder, &away).unwrap();
+    symlink(&away, d.notes().join(format!("{ID_B}.md"))).unwrap();
+    assert_eq!(v.owner_get(ID_A).map(|_| ()), Err(VaultError::Unsafe));
+    assert_eq!(v.first_hidden(&access(vec![]), &BOT, &std::collections::BTreeSet::from([ID_A.to_string()])), Some(ID_A.into()));
+    assert!(v.list(&access(vec![rule("a1", Kind::Note, ID_A)]), &BOT).is_empty());
+}
+
+#[test]
+fn a_folder_listing_that_breaks_off_does_not_mean_its_notes_are_deleted() {
+    use std::sync::atomic::Ordering;
+    let d = Data::new();
+    let v = d.vault();
+    let file = put(&d.notes(), ID_A, &doc("Plan", "", "x"));
+    v.reindex().unwrap();
+    v.cut_listing.store(true, Ordering::Relaxed);
+    v.reindex().unwrap();
+    assert_eq!(v.owner_get(ID_A).map(|_| ()), Err(VaultError::Unsafe));
+    assert_eq!(v.delete(ID_A).map(|_| ()), Err(VaultError::Unsafe));
+    assert!(file.exists());
+    assert_eq!(v.first_hidden(&access(vec![]), &BOT, &std::collections::BTreeSet::from([ID_A.to_string()])), Some(ID_A.into()));
+    assert_eq!(v.get(&access(vec![rule("a1", Kind::Note, ID_A)]), &BOT, ID_A).map(|_| ()), Err(VaultError::NotFound));
+    // the folder can be read to its end again: the next try works
+    v.cut_listing.store(false, Ordering::Relaxed);
+    assert!(v.owner_get(ID_A).is_ok());
+}
+
+#[test]
+fn without_file_types_from_the_file_system_folders_and_links_are_still_told_apart() {
+    use std::sync::atomic::Ordering;
+    let start = || {
+        let d = Data::new();
+        let v = d.vault();
+        v.untyped.store(true, Ordering::Relaxed);
+        let folder = d.notes().join("work");
+        put(&folder, ID_A, &doc("Plan", "", "x"));
+        v.reindex().unwrap();
+        assert_eq!(v.owner_list().len(), 1, "a folder is still walked");
+        (d, v, folder)
+    };
+    let sent = std::collections::BTreeSet::from([ID_A.to_string()]);
+    let mut called_deleted = vec![];
+
+    let (_d, v, folder) = start();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o000)).unwrap();
+    v.reindex().unwrap();
+    let said = v.owner_get(ID_A).map(|_| ());
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap(); // before any assert, so the folder can be removed
+    if said != Err(VaultError::Unsafe) {
+        called_deleted.push("a folder that cannot be opened");
+    }
+
+    // it can be listed but not entered, so what is in it cannot be told apart
+    let (_d, v, folder) = start();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o400)).unwrap();
+    v.reindex().unwrap();
+    let hidden = v.first_hidden(&access(vec![]), &BOT, &sent);
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+    if hidden.is_none() {
+        called_deleted.push("a folder that can be listed but not entered");
+    }
+
+    let (_d, v, folder) = start();
+    let outside = Data::new();
+    let away = outside.0.join("work");
+    fs::rename(&folder, &away).unwrap();
+    symlink(&away, &folder).unwrap();
+    if v.owner_get(ID_A).map(|_| ()) != Err(VaultError::Unsafe) {
+        called_deleted.push("a folder turned into a link");
+    }
+    assert!(called_deleted.is_empty(), "called deleted: {called_deleted:?}");
+
+    // a note that really is gone is still just gone
+    let (_d, v, folder) = start();
+    fs::remove_file(folder.join(format!("{ID_A}.md"))).unwrap();
+    assert_eq!(v.owner_get(ID_A).map(|_| ()), Err(VaultError::NotFound));
+    assert_eq!(v.first_hidden(&access(vec![]), &BOT, &sent), None);
+}
+
+#[test]
+fn a_note_that_was_really_deleted_does_not_block_a_bot() {
+    let d = Data::new();
+    let v = d.vault();
+    let file = put(&d.notes(), ID_A, &doc("Plan", "", "x"));
+    v.reindex().unwrap();
+    fs::remove_file(file).unwrap();
+    v.reindex().unwrap();
+    assert_eq!(v.first_hidden(&access(vec![]), &BOT, &std::collections::BTreeSet::from([ID_A.to_string()])), None);
+    assert_eq!(v.owner_get(ID_A).map(|_| ()), Err(VaultError::NotFound));
+}
+
+#[test]
+fn a_folder_that_cannot_be_opened_hides_the_notes_that_are_missing() {
+    let d = Data::new();
+    let v = d.vault();
+    let folder = d.notes().join("work");
+    put(&folder, ID_A, &doc("Plan", "", "x"));
+    v.reindex().unwrap();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o000)).unwrap();
+    v.reindex().unwrap();
+    let hidden = v.first_hidden(&access(vec![]), &BOT, &std::collections::BTreeSet::from([ID_A.to_string()]));
+    let said = v.owner_get(ID_A).map(|_| ());
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap(); // so the folder can be removed
+    assert_eq!(hidden, Some(ID_A.into()));
+    assert_ne!(said, Err(VaultError::NotFound));
 }
 
 #[test]

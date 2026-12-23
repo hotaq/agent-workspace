@@ -1393,8 +1393,8 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
       requestAnimationFrame(() => box.current?.focus());
     } catch (e) {
       const err = e as ErrorPayload;
-      if (err?.kind === "engine_not_allowed") setSwitchInfo({ claude: false, why: "note", ...(err.note !== undefined && { note: err.note }), busy: false });
-      setSwitchError(err?.kind === "engine_not_allowed" && err.note ? T.switched.note(err.note) : err?.kind === "busy" ? T.switched.busy : err?.kind === "switch_limit" ? T.switched.limit : T.switched.failed);
+      if (err?.kind === "engine_not_allowed") setSwitchInfo({ claude: false, why: err.why === "note_unlisted" ? err.why : "note", ...(err.note !== undefined && { note: err.note }), busy: false });
+      setSwitchError(err?.why === "note_unlisted" ? T.model.lock.unlisted("Claude") : err?.kind === "engine_not_allowed" && err.note ? T.switched.note(err.note) : err?.kind === "busy" ? T.switched.busy : err?.kind === "switch_limit" ? T.switched.limit : T.switched.failed);
     } finally {
       refoldingRef.current = false;
       setRefolding(false);

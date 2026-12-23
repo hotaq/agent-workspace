@@ -51,7 +51,7 @@ for (const width of [1200, 420]) {
     await pane.locator("textarea.ed").pressSequentially("see [[sample-made-up-name");
     await pane.getByRole("option", { name: /New note/ }).click();
     const alert = pane.locator(".note-banner.bad[role=alert]");
-    await expect(alert).toHaveText("The linked note wasn’t created: its Title looks like a key or token.Cancel");
+    await expect(alert).toHaveText("The linked note wasn’t created: its Title looks like a key or token.Dismiss");
     await expect(pane.locator("[aria-invalid=true]")).toHaveCount(0);
     const b = (await alert.boundingBox())!;
     expect(b.x).toBeGreaterThanOrEqual(0);

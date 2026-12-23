@@ -67,7 +67,9 @@ Badge size is `max(13px, avatar * 0.44)`. The glyph is 76% of the badge; the let
 - The unread count stays at the bottom right (as in D), the badge at the top right. They do not
   overlap at 28 px and up. The 24 px chat header shows no unread count.
 - "Needs you" shows in two places, as in D2 and the picked mock: the still blue door frame inside the
-  mark, and the words in the row's preview text. The badge and the frame shape do not change.
+  mark, and the words: in the row's preview text, or on a pin in place of the role tag (`--bg` text on
+  `--ink`, whole at the narrowest pin). The badge and the frame shape do not change, and the role
+  comes back when nothing waits.
 
 ## 6. Motion
 
@@ -87,6 +89,7 @@ Badge size is `max(13px, avatar * 0.44)`. The glyph is 76% of the badge; the let
 
 ## 7. Access
 
-- The avatar is decoration (`aria-hidden`): name and role tag are always written next to it.
+- The avatar is decoration (`aria-hidden`): name and role tag are written next to it (a waiting pin
+  says "Needs you" instead of the role), and ", Working" is there for screen readers.
   The role does not depend on colour or shape alone.
 - Bot colours are only inside the mark, as in D2.

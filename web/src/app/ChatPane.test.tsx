@@ -60,7 +60,7 @@ function fakeTauri() {
     count: (cmd: string) => calls.filter(([c]) => c === cmd).length,
     pending,
     resolve: (cmd: string, value: unknown = null) => settle(cmd, "resolve", value),
-    reject: (cmd: string, kind: string, at = 0) => settle(cmd, "reject", { kind, message: `SECRET english text for ${kind}` }, at),
+    reject: (cmd: string, kind: string, at = 0, extra: object = {}) => settle(cmd, "reject", { kind, message: `SECRET english text for ${kind}`, ...extra }, at),
     /** A piece of the last chat_send, or of the given turn */
     piece: async (item: string, text: string, turn = turns) => act(async () => onPiece?.({ payload: { turn, item, text } })),
     /** Any other event Rust sends (`chat://context`, `chat://compacted`) */
@@ -2383,6 +2383,17 @@ describe("Claude text chat", () => {
       expect(status()).toContain("Codex ·");
       expect(dividers()).toEqual([]);
       expect(alerts().map((a) => a.textContent)).toContain(T.switched.failed);
+    });
+
+    test("a move refused for a note that isn’t listed says so, with no name and no “only Codex”", async () => {
+      await talked();
+      await openMenu({ claude: true, busy: false });
+      await click(chooseHaiku());
+      await tauri.reject("chat_engine_switch", "engine_not_allowed", 0, { why: "note_unlisted" });
+      expect(status()).toContain("Codex ·");
+      const said = alerts().map((a) => a.textContent).join(" ");
+      expect(said).toContain("Claude can’t join this chat: a note it used isn’t listed, so Thoth can’t check who may see it. Start a new chat to use Claude, or fix the Notes folder first.");
+      expect(said).not.toContain("only Codex");
     });
 
     test("while Codex answers the move waits for the reply, then runs once", async () => {

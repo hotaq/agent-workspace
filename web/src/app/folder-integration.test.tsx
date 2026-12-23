@@ -615,6 +615,16 @@ describe("a folder chat's turn", () => {
     expect(lines().map((l) => l[1])).toEqual(["done", "failed"]);
   });
 
+  test("I93: a send refused because of the chat's folder says so and why, and can be sent again", async () => {
+    await folderChat();
+    await send("go");
+    await tauri.reject("chat_send", "folder_refused", { why: "symlink" });
+    expect($(".err h2")!.textContent).toBe(T.error.folderGoneTitle);
+    expect($(".err p")!.textContent).toBe(T.error.folderGone(T.folder.why.symlink));
+    await click($(".err button"));
+    expect(tauri.last("chat_send")).toMatchObject({ text: "go" });
+  });
+
   test("a turn that ends with a card still there: the card closes as not needed", async () => {
     await folderChat();
     await send("go");

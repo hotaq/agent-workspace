@@ -3524,6 +3524,14 @@ fn i93_a_codex_folder_chat_checks_its_folder_before_every_message() {
     std::fs::rename(&moved, &project).unwrap();
     say(&t, &chat, "say:ok");
     assert_eq!(folder.requests("turn/start").len(), turns + 1);
+    // a parent became a link: the path leads to another real folder now, and the screen is told it is the folder
+    let inner = project.join("inner");
+    std::fs::create_dir(&inner).unwrap();
+    let chat = t.call("chat_new", json!({ "folder": inner })).unwrap()["chat"].as_str().unwrap().to_owned();
+    std::fs::rename(&project, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &project).unwrap();
+    let error = t.call("chat_send", json!({ "chat": chat, "text": "say:ok" })).unwrap_err();
+    assert_eq!((error["kind"].as_str(), error["why"].as_str()), (Some("folder_refused"), Some("cannot_check")), "{error}");
 }
 
 #[path = "claude_tests.rs"]

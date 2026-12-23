@@ -265,6 +265,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
       if (token !== nav.current || !alive.current) return;
       setView({ t: "none" });
       setActionError({ ...asError(e), opened: id });
+      focusSel(".notes-pane > .note-banner button", ring); // Try again when there is one, else Dismiss
       void refresh();
     }
   }, [api, refresh]);
@@ -278,10 +279,12 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
     focusSel(".nv h2", ring);
   };
   // a banner is about what was just asked: going somewhere else puts it away (toList, beginNew, beginEdit, leaving, discardChanges, remove)
+  /** the note's row in the list, or the search box when it has none */
+  const row = (id: string | null) => (id && root.current?.querySelector<HTMLElement>(`.nl [data-note="${CSS.escape(id)}"]`)) || (root.current?.querySelector<HTMLElement>(".nl input") ?? null);
   const toList = (ring: boolean) => {
     // in a narrow window the control that was pressed goes away with its column: the focus goes to the open note's row
     const id = view.t === "note" ? view.id : null;
-    focusOn(() => (id && root.current?.querySelector<HTMLElement>(`.nl [data-note="${CSS.escape(id)}"]`)) || (root.current?.querySelector<HTMLElement>(".nl input") ?? null), ring);
+    focusOn(() => row(id), ring);
     nav.current++;
     setActionError(null);
     setView({ t: "none" });
@@ -598,16 +601,24 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
       return [b.agent, always.length ? kb(always.reduce((sum, n) => sum + n.size, 0)) : relevant.length ? N.titlesPreview : "—"];
     }));
 
+  /** Try again above an empty list: once it can be read, the focus goes to the search box (the button goes away) */
+  const retryList = async (ring: boolean) => {
+    const l = await refresh(true);
+    const box = l && !(l.unread && l.notes.length === 0) && row(null);
+    if (box) focusWithDeferredRing(box, { showRing: ring });
+  };
+
   const listPane = loaded && (
     <>
       {loaded.accessUnsafe && <div className="note-banner bad" role="alert"><p>{N.accessUnsafe}</p></div>}
       {loaded.truncated && <div className="note-banner" role="status"><p>{N.truncated}</p></div>}
-      {unseen && !retryId && <div className="note-banner bad" role="alert"><p>{N.loadFailedBody}</p><button type="button" className="act quiet" onClick={() => void refresh(true)}>{N.tryAgain}</button></div>}
+      {unseen && !retryId && <div className="note-banner bad" role="alert"><p>{N.loadFailedBody}</p><button type="button" className="act quiet" onClick={(e) => void retryList(e.detail === 0)}>{N.tryAgain}</button></div>}
       <NoteList
         folders={groups} total={unseen ? undefined : notes.length} current={view.t === "note" ? view.id : undefined} query={query} hits={hits}
         plain={N.unsorted} onQuery={setQuery} onOpen={(id) => leaving(() => void openNote(id, false))} onNew={() => leaving(() => beginNew(false))}
         onFolder={(folder) => leaving(() => openAccess(folder, false))}
       />
+      {loaded.unread && notes.length > 0 && <div role="status"><p className="nl-note">{N.someUnread}</p></div>}
     </>
   );
 
@@ -701,7 +712,11 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
         <div className="note-banner bad" role="alert">
           <p>{actionWords(actionError)}</p>
           {retryId && <button type="button" className="act quiet" onClick={(e) => void openNote(retryId, e.detail === 0)}>{N.tryAgain}</button>}
-          <button type="button" className="act quiet" onClick={() => setActionError(null)}>{N.dismiss}</button>
+          <button type="button" className="act quiet" onClick={(e) => {
+            const from = actionError.opened;
+            setActionError(null);
+            if (from) focusOn(() => row(from), e.detail === 0);
+          }}>{N.dismiss}</button>
         </div>
       )}
       {body}

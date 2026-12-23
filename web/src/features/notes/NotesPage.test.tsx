@@ -1430,7 +1430,7 @@ describe("levels, an unread folder, and the way back", () => {
   test("with only some rows missing a quiet line says so, and it goes when all are back", async () => {
     const b = backend();
     await mount(b.api);
-    const line = () => $(".nl").textContent!.includes("Some notes can’t be read right now.");
+    const line = () => $(".nl")!.textContent!.includes("Some notes can’t be read right now.");
     expect(line()).toBe(false);
     b.st.unread = true;
     await open("Reply style");

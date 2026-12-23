@@ -363,11 +363,11 @@ fn kind_at(parent: i32, name: &str) -> u8 {
 /// Sets this thread's errno to 0, for a call that answers "failed" and "no more" the same way
 fn clear_errno() {
     // SAFETY: the pointer is to this thread's own errno
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     unsafe {
         *libc::__error() = 0;
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(target_vendor = "apple"))]
     unsafe {
         *libc::__errno_location() = 0;
     }

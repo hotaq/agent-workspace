@@ -4742,3 +4742,6 @@ fn s33_l1_a_refused_assign_file_replaces_no_chat() {
     assert_eq!(t.call("chat_new", new).unwrap_err()["kind"], "bot_unsafe");
     assert_eq!(ids(), before);
 }
+
+#[path = "botdelete_tests.rs"]
+mod botdelete_tests;

@@ -342,7 +342,8 @@ describe("writing", () => {
 
   test.each([
     ["note_secret_detected", "title", "its Title looks like a key or token"],
-    ["note_secret_detected", "folder", "its Category looks like a key or token"],
+    ["note_secret_detected", "folder", "it uses this note’s Category, which looks like a key or token"],
+    ["note_invalid", "folder", "it uses this note’s Category, which can’t be used"],
     ["note_invalid", "title", "its Title isn’t allowed"],
   ])("a [[ new note refused (%s, %s): the page banner says so, no box of the note being edited is marked", async (kind, why, said) => {
     const b = backend();
@@ -353,7 +354,7 @@ describe("writing", () => {
     b.st.fail.set("note_create", { kind, message: "SECRET english", why });
     await click($$("[role=option]").find((o) => o.textContent!.startsWith("New note"))!);
     await flush();
-    expect($(".note-banner.bad")!.textContent).toBe(`The linked note wasn’t created: ${said}.Cancel`);
+    expect($(".note-banner.bad")!.textContent).toBe(`The linked note wasn’t created: ${said}.Dismiss`);
     expect($$(".note-banner.bad")).toHaveLength(1);
     expect($$("[aria-invalid=true]")).toEqual([]);
     expect($(".field-err")).toBeNull();
@@ -374,7 +375,31 @@ describe("writing", () => {
     b.st.fail.set("note_create", { kind: "note_secret_detected", message: "SECRET english", why: "title" });
     await click(btn("Create"));
     await flush();
-    expect($(".note-banner.bad")!.textContent).toBe("The linked note wasn’t created: its Title looks like a key or token.Cancel");
+    expect($(".note-banner.bad")!.textContent).toBe("The linked note wasn’t created: its Title looks like a key or token.Dismiss");
+  });
+
+  test.each([
+    ["the editor’s Cancel", true, () => btn("Cancel")],
+    ["New note", false, () => btn("New note")],
+    ["Edit", false, () => btn("Edit")],
+    ["back to the list", false, () => btn(WORDS.back)],
+    ["Delete note", false, async () => { await click(btn("More for this note")); return btn("Delete note"); }],
+  ])("a refusal banner does not follow the owner: %s puts it away", async (_, editing, way) => {
+    const b = backend();
+    b.st.notes.find((n) => n.id === "d")!.body = "see [[sample-made-up-name]]";
+    await mount(b.api);
+    await open("Test commands");
+    b.st.fail.set("note_create", { kind: "note_secret_detected", message: "x", why: "title" });
+    if (editing) {
+      await click(btn("Edit"));
+      await type($<HTMLTextAreaElement>("textarea")!, "see [[sample-made-up-name");
+      await click($$("[role=option]").find((o) => o.textContent!.startsWith("New note"))!);
+    } else await click(btn("Create"));
+    await flush();
+    expect($(".note-banner.bad")).not.toBeNull();
+    await click(await way());
+    await flush();
+    expect($(".note-banner.bad")).toBeNull();
   });
 
   test("Undo that fails says so and can be tried again; a second press while it runs sends nothing", async () => {
@@ -387,7 +412,7 @@ describe("writing", () => {
     b.st.fail.set("note_restore", { kind: "note_io", message: "SECRET english" });
     await click(btn("Undo"));
     await flush();
-    expect($(".note-banner.bad")!.textContent).toBe("The note wasn’t restored. Try Undo again before you open anything else.Cancel");
+    expect($(".note-banner.bad")!.textContent).toBe("The note wasn’t restored. Try Undo again before you open anything else.Dismiss");
     b.st.fail.delete("note_restore");
     await act(async () => { const u = btn("Undo")!; u.click(); u.click(); });
     await flush();
@@ -818,6 +843,24 @@ describe("the shelf has a most (#183 I5)", () => {
     await click(btn("Edit")); // the notice did not stay behind
     expect($("textarea")).not.toBeNull();
     expect(alert()).toEqual([]);
+  });
+
+  test("Discard changes after a blocked Cancel puts a refusal banner away too", async () => {
+    const b = backend();
+    b.st.fail.set("note_create", { kind: "note_secret_detected", message: "x", why: "title" });
+    const shelf = newShelf();
+    fill(shelf, SHELF_MAX);
+    await mount(b.api, shelf);
+    await open("Test commands");
+    await click(btn("Edit"));
+    await type($<HTMLTextAreaElement>("textarea")!, "see [[sample-made-up-name");
+    await click($$("[role=option]").find((o) => o.textContent!.startsWith("New note"))!);
+    await flush();
+    await click(btn("Cancel")); // no place on the shelf: the editor stays
+    await click(btn(WORDS.discardChanges));
+    await flush();
+    expect($("textarea")).toBeNull();
+    expect($(".note-banner.bad")).toBeNull();
   });
 
   test("a refused draft whose changes are undone leaves, and the notice does not stay for the next editor", async () => {

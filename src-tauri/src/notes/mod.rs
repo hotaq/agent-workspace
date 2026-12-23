@@ -341,6 +341,22 @@ impl Notes {
         Ok(())
     }
 
+    /// S33 DS2: removes the rules whose subject is exactly bot `agent`. An `access.json` that is refused, now or when it was
+    /// read, is left as it is and nothing is removed.
+    pub(crate) fn forget_bot(&self, agent: &str) -> Result<(), NotesError> {
+        let mut access = self.access.lock().unwrap_or_else(|e| e.into_inner());
+        if self.access_unsafe || Access::load(&self.data).is_err() {
+            return Err(NotesError::AccessUnsafe);
+        }
+        let subject = format!("agent:{agent}");
+        let mut next = access.clone();
+        next.rules.retain(|r| r.subject != subject);
+        if next != *access {
+            self.put(&mut access, next)?;
+        }
+        Ok(())
+    }
+
     /// Shares a note (the rules of its category reach it) or stops sharing it
     pub fn share(&self, id: &str, shared: bool) -> Result<NoteItem, NotesError> {
         let v = self.v()?;

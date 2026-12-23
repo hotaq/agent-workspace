@@ -73,12 +73,15 @@ Badge size is `max(13px, avatar * 0.44)`. The glyph is 76% of the badge; the let
 
 | State | What moves | Reduced motion |
 |---|---|---|
-| Idle | eyes blink about every 7 s, offset per bot | still |
+| Idle | eyes blink about every 7 s, offset per bot: shut, half open, open, in held steps | still |
+| Waiting for the owner | nothing, not even the eyes; the blue door frame and "Needs you" show it | same |
 | Hover or keyboard focus on the row or pin | one hop of the head, 450 ms | no hop |
 | Working | head nods, 1.8 s; a glow breathes behind the mark | no nod; the glow stays, still, so the state still shows |
 
 - The working glow takes the frame shape: same `clip-path`, `inset: -4px`, bot colour,
   opacity .25 to .75.
+- An idle animation must use held steps (`step-end`). A smooth one makes the app draw every
+  frame while nothing happens (5.5% of a core against 1.9%).
 - The badge and the frame never move. Changing the role swaps them at once, no morph.
 - Use `prefers-reduced-motion: reduce`. A CSS test checks it (story PR 8).
 

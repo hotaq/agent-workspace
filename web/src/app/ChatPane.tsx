@@ -141,6 +141,8 @@ export type PaneHooks = {
   onClaudeSetup?: (inProgress: boolean) => void;
   /** Stop was asked and Codex has not confirmed the turn ended yet (the list shows ■ Stopping) */
   onStopping?: (stopping: boolean) => void;
+  /** An approval card waits for the owner (the bot's avatar says "Needs you") */
+  onAsking?: (asking: boolean) => void;
   /** Idle with nothing about to send (no queue, no steer in flight): Codex may unload it while it is not open */
   onIdle?: (idle: boolean) => void;
   /** A turn, or the queued send after it, ended: `done` or an error (not Stop, not busy) */
@@ -1588,6 +1590,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
   const shown: Turn[] = pending === null ? turns : [...turns, { id: -1, you: pending.text, segs: [], state: "waiting", sentAt: pending.at }];
   /** S10: a card waits in the running turn */
   const asking = working && !halting && (turns.find((t) => t.id === currentRef.current)?.cards?.length ?? 0) > 0;
+  useEffect(() => hooksRef.current?.onAsking?.(asking), [asking]);
   /** The queue strip's send: it declines a waiting card and goes as the reason (Tester #76 follow-up: not "Steer") */
   const queueAct = halting ? T.stopping : asking ? T.ask.sendDecline : STEER_LABEL;
   const replyFromBox = () => {

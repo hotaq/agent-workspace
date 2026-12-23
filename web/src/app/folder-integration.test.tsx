@@ -1262,3 +1262,68 @@ describe("steps and text in the order they happened, folded under the reply (S29
     expect(flow()).toEqual(["[bad.ts]", "[boom]", "[late.ts]", "Stopped", "fold: 3 steps · 0s"]);
   });
 });
+
+describe("S35: Default's own folder", () => {
+  const OWN = "/Users/x/Thoth/Bots/Default";
+  async function mountDefault(home: object = {}, start: object = {}) {
+    tauri = fake();
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root.render(<ChatPane api={tauri.api} defaultHome={{}} />));
+    await tauri.resolve("chat_start", { chat: "c", loaded: false, turns: [], lastTurn: 0, ...start });
+    await tauri.resolve("default_folder", home);
+  }
+  const blank = () => $("main .blank")!.textContent!;
+  const chip = () => $<HTMLButtonElement>("button.folder")!;
+  const note = () => host.textContent!;
+
+  test("opening it sends nothing: the chip says Own folder and the folder is named as not made yet", async () => {
+    await mountDefault();
+    expect(chip().textContent).toContain(T.folder.own.chip);
+    expect(blank()).toContain(T.folder.emptyFolder(T.folder.own.place));
+    expect(blank()).toContain(`${T.folder.own.mcp} ${T.folder.own.later}`);
+    expect([tauri.count("chat_refolder"), tauri.count("chat_send"), tauri.count("chat_mcp_servers")]).toEqual([0, 0, 0]);
+  });
+
+  test("the first message makes the folder, then goes; no full home path is on screen", async () => {
+    await mountDefault();
+    await send("hello");
+    expect(tauri.last("chat_refolder")).toEqual({ own: true });
+    expect(tauri.count("chat_send")).toBe(0);
+    await tauri.resolve("chat_refolder", { folder: OWN });
+    expect(tauri.last("chat_send")).toMatchObject({ text: "hello" });
+    expect(tauri.count("chat_send")).toBe(1);
+    expect([...host.querySelectorAll("*")].some((e) => e.getAttribute("title")?.includes("/Users/x"))).toBe(false);
+    expect(host.textContent).not.toContain("/Users/x");
+  });
+
+  test("a folder that can't be made: the message is back in the box with the reason, and the next send goes without one", async () => {
+    await mountDefault();
+    await send("hello");
+    await tauri.reject("chat_refolder", "bot_folder", { why: "make" });
+    expect(box().value).toBe("hello");
+    expect(note()).toContain(T.folder.own.skipped("Default", T.folder.own.why.make));
+    expect(tauri.count("chat_send")).toBe(0);
+    await key(box(), "Enter");
+    expect(tauri.last("chat_send")).toMatchObject({ text: "hello" });
+    expect(tauri.count("chat_refolder")).toBe(1);
+  });
+
+  test("a folder the other engine has is said when the chat opens", async () => {
+    await mountDefault({ skipped: { kind: "bot_folder", why: "in_use" } });
+    expect(note()).toContain(T.folder.own.skipped("Default", T.folder.own.why.inUse(T.engine.claude)));
+    await send("hello");
+    expect(tauri.last("chat_send")).toMatchObject({ text: "hello" });
+    expect(tauri.count("chat_refolder")).toBe(0);
+  });
+
+  test("a chat that already has a folder, or No folder picked, never takes Default's own", async () => {
+    await mountDefault();
+    await click(chip());
+    await click($$("[role=menu] [role^=menuitem]").find((e) => e.textContent!.startsWith(T.folder.none)));
+    await send("hello");
+    expect(tauri.last("chat_send")).toMatchObject({ text: "hello" });
+    expect(tauri.count("chat_refolder")).toBe(0);
+  });
+});

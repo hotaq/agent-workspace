@@ -1,8 +1,10 @@
 # Memory, made simple: direction A, one list (owner pick, 2026-12-23)
 
-Status: final, round 2. Written against `main` 4d0a3208 plus #350 (`memory_folders`, and `memory_unsafe` without a path). No other Rust change, no new dependency.
+Status: final, round 3. Written against `main` 4d0a3208 plus #350 at d5768ecf (`memory_folders`, and `memory_unsafe` without a path). No other Rust change, no new dependency.
 
 Round 2 (same day) puts in Security’s requirements A1 to A6 and B1 to B12 as the Lead settled them: new words about trust, a read-only Check panel, and the memories of every folder. Changed shots: `check`, `partly` and every shot with a row that waits for a check. New shots: `checkpin`, `checklong`, `folders`, `folderpick`.
+
+Round 3 (same day): the page starts at the left instead of the middle (owner), and says how many folders are not shown (Security I86 and I87). Only `folders`, `partly` and `hidden` are drawn again, plus `folders-1600`, `settings-left-1200` and `newbot-left-1200`. **Every other shot still shows the old centred column and indented rows. Where a shot and this text differ, the text is right.**
 
 The owner found the Memory page too hard: tabs, a ⋯ menu, a byte meter, tags and four kinds of confirm. This page replaces it with one list, grouped by who uses each memory. One click on a memory opens everything you can do with it.
 
@@ -12,13 +14,29 @@ Keep the words about trust together in `strings.ts`. Security agreed to them; do
 
 ## The page
 
-Top to bottom, in the same centred 680 px column (`--column`) and the same header as today:
+Top to bottom, in one column at the left and the same header as today:
 
 1. Title "What your bots remember", with "Add a memory" on the right (`.act.quiet`).
 2. Lead: "Tell a bot “remember that…” in any chat and it shows up here. Click a memory to change or delete it."
 3. The groups. Each is a heading and a list.
 4. "New chats use your changes. Chats already open don’t."
 5. "Show what a new chat reads", closed.
+
+### Where it starts
+
+- The column starts where the chat starts: `--side` (16 px) from the pane’s left edge. It is at most `--column` (680 px) wide. In a wide window the empty room is on the right (`folders-1600`).
+- "Add a memory" stays at the right edge of the column, not of the window.
+- Title, lead, headings, memories, notes and lines between rows all start at that same edge. A bot’s avatar or a folder icon starts there too, before its heading.
+- **This is one rule for every page with `.mem .col`:** Memory, Settings, New bot and a bot’s settings. It replaces the earlier rule that they sit in the middle. The note editor (`.nv .in`) does not change.
+
+In `app.css`:
+
+```css
+.mem .col { max-width: var(--column); } /* Memory, Settings, New bot and bot settings start at the left like the chat, --side in; spare width stays on the right (owner, 2026-12-23) */
+```
+
+- `.settings .srv` has 8 px of left padding, so server names sit to the right of the page’s title. Make it 0 (`settings-left-1200`). The rows have no hover fill, so nothing else changes.
+- The test "1600 px: the New bot page (like Memory and Settings) stays a 680 px column in the middle" in `e2e/chats.e2e.ts` holds the old rule. Change it to: 680 px wide, 16 px from the pane’s left edge.
 
 ### Groups
 
@@ -52,6 +70,8 @@ The whole row is one `<button>`. It shows the full text (it wraps, it is never c
 
 "Check" looks like a small button but is a `<span>` inside the row’s button, so there is one tab stop per memory. There is no hover-only control, no ⋯, no Trust button in a row and no "Trust all".
 
+The text starts at the column’s edge, in line with the title. Only the hover and focus fill is wider: 8 px out on both sides (`margin-inline: calc(-1 * var(--s2))` with `padding-inline: var(--s2)`). `--side` is 16 px, so the fill stays inside the pane at 420 px. Pin and Check end at the column’s right edge, in line with Add. The lines "Nothing yet." and "Couldn’t load everything here." have no fill and no indent.
+
 ## Words and states
 
 | State | Shot | When | What shows |
@@ -61,8 +81,9 @@ The whole row is one `<button>`. It shows the full text (it wraps, it is never c
 | Memory is off | `unsafe` | `listing.unsafe` is set, or any call returns `bot_unsafe` | `B.unsafe` + "The file is bots.json. No memories were deleted." + Try again. No list and no Add |
 | Can’t load | `failed` | every list failed | "Couldn’t load your memories." + Try again |
 | One group can’t load | `partly` | one of its two lists failed | the other groups as normal. In this group: whatever did load, then "Couldn’t load everything here." + Try again |
-| Some folders can’t be read | `partly` | `unreadable` is over 0, or `memory_folders` failed | after the last group: "Some folder memories couldn’t be read." + Try again |
-| Nothing yet | `empty` | every list answered, all empty, and `unreadable` is 0 | "Nothing yet. Tell any bot what to remember, in your own words, and it shows up here." An example message, then Add a memory |
+| Some folders can’t be read | `partly` | `unreadable` is over 0, `failed` is not empty, or `memory_folders` failed | after the last group: "Some folder memories couldn’t be read." + Try again |
+| Some folders are not shown | `hidden` | `hidden` is over 0 | small quiet text after the last group (after the line above, if both show). One: "Memories for 1 folder are saved but not shown. The folder may have been moved or deleted." More: "Memories for 2 folders are saved but not shown. The folders may have been moved or deleted." No button |
+| Nothing yet | `empty` | every list answered, all empty, `unreadable` and `hidden` are 0 and `failed` is empty | "Nothing yet. Tell any bot what to remember, in your own words, and it shows up here." An example message, then Add a memory |
 | Change | `edit` | a row was clicked | the panel, see below |
 | Check | `check`, `checklong` | a row that waits for a check was clicked | the read-only panel. `checklong` is the longest text, 500 characters |
 | Check, already pinned | `checkpin` | the same, and it is read first | the same panel, one more sentence, and the switch |
@@ -79,6 +100,12 @@ The whole row is one `<button>`. It shows the full text (it wraps, it is never c
 **File names.** The unsafe state may name the file (`refusedFile(listing)`, or the `path` of `bot_unsafe`, which is a name only). The `path` of `memory_unsafe` is a coded name that helps nobody (with #350 it is no longer a full path): don’t show it. The group’s heading says what is broken.
 
 **`unreadable` is a count of files, not of folders**, so the sentence has no number.
+
+**One store that can’t be listed** (`failed`) never hides the folders of the other. The sentence doesn’t say which store it was: the owner sees one list and can do nothing different about it.
+
+**`hidden` is a count and nothing more.** Never show or log a name or a path for these folders. The same words cover a folder that is gone and one past the 100 that Rust names, so they say "may".
+
+**If no memory can be shown but some folders are hidden or can’t be read**, show those lines in place of "Nothing yet". Add stays.
 
 **Never say "Nothing yet" when a list failed.** Today a failed `memory_model_list` is swallowed; on this page it must reach the `partly` state.
 
@@ -216,7 +243,7 @@ Focus never falls to `<body>`. Esc closes one thing at a time: confirm, panel, p
 
 ## Sizes
 
-- Width: the column is 680 px and shrinks with the window. No breakpoint of its own except the touch sizes. Checked at 1200, 1000, 800, 700, 600, 561, 560, 480 and 420 px.
+- Width: the column is at most 680 px, starts at the left and shrinks with the window. No breakpoint of its own except the touch sizes. Checked at 1200, 1000, 800, 700, 600, 561, 560, 480 and 420 px.
 - Mouse: rows at least 40 px, buttons, switch and select 32 px.
 - 560 px and below, or `pointer: coarse`: rows, the switch line, the select and the summary are 44 px. Buttons keep their 32 px look with the app’s 44 px touch area (`.act::after`, `.mini::after`).
 - In a narrow panel the buttons stay side by side on the right, and the who-choice gives up width first (`min-width: 0`, ellipsis).
@@ -267,6 +294,9 @@ CSS to reuse: `.mem-head`, `.mem-lead`, `.field`, `.field-err`, `.act.quiet`, `.
   13. The chosen bot or folder is gone at Save: nothing is written, the words stay, and the choice is not "For every bot".
   14. A bot that is being deleted has no group and no choice, and no call names it.
   15. No sideways scroll at 420, 600 and 1200 px, and rows are 44 px at 420.
+  16. At 420, 1200 and 1600 px: title, headings and memory text start 16 px from the pane’s left edge, and the column is at most 680 px wide. The same edge for Settings, New bot and a bot’s settings.
+  17. `failed: ["owner"]` and `failed: ["model"]`: the folders that were found stay, the sentence shows, never "Nothing yet".
+  18. `hidden` 1 and 2: the right words for each. `hidden` 0: no line. `hidden` over 0 with no memories: never "Nothing yet".
 
 ## Checked on the mock
 
@@ -280,8 +310,11 @@ WebKit, 21 states at 9 widths each (1200 to 420 px), one of them again as a touc
 
 Not checked, because a drawing can’t show it: real focus moves, held keys, the system’s own menu, VoiceOver and a real touch screen. These belong to the real-app test before merge.
 
+Round 3, again in WebKit: `normal`, `partly`, `hidden`, `folders`, `edit` and the three Check states at the same 9 widths, and `folders` also seen at 1600 px. Title, lead, headings and memory text start 16 px from the pane’s edge, the hover fill stays inside it, and nothing scrolls sideways. Settings and New bot are the app’s real pages with sample data and only the two CSS changes above, at 7 widths from 1600 to 420 px: same edge, no sideways scroll. A bot’s settings page was not drawn.
+
+**For the owner, before merge:** pictures from the real app of Memory, Settings and New bot, at 1200 px and in a wide window.
+
 ## Known limits
 
-- A folder that was moved, deleted or is refused now is not listed, and the page does not say that its memories are still stored.
-- `memory_folders` names at most 100 folders. The page does not say so when there are more.
+- A folder that was moved, deleted or is refused now, and any past the first 100, is only counted. Its memories can’t be read, changed or deleted on this page until the folder can be named again.
 - The page reads the memories when it opens. One that a chat saves meanwhile shows up the next time.

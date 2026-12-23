@@ -200,7 +200,6 @@ svg.pin { width: 11px; height: 11px; flex: none; }
 .g-item .g-full { margin-top: var(--s1); padding: 0; }
 .g-items .g-full { max-height: 240px; }
 .g-card > .g-item .nt { display: none; } /* the heading already names it */
-.g-card .g-sug { margin: 2px 0 0; font: var(--text-ui) / 1.5 var(--font-ui); color: var(--ink); }
 .g-k .g-av, .g-dd .g-av { margin-right: 4px; }
 .g-fl { display: block; margin-top: var(--s3); font: var(--text-small) / var(--lh-small) var(--font-ui); color: var(--ink-2); }
 .g-card .g-fl + .field { margin-top: var(--s1); white-space: pre-wrap; }

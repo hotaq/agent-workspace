@@ -106,6 +106,8 @@ gets no undo line. Memory and note changes share one history.
 - The same holds when the write itself is refused (for example, the memory is full): nothing changes
   and the line gives the reason. That change stays in the history, so the owner can try again.
 - A note comes back as it was: text, title, category and who sees it. A merge brings back both notes.
+- If putting a merge back stops half way, the line says so ("Undo stopped: ... Nobody sees more than
+  before.") with Undo again, which goes on from there.
 - After a change, focus goes to Undo.
 - Mock: `?v=undo` shows the blocked step with the earlier change under it.
 
@@ -133,29 +135,35 @@ gets no undo line. Memory and note changes share one history.
 "Keep this one…" turns the card into a confirm (`?v=noteshort`, `?v=notelong`, `?v=notelongend`).
 The text is read from disk at that moment.
 
-- Heading: "Delete "Packing for Berlin"?" It gets the focus, not the Delete button.
+- Heading: "Delete "Packing for Berlin"?" Focus starts on Cancel. The view is a `role="group"` labelled
+  by the heading and described by the lines under it, so a screen reader hears them first.
 - Under it: what happens to the other note (""Berlin packing list" stays as it is, and the same bots
   see it."), then how much Codex read. Short note: "This is the whole note." Long note: "Codex read
   only the first 1,000 characters of this one. Scroll to read all 1,475."
-- The note: folder and who sees it on one line, then the **full** text as plain text. The box scrolls
-  inside, `max-height: min(420px, 55vh)`, and takes keyboard focus. A thin line with "Codex stopped
+- The note: folder and who sees it on one line, then the **full** text as plain text,
+  with hidden characters made visible. If an engine limit applies, the readers line names it ("Trip
+  planner sees it, Codex only"). The box scrolls inside, `max-height: min(420px, 55vh)`, and takes keyboard focus. A thin line with "Codex stopped
   reading here" marks the end of the part the run read. Delete is not locked until the end is reached.
-- Under the note: links to it, if any ("1 note links to this one. That link stops working."), and
+- Under the note: links to it, if any ("1 note links to this one. That link stops working."; from 50
+  up "50 or more notes link to this one."; when two notes have the same title "Can't count the links to
+  this one, because another note has the same title."), and
   "Undo brings it back as it was until you leave this page. After that it is gone."
 - Delete note (danger) and Cancel. Only Delete note deletes. Cancel and Escape go back to the card, with
   focus on the button that opened the confirm.
+- If who can read either note changed while the view was open, Delete note writes nothing and the view
+  shows again with the new readers and the line "Who sees these notes changed. Check again."
 
 "Edit…" on two notes (`?v=notemerge`):
 
 1. Both full texts, each in its own scroll box (240 px), with folder and who sees it.
-2. "Codex suggested, from the start of each note", with the suggestion as plain text to copy from.
-3. The field "New text for "Berlin packing list"". It starts with the kept note's full text, never with
-   the suggestion. The kept note is the one fewer bots see; if equal, the one changed last.
-4. "Who sees it". The kept note keeps its access only if everyone who sees it can also see the other
+2. The field "New text for "Berlin packing list"". It starts with the kept note's full text. No text
+   from the model is shown for two notes, here or on the card. The kept note is the one fewer bots
+   see; if equal, the one changed last.
+3. "Who sees it". The kept note keeps its access only if everyone who sees it can also see the other
    note. If not, "Not shared" is preselected and the hint names who is missing: "Default sees "Berlin
    packing list" but not "Packing for Berlin", so the new text starts as not shared." The owner can
    choose its present access instead; the hint then lists who will newly read the other note's text.
-5. "Save…" (primary) opens the same confirm (`?v=notemergeask`): "Save the new text and delete "Packing
+4. "Save…" (primary) opens the same confirm (`?v=notemergeask`): "Save the new text and delete "Packing
    for Berlin"?", who sees the result, the full text of the note that goes away, then "Save and delete"
    (danger) and Cancel. Cancel goes back to the form with the typed text kept.
 
@@ -168,6 +176,7 @@ either note is not what the run read, nothing is written, and the card says why 
 |---|---|
 | The text | **Nothing was deleted.** "Packing for Berlin" changed after Codex read it. Find links again to compare the new text. |
 | Folder or who sees it | **Nothing was deleted.** The folder or who sees "Packing for Berlin" changed after Codex read it. Find links again. |
+| Another program saved a new file under the name | **Nothing was deleted.** Another program saved "Packing for Berlin" just now. Both versions are in Notes. |
 | An unsaved edit on the Notes page | **Nothing was deleted.** "Packing for Berlin" has unsaved changes in Notes. Save or discard them first. |
 
 - The card's buttons become "Open note" under each note. The card stays until × or the next run
@@ -230,7 +239,7 @@ badge would cover the mark, and the bot name is always written next to it.
 
 ## 10. To settle with the story
 
-These differ from `docs/stories/S34-links.md` at abb53494. Until they are settled, the story wins on
+These differ from `docs/stories/S34-links.md` at 4b063b26. Until they are settled, the story wins on
 what is written and who can read it.
 
 1. "Keep both" is left out, because × does the same.

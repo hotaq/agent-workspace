@@ -54,7 +54,7 @@ Rules the mock follows:
 | `note` | two duplicate notes: Keep this one… under each, Edit… |
 | `noteshort` | the confirm before a note goes away, short note |
 | `notelong`, `notelongend` | the same with a 1,475 character note, at the top and scrolled to where Codex stopped reading |
-| `notemerge`, `notemergeask` | Edit… on two notes, and the confirm after Save… |
+| `notemerge`, `notemergeask` | Edit… on two notes (no text from the model), and the confirm after Save… |
 | `changed` | the note changed after the run: nothing was deleted, and why |
 | `changededit` | the same while editing: the typed text stays and can be copied |
 | `empty` | fewer than 4 items: Find links disabled with the reason |

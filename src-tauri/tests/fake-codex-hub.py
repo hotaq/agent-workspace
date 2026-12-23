@@ -307,7 +307,10 @@ def handle(req):
         reply(req, {"account": None if signed_out else {"type": "chatgpt", "email": None, "planType": "plus"}, "requiresOpenaiAuth": True})
     elif method == "config/read":
         off = {args[i + 1]: False for i, a in enumerate(args[:-1]) if a == "--disable"}
-        reply(req, {"config": {"features": off, "mcp_servers": {}}, "origins": {}})
+        if "features.multi_agent_v2.max_concurrent_threads_per_session=1" in args:
+            off["multi_agent_v2"] = {"enabled": False, "max_concurrent_threads_per_session": 1}
+        agents = {"enabled": False} if "agents.enabled=false" in args else None
+        reply(req, {"config": {"features": off, "agents": agents, "mcp_servers": {}}, "origins": {}})
     elif method == "thread/start":
         if not safe(p) or p.get("ephemeral") is not False:
             return error(req, -32600, "unsafe settings")

@@ -472,7 +472,8 @@ export function MemoryPage({ api, folder, chat, bot, fromSettings, bots, botsFai
     void reload().then(() => readAll(() => { again.back = true; }));
   };
 
-  useEffect(() => {
+  // a layout effect: the frame that draws a saved memory already has the guard that lets the page go
+  useLayoutEffect(() => {
     guard.current = () => {
       if (!dirty) return Promise.resolve(true);
       refuse(true);

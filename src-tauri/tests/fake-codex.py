@@ -27,7 +27,10 @@ def disabled():
     off = {args[i + 1] for i, a in enumerate(args[:-1]) if a == "--disable"}
     if mode == "hooks_on":
         off.discard("hooks")
-    return {name: False for name in off}
+    features = {name: False for name in off}
+    if "features.multi_agent_v2.max_concurrent_threads_per_session=1" in args:
+        features["multi_agent_v2"] = {"enabled": False, "max_concurrent_threads_per_session": 1}
+    return features
 
 
 def send(msg):
@@ -211,7 +214,8 @@ while True:
             servers = {"my.server": {"command": "x"}}
         elif mode == "no_mcp":
             servers = {}
-        reply(req, {"config": {"features": disabled(), "mcp_servers": servers}, "origins": {}})
+        agents = {"enabled": False} if "agents.enabled=false" in args else None
+        reply(req, {"config": {"features": disabled(), "agents": agents, "mcp_servers": servers}, "origins": {}})
     elif method == "thread/start":
         p = req["params"]
         if mode == "secret_rpc":

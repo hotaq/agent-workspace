@@ -48,9 +48,9 @@ describe("the \"Read this first\" switch", () => {
     expect(q("textarea")).not.toBeNull();
   });
 
-  test("when the memory file can't be read, it says so, for the switch of the panel and of a memory to check", async () => {
+  test("when the memory file can't be read or written, it says so, for the switch of the panel and of a memory to check", async () => {
     const unreadable = () => { throw { kind: "memory_unsafe", message: "ignored" }; };
-    const words = "The memory file can’t be read right now. Nothing was changed.";
+    const words = "The memory file can’t be used right now. Nothing was changed.";
     await mount({ model: { all: [byBot("m1", "Window seat."), { ...web, pinned: true }] }, on: { memory_set_pinned: unreadable } });
     await press(row("Window seat."));
     await press(sw());

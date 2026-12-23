@@ -140,7 +140,7 @@ export const N = {
   /** rows are listed, but something could not be seen */
   someUnread: "Some notes can’t be read right now.",
   /** I85: notes reached only through a link are never read, so their absence is said */
-  linked: "Some notes are links. Thoth doesn’t open links.",
+  linked: "Some notes aren’t shown. Their files are links to other files, and Thoth doesn’t open those.",
   // empty and load error
   emptyTitle: "No notes yet",
   emptyBody: "Write down what your bots should know: how you like answers, project facts, checklists. Link notes with [[ ]]. A new note is hidden from every bot until you choose who sees it.",

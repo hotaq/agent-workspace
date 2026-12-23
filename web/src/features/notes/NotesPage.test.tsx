@@ -1384,6 +1384,23 @@ describe("levels, an unread folder, and the way back", () => {
     expect($$(".nrow")).toHaveLength(3);
   });
 
+  test("a damaged note file offers Try again; once repaired the note opens and the list is read again", async () => {
+    const b = backend();
+    await mount(b.api);
+    b.st.fail.set("note_get", { kind: "note_unreadable", message: "x" });
+    await open("Reply style");
+    const banner = () => $(".notes-pane > .note-banner.bad");
+    expect(banner()!.querySelector("p")!.textContent).toContain("Thoth can’t use this note’s file.");
+    expect(document.activeElement?.textContent).toBe("Try again");
+    b.st.fail.delete("note_get");
+    b.st.notes = b.st.notes.map((n) => (n.title === "Test commands" ? { ...n, title: "Test runs" } : n));
+    await click(btn("Try again"));
+    await flush();
+    expect(banner()).toBeNull();
+    expect($("h2")!.textContent).toBe("Reply style");
+    expect($$(".nrow .t").map((t) => t.textContent)).toContain("Test runs");
+  });
+
   test("with rows missing, the next note that opens reads the list again", async () => {
     const b = backend();
     const all = b.st.notes;
@@ -1533,7 +1550,7 @@ describe("an open or a list that comes late, and links", () => {
   });
 
   test("notes that are links are said in a quiet line, with notes listed and with none", async () => {
-    const words = "Some notes are links. Thoth doesn’t open links.";
+    const words = "Some notes aren’t shown. Their files are links to other files, and Thoth doesn’t open those.";
     const b = backend();
     b.st.linked = true;
     await mount(b.api);

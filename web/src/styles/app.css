@@ -675,6 +675,7 @@ pre.diff .d-at { color: var(--ink-2); }
 .note-gone .back svg { transform: rotate(180deg); }
 .crumb .back .chev, .crumb .back svg { transform: rotate(180deg); }
 .nv h2 { margin: var(--s1) 0 var(--s2); font: var(--title-weight) var(--title-size) / var(--title-leading) var(--font-display); font-stretch: var(--title-stretch); overflow-wrap: anywhere; }
+.nv h2:focus { outline-offset: 4px; } /* the title is focused when a note opens: a ring set off from it does not read as a text box */
 .nv .lead { margin: 0 0 var(--s3); font: var(--w-regular) var(--text-ui) / 1.5 var(--font-ui); color: var(--ink-2); }
 .note-acts { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); margin: 0 0 var(--s3); }
 .note-acts .grow { flex: 1; }

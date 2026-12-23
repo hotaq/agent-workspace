@@ -70,11 +70,11 @@ const asError = (e: unknown): NoteError =>
     : { kind: "note_io", message: "" };
 /** A refused Undo or [[link]] note: which one it was, and the field of it that was refused. `opened`: a note that was only being opened */
 type ActionError = NoteError & { made?: keyof typeof N.notMade; opened?: string };
-/** The note that could not be opened for its folder (worth trying again: nothing was being written) */
-const unopenedNote = (e: ActionError | null) => (e && (e.kind === "note_unsafe" || e.kind === "note_io") ? e.opened : undefined);
+/** The note that could not be opened for its folder or its own file (worth trying again: nothing was being written) */
+const unopenedNote = (e: ActionError | null) => (e && ["note_unsafe", "note_io", "note_unreadable"].includes(e.kind) ? e.opened : undefined);
 const actionWords = (error: ActionError) => {
   const { kind, field, made } = error;
-  if (unopenedNote(error)) return N.openFailed;
+  if (unopenedNote(error) && kind !== "note_unreadable") return N.openFailed; // its own words say how to fix the file
   if (made === "restored") return N.notMade.restored;
   const why = made && field && (made === "linked" && field === "folder" ? N.linkedFolderWhy[kind] : N.notMadeWhy[kind]?.[field]);
   return why ? `${N.notMade[made]}: ${why}.` : (N.error[kind] ?? N.error.note_io);
@@ -246,7 +246,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
     return () => { on = false; };
   }, [api, accessFolder, access, list]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const openNote = useCallback(async (id: string, ring: boolean) => {
+  const openNote = useCallback(async (id: string, ring: boolean, again = false) => {
     const token = ++nav.current;
     setView({ t: "note", id });
     setFull(null);
@@ -263,7 +263,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
       if (token !== nav.current || !alive.current) return;
       setFull(n);
       setLinks(b);
-      if (short.current) void refresh(); // what could not be seen may be there again
+      if (again || short.current) void refresh(); // what could not be seen, or was broken, may be there again
     } catch (e) {
       if (token !== nav.current || !alive.current) return;
       setView({ t: "none" });
@@ -716,7 +716,7 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
       {actionError && (
         <div className="note-banner bad" role="alert">
           <p>{actionWords(actionError)}</p>
-          {retryId && <button type="button" className="act quiet" onClick={(e) => void openNote(retryId, e.detail === 0)}>{N.tryAgain}</button>}
+          {retryId && <button type="button" className="act quiet" onClick={(e) => void openNote(retryId, e.detail === 0, true)}>{N.tryAgain}</button>}
           <button type="button" className="act quiet" onClick={(e) => {
             const from = actionError.opened;
             setActionError(null);

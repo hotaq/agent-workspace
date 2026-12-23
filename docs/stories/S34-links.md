@@ -105,6 +105,7 @@ The model saw at most the first 1,000 characters of a note, so no note is delete
 - **Confirm first.** "Keep this one…" and a saved "Edit…" open a view with the **full current text** of the note that goes away (read
   from disk then), its category, who sees it, how many notes link to it and what happens to the kept note. Only a second press there
   deletes. The view says the card was made from the start of each note.
+  It also names the bots that can no longer read the removed text (they cannot read the kept note).
 - **Keep this one** changes nothing in the kept note: its text and access stay as they are, so no bot or engine reads anything new.
   It is the same step for a conflict and a duplicate.
 - **Edit…** (duplicate only) is the one way to a combined text: both full texts on screen and one field that starts with the kept
@@ -185,7 +186,7 @@ again safely (#348).
 - [ ] L9 All states of the design (empty, running, none found, error, 200+ items) at 1200 and 420, keyboard and screen reader names as in the spec.
 - [ ] L10 Numbers: time to open the page, bundle before and after (the page is lazy loaded), input tokens of one real run.
 - [ ] L11 An unchanged `draft` is never saved as the owner's and never loses the outside tag. Undo gives back the old tag and pin.
-- [ ] L12 No card button deletes or rewrites a note by itself: the confirm view shows the full text of the note that goes away.
+- [ ] L12 No card button deletes or rewrites a note by itself: the confirm view shows the full text of the note that goes away. It names the bots that lose that text.
 - [ ] L13 A note changed after the run (also past its first 1,000 characters), moved or re-shared: nothing is written.
 - [ ] L14 "Keep this one" leaves the kept note's text and access as they were. "Edit…" lets no bot or engine read text it could not
       read before, unless the owner chose it there with those bots

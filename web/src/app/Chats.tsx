@@ -444,6 +444,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
     setPanel(false);
     setBotReturn(undefined);
     setBotPage(id);
+    loadBots(); // S35: a chat opened since the last read may have made the bot's folder
     closeSearch();
     if (narrow) setListShown(false);
   };

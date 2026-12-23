@@ -14,7 +14,7 @@ const reasons: Record<string, string> = {
 export const BS = {
   close: "Close",
   lead: "Changes save as you go. New chats start with them.",
-  defaultLead: "Default works as Thoth did before bots. You can change only its place in the list.",
+  defaultLead: "Default is the bot Thoth starts with. You can change only its place in the list.",
   identity: "Identity",
   inList: "In the list",
   folder: "Folder",
@@ -36,11 +36,10 @@ export const BS = {
   openMemory: "Open memory",
   memoryWhy: (bot: string) => `Only ${bot} reads and saves these. Memory for All chats stays shared by every bot.`,
   workFolder: "Work folder",
-  none: "None",
-  choose: "Choose…",
+  ownLater: "Its own, in ~/Thoth/Bots. Made at its first chat.",
+  chooseAnother: "Choose another…",
   change: "Change",
-  remove: "Remove",
-  removeFolder: "Remove work folder",
+  useOwn: "Use bot’s folder",
   mcp: "MCP servers",
   mcpClaude: "Servers this bot can use in folder chats. It asks before every tool call.",
   mcpCodex: "Codex bots can’t use servers yet. These apply if you switch it to Claude.",
@@ -56,10 +55,12 @@ export const BS = {
   deleteOpen: "Delete bot…",
   ask: (name: string) => `Delete ${name}?`,
   /** `n` undefined: the chats could not all be counted */
-  askText: (n: number | undefined, folder: boolean) => {
+  askText: (n: number | undefined, folders: string[]) => {
     const what = n === undefined ? "All its chats, archived ones included, and its memory"
       : n === 0 ? "Its memory" : n === 1 ? "1 chat and its memory" : `${n} chats, archived ones included, and its memory`;
-    return `${what} will be deleted. Your notes${folder ? " and its work folder" : ""} stay. This can’t be undone.`;
+    const [own, project] = folders;
+    const kept = !own ? "" : !project ? ` So does the folder ${own}, with all its files.` : ` So do the folders ${own} and ${project}, with all their files.`;
+    return `${what} will be deleted. This can’t be undone. Your notes stay.${kept}`;
   },
   typeName: (name: string) => `Type ${name} to confirm`,
   cancel: "Cancel",

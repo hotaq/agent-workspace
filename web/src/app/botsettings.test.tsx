@@ -27,6 +27,7 @@ async function open(id = "rev", rev = REV) {
   await key(botRow(id)!, { key: "F10", shiftKey: true });
   await click([...host.querySelectorAll('.bot-menu [role="menuitem"]')].find((e) => e.textContent === B.settings)!);
   await act(async () => void (await import("../features/bots/BotSettings.tsx")));
+  await hub.resolve("bot_list", undefined, listing([rev])); // S35: read again on opening
   const { $ } = dom(host);
   const page = () => $(`section[aria-label="${B.settings}"]`);
   const button = (label: string) => [...page()!.querySelectorAll<HTMLButtonElement>("button")].find((e) => e.textContent === label)!;
@@ -178,7 +179,7 @@ describe("Bot settings (S33 PR 8c)", () => {
 
   test("the folder window's answer is dropped once the page is closed (I78)", async () => {
     const w = await open();
-    await click(w.button(BS.choose));
+    await click(w.button(BS.chooseAnother));
     await w.leave();
     expect(w.page()).toBeNull();
     await w.hub.resolve("chat_choose_folder", undefined, "/tmp/sample");
@@ -230,5 +231,51 @@ describe("Bot settings (S33 PR 8c)", () => {
     expect(panel).toContain(B.unsafeFile("bots.json"));
     expect(panel).not.toContain("No memories yet");
     expect(panel).not.toContain("Add a memory");
+  });
+
+  const HOME = "/Users/x";
+  const OWN = `${HOME}/Thoth/Bots/Review`, PROJECT = `${HOME}/Projects/demo-app`;
+  const fullPath = (w: Awaited<ReturnType<typeof open>>) => [...w.page()!.querySelectorAll("*")].some((e) => [e.textContent, e.getAttribute("title"), e.getAttribute("aria-label")].some((t) => t?.includes(HOME)));
+  const workRow = (w: Awaited<ReturnType<typeof open>>) => [...w.page()!.querySelectorAll<HTMLElement>(".bot-line")].find((e) => e.textContent!.startsWith(BS.workFolder))!;
+  const buttons = (row: HTMLElement) => [...row.querySelectorAll("button")].map((b) => b.textContent);
+
+  test.each([
+    ["not made yet", {}, BS.ownLater, [BS.chooseAnother]],
+    ["made", { ownFolder: OWN }, "~/Thoth/Bots/Review", [BS.chooseAnother]],
+  ])("S35: the Work folder row, the bot's own folder %s", async (_, over, text, expected) => {
+    const w = await open("rev", { ...REV, ...over });
+    expect(workRow(w).querySelector("small")!.textContent).toBe(text);
+    expect(buttons(workRow(w))).toEqual(expected);
+    expect(fullPath(w)).toBe(false);
+  });
+
+  test("S35: Use bot’s folder takes a project folder away and leaves the focus on Choose another…", async () => {
+    const w = await open("rev", { ...REV, folder: PROJECT, ownFolder: OWN });
+    expect(workRow(w).querySelector("small")!.textContent).toBe("~/Projects/demo-app");
+    expect(buttons(workRow(w))).toEqual([BS.change, BS.useOwn]);
+    expect(fullPath(w)).toBe(false);
+    await click(w.button(BS.useOwn));
+    expect(w.hub.calls.at(-1)![1]).toMatchObject({ bot: "rev", folder: "" });
+    expect(document.activeElement).toBe(w.button(BS.chooseAnother));
+    expect(workRow(w).querySelector("small")!.textContent).toBe("~/Thoth/Bots/Review");
+    // the save fails: the project folder comes back, with why
+    await w.hub.reject("bot_save", undefined, "internal");
+    expect(workRow(w).querySelector("small")!.textContent).toBe("~/Projects/demo-app");
+    expect(workRow(w).textContent).toContain(BS.failed);
+  });
+
+  test.each([
+    ["no folder", {}, ""],
+    ["its own", { ownFolder: OWN }, " So does the folder ~/Thoth/Bots/Review, with all its files."],
+    ["a project folder", { folder: PROJECT }, " So does the folder ~/Projects/demo-app, with all its files."],
+    ["both", { ownFolder: OWN, folder: PROJECT }, " So do the folders ~/Thoth/Bots/Review and ~/Projects/demo-app, with all their files."],
+    ["its own chosen as the project", { ownFolder: OWN, folder: OWN }, " So does the folder ~/Thoth/Bots/Review, with all its files."],
+  ])("S35: the delete box says which folders stay: %s", async (_, over, kept) => {
+    const w = await open("rev", { ...REV, ...over });
+    await click(w.button(BS.deleteOpen));
+    await w.hub.resolve("bot_chats", undefined, { chats: [], next: null, total: 1 });
+    await w.hub.resolve("bot_chats", undefined, { chats: [], next: null, total: 0 });
+    expect(w.$(".bot-ask p")!.textContent).toBe(`1 chat and its memory will be deleted. This can’t be undone. Your notes stay.${kept}`);
+    expect(fullPath(w)).toBe(false);
   });
 });

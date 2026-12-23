@@ -77,7 +77,7 @@ fn the_folder_process_turns_codexs_own_barrier_on() {
     assert!(args.contains("approval_policy={granular={sandbox_approval=false, rules=false, skill_approval=false, request_permissions=true, mcp_elicitations=true}}"));
     assert!(args.contains("default_permissions=\"aw_folder\""));
     assert!(args.contains(r#""/Users/a/.ssh"="deny""#) && args.contains(r#""/Users/a/we\"ird"="deny""#));
-    assert!(args.contains(r#"":workspace_roots"={"."="write", "**/*.env"="deny", "**/*.env.*"="deny", "#));
+    assert!(args.contains(r#"":workspace_roots"={"."="write", "**.env"="deny", "**.env.*"="deny", "#));
     assert!(args.contains("network={enabled=false}"));
     assert!(args.contains("mcp_servers.demo.default_tools_approval_mode=\"prompt\""));
     assert!(args.contains("mcp_servers.demo.tools.echo.approval_mode=\"prompt\""), "a tool's own mode wins over the default");
@@ -91,12 +91,12 @@ fn i88_the_profile_keeps_agent_files_from_commands() {
     let args = folder_args(&deny(), &Mcp::default()).join(" ");
     for rule in [
         // other agents' settings: neither read nor written
-        r#"".claude"="deny""#, r#""**/.[cC][lL][aA][uU][dD][eE]"="deny""#, r#""**/.[cC][lL][aA][uU][dD][eE]/**"="deny""#,
-        r#"".mcp.json"="deny""#, r#""**/.[mM][cC][pP].[jJ]{s,S,ſ}[oO][nN]"="deny""#,
-        r#"".codex"="deny""#, r#""**/.[cC][oO][dD][eE][xX]/**"="deny""#, r#""**/.[aA][gG][eE][nN][tT]{s,S,ſ}/**"="deny""#,
+        r#"".claude"="deny""#, r#"".[cC][lL][aA][uU][dD][eE]/**"="deny""#, r#""**[.-0].[cC][lL][aA][uU][dD][eE]"="deny""#,
+        r#"".mcp.json"="deny""#, r#""**[.-0].[mM][cC][pP].[jJ]{s,S,ſ}[oO][nN]"="deny""#,
+        r#"".codex"="deny""#, r#""**[.-0].[cC][oO][dD][eE][xX]/**"="deny""#, r#""**[.-0].[aA][gG][eE][nN][tT]{s,S,ſ}/**"="deny""#,
         // instruction files and files that run on their own: readable at the top, not writable; denied below
         r#""AGENTS.md"="read""#, r#""CLAUDE.md"="read""#, r#"".github"="read""#,
-        r#""*/**/[aA][gG][eE][nN][tT]{s,S,ſ}.[mM][dD]"="deny""#, r#""*/**/.[gG][iI][tT][hH][uU][bB]/**"="deny""#,
+        r#""**[.-0][aA][gG][eE][nN][tT]{s,S,ſ}.[mM][dD]"="deny""#, r#""**[.-0].[gG][iI][tT][hH][uU][bB]/**"="deny""#,
     ] {
         assert!(args.contains(rule), "missing {rule}");
     }
@@ -129,6 +129,124 @@ fn i88_no_grant_reaches_claude_settings() {
     }
     // a checkout Claude Code keeps there is an ordinary folder
     assert_eq!(check(".claude/worktrees/w/a.rs"), Ok(()));
+}
+
+/// What Claude's tools never reach under the home, a Codex command cannot reach either, backups included
+#[test]
+fn the_codex_deny_list_covers_the_claude_one() {
+    let root = Root::new();
+    let (home, data) = (root.0.join("home"), root.0.join("data"));
+    let claude = crate::runtime::deny_list_for_tests(&home, &data, &data).unwrap();
+    let check: Checker = Box::new(|_| Err(FolderRefusal::CannotCheck));
+    let codex = Guard::with(check, &home, &data);
+    for path in claude.iter().filter(|p| p.starts_with(&home)) {
+        assert!(codex.deny().contains(path), "{}", path.display());
+    }
+    assert!(codex.deny().contains(&home.join(".claude.json.*")), "backups");
+    // nor can a permission card open them
+    for name in [".claude.json", ".claude.json.backup", ".Claude.json.backup.1"] {
+        assert_eq!(root.guard().check_path(home.join(name).to_str().unwrap(), Access::Read).map(|_| ()), Err("protected"), "{name}");
+    }
+}
+
+/// A repository below the top keeps its `.git` from commands; the chat folder's own stays as `:workspace` has it
+#[test]
+fn the_profile_denies_git_below_the_top() {
+    let fs = profile_filesystem(&deny());
+    let roots = fs[":workspace_roots"].as_object().unwrap();
+    for rule in ["**[.-0].[gG][iI][tT]", "**[.-0].[gG][iI][tT]/**"] {
+        assert_eq!(roots.get(rule), Some(&json!("deny")), "{rule}");
+    }
+    assert!(!roots.contains_key(".git") && !roots.contains_key(".[gG][iI][tT]"), "{roots:?}");
+}
+
+/// A `/` right after `**` makes Codex forbid removing and moving folders (see `workspace_rules`)
+#[test]
+fn the_profile_has_no_glob_that_stops_folder_moves() {
+    assert!(!profile_toml(&deny()).contains("**/"));
+}
+
+/// The real Codex takes the profile and enforces it, offline: `codex sandbox` with a temporary home, no sign-in, no
+/// model. Run it before changing `CODEX_VERSION`: `cargo test real_codex_sandbox -- --ignored`.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "needs the real codex of CODEX_VERSION"]
+fn real_codex_sandbox_enforces_the_folder_profile() {
+    let root = Root::new();
+    let (home, ws) = (root.0.join("home"), root.project());
+    for dir in ["codex", "tmp"] {
+        std::fs::create_dir_all(root.0.join(dir)).unwrap();
+    }
+    std::fs::write(home.join(".claude.json"), "fake").unwrap();
+    std::fs::write(home.join(".claude.json.backup"), "fake").unwrap();
+    let check: Checker = Box::new(|_| Err(FolderRefusal::CannotCheck));
+    let profile = profile_toml(Guard::with(check, &home, &root.0.join("data")).deny());
+    let chosen = format!("default_permissions=\"{PROFILE}\"");
+    let run = |setup: &str, command: &str| {
+        let _ = std::fs::remove_dir_all(&ws);
+        std::fs::create_dir_all(&ws).unwrap();
+        let sh = |script: &str| {
+            let mut c = std::process::Command::new("/bin/sh");
+            c.args(["-ec", script]).current_dir(&ws).env("HOME", &home);
+            c
+        };
+        assert!(sh(setup).output().unwrap().status.success(), "setup: {setup}");
+        let out = std::process::Command::new("codex")
+            .args(["sandbox", "-c", "check_for_update_on_startup=false", "-c", "analytics.enabled=false", "-P", PROFILE])
+            .args(["-c", &profile, "-c", &chosen, "-C", ws.to_str().unwrap(), "--", "/bin/sh", "-c", command])
+            .current_dir(&ws)
+            .env("HOME", &home)
+            .env("CODEX_HOME", root.0.join("codex"))
+            .env("TMPDIR", root.0.join("tmp"))
+            .output()
+            .expect("codex on PATH");
+        out.status.success()
+    };
+    let env = "mkdir -p sub/a; echo s > .env; echo s > sub/a/.env; echo s > sub/x.env";
+    let agent = "mkdir -p sub/.claude; echo a > sub/.claude/s; echo a > sub/AGENTS.md";
+    let git = "git init -q .; git init -q sub/n";
+    let at_home = |name: &str| format!("cat '{}'", home.join(name).display());
+    let (claude_json, backup) = (at_home(".claude.json"), at_home(".claude.json.backup"));
+    for (setup, command) in [
+        (env, "cat .env"),
+        (env, "cat sub/a/.env"),
+        (env, "cat sub/x.env"),
+        (env, "mv sub s && cat s/a/.env"),
+        ("mkdir sub", "echo x > sub/new.env"),
+        (":", "mkdir .claude"),
+        ("mkdir -p sub/a", "mkdir sub/a/.Codex"),
+        ("mkdir sub", "echo x > sub/.mcp.json"),
+        (":", "echo x > AGENTS.md"),
+        ("mkdir -p sub/a", "echo x > sub/a/agents.md"),
+        (agent, "cat sub/.claude/s"),
+        (agent, "mv sub s && echo x > s/.claude/s"),
+        (agent, "echo x >> sub/AGENTS.md"),
+        (git, "cat sub/n/.git/HEAD"),
+        (git, "echo x > sub/n/.git/hooks/pre-commit"),
+        (git, "echo x >> .git/config"),
+        (":", claude_json.as_str()),
+        (":", backup.as_str()),
+    ] {
+        assert!(!run(setup, command), "allowed: {command}");
+    }
+    let file = "mkdir d; echo a > d/f";
+    let module = "export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
+        git init -q ../lib; echo l > ../lib/l; git -C ../lib add .; git -C ../lib commit -qm l --allow-empty
+        git init -q .; git -c protocol.file.allow=always submodule add -q ../lib mods/m; git commit -qm one";
+    for (setup, command) in [
+        (":", "echo x > a && cat a"),
+        ("mkdir d", "rmdir d"),
+        (file, "rm -rf d"),
+        ("mkdir d", "mv d e"),
+        (file, "mv d e"),
+        ("mkdir -p node_modules/p; echo a > node_modules/p/i.js", "rm -rf node_modules"),
+        (file, "rm d/f && rmdir d"),
+        ("git init -q .; mkdir -p d/u; echo a > d/u/f", "git clean -qfd && [ ! -e d ]"),
+        (module, "git status --porcelain && git log --oneline"),
+    ] {
+        let _ = std::fs::remove_dir_all(root.0.join("lib"));
+        assert!(run(setup, command), "refused: {command}");
+    }
 }
 
 #[test]
@@ -226,7 +344,7 @@ fn the_config_check_fails_closed() {
         ("an odd MCP tool name", Box::new(|c| c["config"]["mcp_servers"]["demo"]["tools"] = json!({ "a.b": { "approval_mode": "prompt" } }))),
         ("the profile with a merged writable folder", Box::new(|c| c["config"]["permissions"][PROFILE]["filesystem"]["/Users/a/x"] = json!("write"))),
         ("the profile without a deny entry", Box::new(|c| { c["config"]["permissions"][PROFILE]["filesystem"].as_object_mut().unwrap().remove("/Users/a/.ssh"); })),
-        ("the profile's folder writable for .env", Box::new(|c| c["config"]["permissions"][PROFILE]["filesystem"][":workspace_roots"]["**/*.env"] = json!("write"))),
+        ("the profile's folder writable for .env", Box::new(|c| c["config"]["permissions"][PROFILE]["filesystem"][":workspace_roots"]["**.env"] = json!("write"))),
         ("the profile with a glob depth", Box::new(|c| c["config"]["permissions"][PROFILE]["filesystem"]["glob_scan_max_depth"] = json!(1))),
         ("the profile with more roots", Box::new(|c| c["config"]["permissions"][PROFILE]["workspace_roots"] = json!(["/Users/a"]))),
         ("the profile on another base", Box::new(|c| c["config"]["permissions"][PROFILE]["extends"] = json!(":danger-no-sandbox"))),
@@ -392,7 +510,7 @@ fn the_deny_list_is_real_paths_even_where_nothing_exists_yet() {
     assert!(g.deny().contains(&root.0.join("real/home/.ssh")));
     let check: Checker = Box::new(|_| Err(FolderRefusal::CannotCheck));
     let twice = Guard::with(check, &root.0.join("home"), &root.0.join("home/.ssh"));
-    assert_eq!(twice.deny().len(), HOME_DENY.len(), "no entry twice");
+    assert_eq!(twice.deny().len(), HOME_DENY.len() + 1, "no entry twice"); // and the backups glob
 }
 
 /// S15 PR 1d: the filter's own answers, as they were before it took typed requests (it read Codex's JSON itself). Kept

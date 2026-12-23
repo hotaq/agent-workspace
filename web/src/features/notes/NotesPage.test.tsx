@@ -302,6 +302,74 @@ describe("writing", () => {
     expect($$("[aria-invalid=true]")).toEqual([]);
     expect($(".note-banner.bad")!.textContent).toContain("A tag on this note looks like a key or token");
     expect($(".field-err")).toBeNull();
+    expect(btn("Try again")).toBeNull(); // the same tags would be sent again
+  });
+
+  test("a folder with an empty level is told that this is why", async () => {
+    const b = backend();
+    await mount(b.api);
+    await click(btn("New note"));
+    b.st.fail.set("note_create", { kind: "note_invalid", message: "x", why: "folder" });
+    await click(btn("Save"));
+    await flush();
+    expect($(".field-err")!.textContent).toContain("no empty level");
+  });
+
+  test.each([
+    ["note_secret_detected", "title", "its Title looks like a key or token"],
+    ["note_secret_detected", "folder", "its Category looks like a key or token"],
+    ["note_invalid", "title", "its Title isn’t allowed"],
+  ])("a [[ new note refused (%s, %s): the page banner says so, no box of the note being edited is marked", async (kind, why, said) => {
+    const b = backend();
+    await mount(b.api);
+    await open("Test commands");
+    await click(btn("Edit"));
+    await type($<HTMLTextAreaElement>("textarea")!, "see [[sample-made-up-name");
+    b.st.fail.set("note_create", { kind, message: "SECRET english", why });
+    await click($$("[role=option]").find((o) => o.textContent!.startsWith("New note"))!);
+    await flush();
+    expect($(".note-banner.bad")!.textContent).toBe(`The linked note wasn’t created: ${said}.Cancel`);
+    expect($$(".note-banner.bad")).toHaveLength(1);
+    expect($$("[aria-invalid=true]")).toEqual([]);
+    expect($(".field-err")).toBeNull();
+    expect(btn("Try again")).toBeNull(); // it would save the note being edited, not make the other one
+    expect($<HTMLTextAreaElement>("textarea")!.value).toBe("see [[sample-made-up-name");
+    expect(b.count("note_update")).toBe(0);
+    // saving the note itself takes the old line away
+    await click(btn("Save"));
+    await flush();
+    expect($(".note-banner.bad")).toBeNull();
+  });
+
+  test("Create on a [[link]] to a note not written yet: a refusal names the field", async () => {
+    const b = backend();
+    b.st.notes.find((n) => n.id === "d")!.body = "see [[sample-made-up-name]]";
+    await mount(b.api);
+    await open("Test commands");
+    b.st.fail.set("note_create", { kind: "note_secret_detected", message: "SECRET english", why: "title" });
+    await click(btn("Create"));
+    await flush();
+    expect($(".note-banner.bad")!.textContent).toBe("The linked note wasn’t created: its Title looks like a key or token.Cancel");
+  });
+
+  test.each([
+    ["note_secret_detected", "folder", "its Category looks like a key or token"],
+    ["note_secret_detected", "title", "its Title looks like a key or token"],
+    ["note_secret_detected", "tags", "one of its tags looks like a key or token"],
+    ["note_secret_detected", "text", "its Note text looks like it has a key or token"],
+    ["note_invalid", "text", "its Note text has a hidden control character"],
+  ])("Undo of a delete refused (%s, %s): the banner names the field", async (kind, why, said) => {
+    const b = backend();
+    await mount(b.api);
+    await open("Test commands");
+    await click(btn("More for this note"));
+    await click(btn("Delete note"));
+    await flush();
+    b.st.fail.set("note_restore", { kind, message: "SECRET english", why });
+    await click(btn("Undo"));
+    await flush();
+    expect($(".note-banner.bad")!.textContent).toBe(`The note wasn’t restored: ${said}.Cancel`);
+    expect(btn("Undo")).not.toBeNull();
   });
 
   test("a save over a changed note says so and offers no Try again; an other failure offers it", async () => {

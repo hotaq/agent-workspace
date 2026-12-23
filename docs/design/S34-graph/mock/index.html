@@ -4,7 +4,7 @@
 </head><body>
 <div id="root"></div>
 <script>
-// Mock, sample data only. ?v=a|b|bmap|c|empty|running|none|error|large|merge|undo
+// Mock, sample data only. ?v=a|b|bmap|c|empty|running|none|error|large|undo|merge|mergeedit|idea|ideaedit|note|noteshort|notelong|notelongend|notemerge|notemergeask|changed|changededit
 // A: the map is the page. B (pick): a queue of suggestions with a small map beside it. C: no map, a Related panel per memory.
 // The model suggests, the owner decides: every change to memory or notes is a click, and each one can be undone.
 const V = new URLSearchParams(location.search).get("v") || "b";
@@ -27,7 +27,61 @@ const I = {
 const av = (b, s = 16) => `<span class="g-av" style="--bc:var(--bc-${b.c});--s:${s}px" aria-hidden="true"><svg viewBox="0 0 96 96"><rect class="tile" width="96" height="96"/><path class="door" d="M10 96V42a32 32 0 0 1 64 0V96Z"/><path class="ibis" d="M26 96C20 76 27 59 38 51L48 51C61 59 68 74 64 96Z"/><g class="hd"><circle cx="42" cy="36" r="13.5"/><path d="M52 29C68 32 78 46 80 68a1.8 1.8 0 0 1-3.4.8C71 50 62 42 52 42Z"/><circle class="iris" cx="45.5" cy="34" r="5"/></g></svg></span>`;
 
 // ---- sample data ----
-const BOTS = { DEF: { name: "Default", c: 8 }, RES: { name: "Research", c: 2 }, REV: { name: "Code review", c: 3 }, THE: { name: "Thesis helper", c: 6 }, TRI: { name: "Trip planner", c: 2 } };
+const BOTS = { DEF: { name: "Default", c: 8 }, RES: { name: "Research", c: 2 }, REV: { name: "Code review", c: 3 }, THE: { name: "Thesis helper", c: 6 }, TRI: { name: "Trip planner", c: 2 }, COO: { name: "Cooking", c: 4 } };
+const READ = 1000; // characters of a note one run sends
+const LONG = `Packing for Berlin, December
+
+Clothes
+- 4 shirts, 2 jumpers, 1 warm coat
+- thermal socks, gloves, scarf, hat
+- walking shoes and one smarter pair
+- rain jacket, folded at the top of the bag
+
+Bathroom
+- toothbrush, toothpaste, small shampoo
+- plasters and headache tablets
+- contact lenses, spare glasses
+
+Electronics
+- phone charger, power bank, headphones
+- laptop and its charger, only if the report is still open
+- camera, two batteries, empty card
+
+Papers
+- passport, insurance card, printed train tickets
+- a copy of each in the inside pocket
+
+For the train
+- water, sandwiches, fruit
+- book, crossword, earplugs
+- seat numbers are on the tickets, coach 7
+
+Before leaving
+- turn the heating down to 16
+- water the plants, empty the bin
+- leave the spare key with the neighbour
+- check that the windows are locked
+
+Last year I forgot an umbrella and a towel. The flat had neither, and the shop nearby was closed on Sunday, so buy both before the weekend.
+
+The flat
+- check in after 15:00, the key box is left of the blue door
+- third floor, no lift, so one bag each
+- the shower needs two minutes to get warm
+
+Money
+- 200 euros in cash, the bakery takes no cards
+- split the flat three ways after the trip
+
+Presents
+- tea for the hosts
+- a wooden puzzle for the twins, wrapped
+- a card, everyone signs it on the train
+
+On the way back
+- leave the flat by 10:00, take the rubbish down
+- train at 11:28, be on the platform by 11:10
+- refill the water bottles at the station`;
 // kind mem|note|idea; scope: "all" (All chats), a bot, or a notes folder
 const N = {
   m1: { kind: "mem", scope: "all", lb: "Short bullet points", text: "Answer in short bullet points.", x: 12, y: 16 },
@@ -40,9 +94,11 @@ const N = {
   m5: { kind: "mem", scope: BOTS.RES, web: 1, lb: "Deadline March 14", text: "The thesis deadline is March 14.", x: 14, y: 50 },
   m6: { kind: "mem", scope: BOTS.THE, lb: "Deadline March 21", text: "The thesis deadline is March 21.", x: 10, y: 80 },
   n1: { kind: "note", scope: "Study", lb: "Thesis plan", text: "Chapter 2 draft by Feb 1, full draft by the deadline.", x: 28, y: 70 },
-  n4: { kind: "note", scope: "Study", web: 1, lb: "Sample size papers", text: "Lee 2021 used 120 people, Ortiz 2023 used 80.", x: 30, y: 90 },
-  i1: { kind: "idea", scope: BOTS.THE, lb: "Draft: Chapter 2 sources", text: "Chapter 2 sources: Lee 2021 (120 people) and Ortiz 2023 (80) disagree on sample size.", x: 52, y: 84 },
+  n4: { kind: "note", scope: "Study", web: 1, lb: "Sample size papers", text: "Lee 2021 used 120 people, Ortiz 2023 used 80.", x: 22, y: 92 },
+  i1: { kind: "idea", scope: BOTS.THE, lb: "Draft: Chapter 2 sources", text: "Chapter 2 sources: Lee 2021 (120 people) and Ortiz 2023 (80) disagree on sample size.", x: 58, y: 84 },
   m7: { kind: "mem", scope: BOTS.TRI, lb: "Prefer trains", text: "Prefer trains over flights inside Europe.", x: 80, y: 62 },
+  n6: { kind: "note", scope: "Home", lb: "Berlin packing list", sees: "Trip planner and Default see it", text: "Coat, gloves, scarf, walking shoes.\nPassport, train tickets, insurance card.\nPhone charger and power bank.\nTea for the hosts.", x: 60, y: 70 },
+  n7: { kind: "note", scope: "Home", lb: "Packing for Berlin", sees: "Trip planner and Research see it", links: 1, text: LONG, x: 74, y: 92 },
   n3: { kind: "note", scope: "Home", lb: "Berlin trip", text: "Berlin, 9th to 12th. Train from Prague on the 9th.", x: 86, y: 86 },
 };
 const E = [
@@ -52,6 +108,7 @@ const E = [
   { a: "m3", b: "n5", t: "rel", why: "The checklist starts with this rule." },
   { a: "m5", b: "n1", t: "rel" }, { a: "m6", b: "n1", t: "rel" }, { a: "n1", b: "n4", t: "rel" },
   { a: "m7", b: "n3", t: "rel", why: "The Berlin plan goes by train." },
+  { a: "n6", b: "n7", t: "dup", why: "Both are packing lists for the same trip to Berlin." },
   { a: "n1", b: "i1", t: "idea" }, { a: "n4", b: "i1", t: "idea" },
 ];
 const TYPES = { dup: "Duplicate", con: "Conflict", old: "Stale", idea: "Idea", rel: "Related" };
@@ -60,7 +117,15 @@ const ln = (t) => `<svg class="g-ln t-${t}" viewBox="0 0 20 8" aria-hidden="true
 const typeLabel = (t) => `<span class="g-type t-${t}">${ln(t)}${TYPES[t]}</span>`;
 const scopeHTML = (n) => n.scope === "all" ? "All chats" : typeof n.scope === "string" ? `Notes · ${n.scope}` : `${av(n.scope)}${esc(n.scope.name)}`;
 const kindHTML = (n) => n.kind === "note" ? '<span class="sh s"></span>Note' : '<span class="sh c"></span>Memory';
-const itemHTML = (n) => `<div class="g-item"><div class="g-k">${kindHTML(n)}<span>·</span><span>${scopeHTML(n)}</span>${n.pin ? `${I.pin}<span>Pinned</span>` : ""}${n.web ? '<span class="mtag">from file or web</span>' : ""}</div><p>${esc(n.text)}</p></div>`;
+const kb = (n) => n.toLocaleString("en-US");
+// a button that acts on one item sits under that item
+const itemHTML = (n, acts = "", full = false) => `<div class="g-item"><div class="g-k">${kindHTML(n)}<span>·</span><span>${scopeHTML(n)}</span>${n.pin ? `${I.pin}<span>Pinned</span>` : ""}${n.web ? '<span class="mtag">from file or web</span>' : ""}${full && n.sees ? `<span>·</span><span>${n.sees}</span>` : ""}</div>${n.kind === "note" ? `<p class="nt">${esc(n.lb)}</p>` : ""}${full ? fullText(n) : `<p${n.kind === "note" ? ' class="cut"' : ""}>${esc(n.text)}</p>`}${n.kind === "note" && !full && n.text.length > READ ? `<p class="len">Codex read the first ${kb(READ)} of ${kb(n.text.length)} characters.</p>` : ""}${acts ? `<div class="g-acts">${acts}</div>` : ""}</div>`;
+// the whole note as plain text, with a line where the run stopped reading; that line of the note goes below it
+function fullText(n) {
+  const cut = n.text.length > READ ? n.text.lastIndexOf("\n", READ) + 1 : 0;
+  const part = (t) => `<span class="tx">${esc(t.replace(/\n+$/, ""))}</span>`;
+  return `<div class="g-full" tabindex="0" role="region" aria-label="Full text of ${esc(n.lb)}">${cut ? `${part(n.text.slice(0, cut))}<span class="g-cut">Codex stopped reading here</span>${part(n.text.slice(cut))}` : part(n.text)}</div>`;
+}
 
 // ---- the map ----
 function map(o = {}) {
@@ -84,28 +149,48 @@ const legend = `<div class="g-legend"><span><i class="sh c"></i>Memory</span><sp
 // ---- shared page parts ----
 const runBar = (o = {}) => `<div class="g-run">${o.running
   ? `<button class="act" aria-disabled="true"><span class="g-busy" aria-hidden="true"><i></i><i></i><i></i></span>Finding links…</button><button class="act quiet">Cancel</button><span class="meta" role="status"><b>Codex is reading 21 items.</b><span>Usually under a minute. You can leave this page.</span></span>`
-  : `<button class="act"${o.off ? " disabled" : ""}>${I.links}Find links</button><span class="meta"><b>${o.off ? "Needs at least 4 items" : "Runs Codex once on your memories and notes"}</b><span>${o.last || "Last run today 9:42 · 21 items"}</span></span>`}</div>`;
+  : `<button class="act"${o.off ? " disabled" : ""}>${I.links}Find links</button><span class="meta"><b>${o.off ? "Needs at least 4 items" : `Runs Codex once on ${o.n || 21} memories and notes. Counts toward your Codex usage limit.`}</b><span>${o.last || "Last run today 9:42"}</span>${o.last ? "" : "<span>4 memories were left out. Their bots use Claude, so Codex doesn’t get them.</span>"}</span>`}</div>`;
 const filters = (counts, sel = "all") => `<div class="g-filters"><button class="g-dd" aria-haspopup="menu"><i>Bot</i> All bots${I.chev}</button><button class="g-dd" aria-haspopup="menu"><i>Scope</i> Memory and notes${I.chev}</button>${counts ? `<span class="g-sep"></span><div class="g-tabs" role="tablist" aria-label="Type">${counts.map(([k, l, c]) => `<button class="g-tab" role="tab" aria-selected="${k === sel}">${l}<span class="c">${c}</span></button>`).join("")}</div>` : ""}</div>`;
-const COUNTS = [["all", "All", 4], ["con", "Conflict", 1], ["dup", "Duplicate", 1], ["old", "Stale", 1], ["idea", "Ideas", 1]];
+const COUNTS = [["all", "All", 5], ["con", "Conflict", 1], ["dup", "Duplicate", 2], ["old", "Stale", 1], ["idea", "Ideas", 1]];
 const intro = `<h2>Links</h2><p class="g-lead">Codex suggests which memories and notes belong together, which repeat or disagree, and what might be out of date. Nothing changes until you choose. You can undo changes until you leave this page.</p>`;
 const xBtn = (what) => `<button class="icon x" aria-label="Dismiss: ${what}" title="Dismiss">${I.x}</button>`;
 const by = '<span class="by">Suggested by Codex</span>';
 
-// cards: one primary action at most; Dismiss is the small ×
+// cards: buttons are quiet; a primary button only where something is saved. Dismiss is the small ×
+const q = (l, more = "") => `<button class="act quiet"${more}>${l}</button>`;
+const keep = (n, dots = "") => q(`Keep this one${dots}`, ` aria-label="Keep this one${dots}: ${esc(n.lb)}"`);
+const shell = (t, by, what, hl, inner, cls = "") => `<article class="g-card${cls}${hl ? " is-hl" : ""}"><header>${typeLabel(t)}${by}</header>${xBtn(what)}${inner}</article>`;
+const pair = (a, b, x = "", y = "", full) => `<div class="g-items">${itemHTML(a, x, full)}${itemHTML(b, y, full)}</div>`;
+const field = (label, text) => `<label class="g-fl">${label}</label><div class="field" role="textbox" aria-multiline="true" aria-label="${label}">${esc(text)}<i></i></div>`;
+const who = (v, l = "Who reads it") => `<div class="g-who"><button class="g-dd" aria-haspopup="menu"><i>${l}</i> ${v}${I.chev}</button></div>`;
+const hint = (t) => `<p class="hint">${t}</p>`;
+const acts = (...b) => `<div class="g-acts">${b.join("")}</div>`;
+const UNDO = "You can undo this until you leave this page.";
+const BACK = "Undo brings it back as it was until you leave this page. After that it is gone.";
+const MARK = "If you save Codex’s words as they are, the memory is marked “from file or web”. Change them and it counts as yours.";
+const COMBI = "Run the tests before saying a fix works or calling it done.";
 const card = {
-  con: (hl) => `<article class="g-card${hl ? " is-hl" : ""}"><header>${typeLabel("con")}${by}</header>${xBtn("conflict")}<div class="g-items">${itemHTML(N.m5)}${itemHTML(N.m6)}</div><p class="why">${E[1].why} Keep one; the other is deleted.</p><div class="g-acts"><button class="act quiet">Keep March 14</button><button class="act quiet">Keep March 21</button></div></article>`,
-  dup: (hl, merge) => `<article class="g-card${hl ? " is-hl" : ""}"><header>${typeLabel("dup")}${by}</header>${xBtn("duplicate")}<div class="g-items">${itemHTML(N.m3)}${itemHTML(N.m4)}</div><p class="why">${E[0].why}</p>${merge
-    ? `<div class="field" role="textbox" aria-label="Merged memory">Run the tests before saying a fix works.<i></i></div><p class="hint">Replaces both with one memory for Code review. It stays pinned. You can undo it until you leave this page.</p><div class="g-acts"><button class="act">Merge</button><button class="act quiet">Cancel</button></div>`
-    : `<div class="g-acts"><button class="act">Merge…</button><button class="act quiet">Keep both</button></div>`}</article>`,
-  old: (hl) => `<article class="g-card${hl ? " is-hl" : ""}"><header>${typeLabel("old")}${by}</header>${xBtn("stale")}<div class="g-items">${itemHTML(N.m8)}${itemHTML(N.n2)}</div><p class="why">${E[2].why} The memory may be out of date.</p><div class="g-acts"><button class="act danger">Delete memory</button><button class="act quiet">Edit…</button></div></article>`,
-  idea: (hl) => `<article class="g-card draft${hl ? " is-hl" : ""}"><header>${typeLabel("idea")}<span class="by">Draft from 2 notes in Study</span></header>${xBtn("idea")}<div class="g-items" style="grid-template-columns:1fr"><div class="g-item"><div class="g-k"><span class="sh c"></span>New memory<span>·</span><span>${av(BOTS.THE)}Thesis helper</span></div><p>${esc(N.i1.text)}</p></div></div><p class="why">Thesis plan and Sample size papers both point at the Chapter 2 sources. Thesis helper would read this in new chats.</p><div class="g-acts"><button class="act">Add memory</button><button class="act quiet">Edit…</button></div></article>`,
+  con: (hl) => shell("con", by, "conflict", hl, `${pair(N.m5, N.m6, keep(N.m5), keep(N.m6))}<p class="why">${E[1].why} Keeping one deletes the other.</p>`),
+  dup: (hl, edit) => shell("dup", by, "duplicate", hl, edit
+    ? `${pair(N.m3, N.m4)}${field("New text, written by Codex", COMBI)}${who(`${av(BOTS.REV)} Code review`)}${hint(`Replaces both memories. If you save Codex’s words as they are, the memory is marked “from file or web” and is no longer pinned. Change them and it counts as yours and stays pinned. ${UNDO}`)}${acts('<button class="act">Save</button>', q("Cancel"))}`
+    : `${pair(N.m3, N.m4, keep(N.m3), keep(N.m4))}<p class="why">${E[0].why} Keeping one deletes the other, and the pin moves to the one you keep.</p>${acts(q("Edit…", ' aria-label="Edit… a new text from both"'))}`),
+  old: (hl) => shell("old", by, "stale", hl, `${pair(N.m8, N.n2, '<button class="act danger">Delete memory</button>' + q("Edit…"), q("Open note"))}<p class="why">${E[2].why} The memory may be out of date.</p>`),
+  idea: (hl, edit) => shell("idea", '<span class="by">Draft from 2 notes in Study</span>', "idea", hl, edit
+    ? `${field("New memory, written by Codex", N.i1.text)}${who(`${av(BOTS.THE)} Thesis helper`)}${hint(`Codex read items that not every bot can see. Check that this text is fine for whoever reads it. ${MARK}`)}${acts('<button class="act">Save</button>', q("Cancel"))}`
+    : `<div class="g-items one"><div class="g-item"><div class="g-k"><span class="sh c"></span>New memory<span>·</span><span>Not saved</span></div><p>${esc(N.i1.text)}</p></div></div><p class="why">Thesis plan and Sample size papers both point at the Chapter 2 sources. Read the text and choose who reads it before you save.</p>${acts(q("Edit…"))}`, " draft"),
+  // two notes: nothing goes before its full text was shown
+  note: (hl) => shell("dup", by, "duplicate", hl, `${pair(N.n6, N.n7, keep(N.n6, "…"), keep(N.n7, "…"))}<p class="why">${E.find((e) => e.a === "n6").why} Keeping one deletes the other. You see all of it first.</p>${acts(q("Edit…", ' aria-label="Edit… one text from both"'))}`),
+  noteDel: (gone, stays, saved) => shell("dup", by, "duplicate", true, `<h4 class="g-ask" tabindex="-1">${saved ? "Save the new text and delete" : "Delete"} “${esc(gone.lb)}”?</h4><p class="g-sub">“${esc(stays.lb)}” ${saved ? "gets your new text and is not shared" : "stays as it is, and the same bots see it"}. ${gone.text.length > READ ? `Codex read only the first ${kb(READ)} characters of this one. Scroll to read all ${kb(gone.text.length)}.` : "This is the whole note."}</p>${itemHTML(gone, "", true)}${hint(`${gone.links ? "1 note links to this one. That link stops working. " : ""}${BACK}`)}${acts(`<button class="act danger">${saved ? "Save and delete" : "Delete note"}</button>`, q("Cancel"))}`),
+  noteMerge: (after) => shell("dup", by, "duplicate", true, `${pair(N.n6, N.n7, "", "", true)}<p class="g-fl">Codex suggested, from the start of each note</p><p class="g-sug">Coat, gloves, scarf, walking shoes, rain jacket. Passport, train tickets, insurance card. Phone charger, power bank, camera. Tea for the hosts.</p>${field("New text for “Berlin packing list”", N.n6.text + "\nUmbrella and towel: buy before the weekend.\n200 euros in cash.")}${after || `${who("Not shared", "Who sees it")}${hint("Default sees “Berlin packing list” but not “Packing for Berlin”, so the new text starts as not shared. Nothing is saved or deleted yet.")}${acts('<button class="act">Save…</button>', q("Cancel"))}`}`),
+  changed: () => shell("dup", by, "duplicate", true, `${pair(N.n6, N.n7, q("Open note"), q("Open note"))}<p class="why stopd" role="alert"><b>Nothing was deleted.</b> “Packing for Berlin” changed after Codex read it. Find links again to compare the new text.</p>`),
+  changedEdit: () => card.noteMerge(`<p class="why stopd" role="alert"><b>Nothing was saved or deleted.</b> “Packing for Berlin” changed after Codex read it. Your text is still here. Copy it to keep it.</p>${acts(q("Copy text"), q("Close"))}`),
 };
 const relNote = `<p class="g-relnote">5 related links need no action. They are on the map.</p>`;
 
 // ---- pages ----
 function bPage(o = {}) {
-  const cards = o.cards ?? `${o.hlDup ? "" : `<div class="g-done" role="status"><span>${o.blocked ? `<b>${o.blocked}</b>` : ""}Deleted a stale memory: “Project demo-app uses Python 3.11.”</span><button class="act quiet">Undo</button></div>`}${card.con(!o.hlDup)}${card.dup(o.hlDup, o.merge)}${card.old()}${card.idea()}${relNote}`;
-  const hl = o.hlDup ? ["m3", "m4"] : ["m5", "m6"];
+  const cards = o.cards ?? `<div class="g-done" role="status"><span>${o.blocked ? `<b>${o.blocked}</b>` : ""}Deleted a stale memory: “Project demo-app uses Python 3.11.”</span><button class="act quiet">Undo</button></div>${card.con(true)}${card.dup()}${card.note()}${card.old()}${card.idea()}${relNote}`;
+  const hl = o.lit || ["m5", "m6"];
   const side = `<div class="side"><h3>${hl.length && !o.map ? "Map: the picked suggestion is lit" : "Map"}</h3>${o.map ?? map({ hl, dim: !!hl.length, labels: "hl", sel: false })}${o.legend === false ? "" : legend}</div>`;
   if (narrow) {
     const mapTab = V === "bmap";
@@ -124,7 +209,7 @@ function aPage() {
 
 function cPage() {
   const note = (n, extra = "") => `<li class="note${extra ? " open" : ""}"><span class="txt">${esc(n.text)}<span class="src">${n.pin ? `<span>${I.pin} Pinned</span>` : ""}${n.web ? '<span class="mtag">from file or web</span>' : ""}</span></span>${n.relN ? `<button class="rel" aria-expanded="${!!extra}">${I.links.replace("<svg", '<svg style="width:14px;height:14px"')}${n.relN} related</button>` : ""}<button class="icon" aria-label="More for this memory"><svg viewBox="0 0 18 18" aria-hidden="true"><circle cx="4" cy="9" r="1.3" fill="currentColor"/><circle cx="9" cy="9" r="1.3" fill="currentColor"/><circle cx="14" cy="9" r="1.3" fill="currentColor"/></svg></button>${extra}</li>`;
-  const panel = `<div class="relp" role="region" aria-label="Related, suggested by Codex"><div class="g-k">Suggested by Codex · last run today 9:42</div>${card.dup().replace('<div class="g-items">' + itemHTML(N.m3) + itemHTML(N.m4) + "</div>", `<div class="g-items">${itemHTML(N.m4)}</div>`)}<article class="g-card"><header>${typeLabel("rel")}${by}</header>${xBtn("related")}<div class="g-items">${itemHTML(N.n5)}</div><p class="why">${E[3].why}</p><div class="g-acts"><button class="act quiet">Open note</button></div></article></div>`;
+  const panel = `<div class="relp" role="region" aria-label="Related, suggested by Codex"><div class="g-k">Suggested by Codex · last run today 9:42</div>${card.dup()}<article class="g-card"><header>${typeLabel("rel")}${by}</header>${xBtn("related")}<div class="g-items">${itemHTML(N.n5)}</div><p class="why">${E[3].why}</p><div class="g-acts"><button class="act quiet">Open note</button></div></article></div>`;
   return `<div class="g-c"><h2>Memory</h2><p class="g-lead">What Code review remembers in new chats. <span style="color:var(--ink)">Related</span> shows what Codex thinks goes with each memory.</p>
   <div class="g-scopes" role="tablist"><button class="g-tab" role="tab" aria-selected="false">All chats</button><button class="g-tab" role="tab" aria-selected="true">${av(BOTS.REV)} Code review</button><button class="g-tab" role="tab" aria-selected="false">${av(BOTS.THE)} Thesis helper</button></div>
   <div class="g-run" style="margin-bottom:var(--s3)"><button class="act quiet">${I.links}Find related</button><span class="meta"><span>Runs Codex once on this bot's memories and your notes · last run today 9:42</span></span></div>
@@ -146,15 +231,21 @@ function largePage() {
   const m = `<div class="g-map" role="group" aria-label="Map of groups" style="height:${narrow ? 420 : 360}px"><svg aria-hidden="true">${lines}</svg>${bubbles}</div><div class="g-legend"><span>240 items in 4 groups. Open a group to see its items and links.</span></div>`;
   const more = (n, w) => `<button class="g-more">Show ${n} more ${w}</button>`;
   const cards = `<p class="g-sec">Conflicts first, then the rest by how sure Codex is</p>${card.con()}${more(2, "conflicts")}${card.dup()}${more(13, "duplicates")}${card.old()}${more(8, "stale")}${card.idea()}${more(3, "ideas")}<p class="g-relnote">120 related links need no action. They are on the map.</p>`;
-  return bPage({ cards, map: m, legend: false, counts: [["all", "All", 30], ["con", "Conflict", 3], ["dup", "Duplicate", 14], ["old", "Stale", 9], ["idea", "Ideas", 4]], run: { last: "Last run today 9:42 · 240 items" } }).replace("<h3>Map</h3>", "<h3>Map, grouped</h3>");
+  return bPage({ cards, map: m, legend: false, counts: [["all", "All", 30], ["con", "Conflict", 3], ["dup", "Duplicate", 14], ["old", "Stale", 9], ["idea", "Ideas", 4]], run: { n: 200, last: "Last run today 9:42. Read 200 of 240. Older notes were left out." } }).replace("<h3>Map</h3>", "<h3>Map, grouped</h3>");
 }
 
 // ---- shell ----
-const NAVBOTS = [BOTS.DEF, BOTS.RES, BOTS.REV, BOTS.THE, BOTS.TRI];
+const NAVBOTS = [BOTS.DEF, BOTS.RES, BOTS.REV, BOTS.THE, BOTS.TRI, BOTS.COO];
 const nav = (cur) => `<nav class="g-nav" aria-label="Bots"><div class="top">${I.search}<span>Search bots and chats</span></div><ul>${NAVBOTS.map((b) => `<li><button>${av(b, 24)}<span>${esc(b.name)}</span></button></li>`).join("")}</ul><div class="bottom"><button class="icon" aria-label="Memory" title="Memory"${cur === "mem" ? ' aria-current="page"' : ""}>${I.mem}</button><button class="icon" aria-label="Notes" title="Notes">${I.notes}</button>${cur === "mem" ? "" : `<button class="icon" aria-label="Links" title="Links" aria-current="page">${I.links}</button>`}<button class="icon" aria-label="Settings" title="Settings">${I.cog}</button></div></nav>`;
-const PAGES = { a: aPage, b: () => bPage(), bmap: () => bPage(), c: cPage, empty: emptyPage, running: runningPage, none: nonePage, error: errorPage, large: largePage, merge: () => bPage({ hlDup: 1, merge: 1 }), undo: () => bPage({ blocked: "Couldn't undo the merge: the memory was edited after it." }) };
+const PAGES = { a: aPage, b: () => bPage(), bmap: () => bPage(), c: cPage, empty: emptyPage, running: runningPage, none: nonePage, error: errorPage, large: largePage, ...Object.fromEntries(Object.entries({
+  merge: [["m3", "m4"], () => card.dup(true) + card.old()], mergeedit: [["m3", "m4"], () => card.dup(true, true)],
+  idea: [["n1", "n4", "i1"], () => card.idea(true)], ideaedit: [["n1", "n4", "i1"], () => card.idea(true, true)],
+  note: [["n6", "n7"], () => card.note(true)], noteshort: [["n6", "n7"], () => card.noteDel(N.n6, N.n7)], notelong: [["n6", "n7"], () => card.noteDel(N.n7, N.n6)], notelongend: [["n6", "n7"], () => card.noteDel(N.n7, N.n6)], notemergeask: [["n6", "n7"], () => card.noteDel(N.n7, N.n6, true)],
+  notemerge: [["n6", "n7"], () => card.noteMerge()], changed: [["n6", "n7"], () => card.changed()], changededit: [["n6", "n7"], () => card.changedEdit()],
+}).map(([k, [lit, c]]) => [k, () => bPage({ lit, cards: c() })])), undo: () => bPage({ blocked: "Couldn't undo the merge: the memory was edited after it." }) };
 const title = V === "c" ? "Memory" : "Links";
 const pane = `<section class="g-pane"><header class="g-head">${narrow ? `<button class="icon" aria-label="Back to bots" style="margin-left:calc(-1*var(--s2))">${I.back}</button>` : ""}<span>${title}</span>${narrow ? "" : `<button class="icon" aria-label="Close" style="margin-left:auto">${I.x}</button>`}</header><div class="g-body">${(PAGES[V] || PAGES.b)()}</div></section>`;
 document.getElementById("root").innerHTML = `<div class="shell" style="flex:1;min-height:0;display:flex">${narrow ? "" : nav(V === "c" ? "mem" : "links")}${pane}</div>`;
+if (V === "notelongend") { const f = document.querySelector(".g-full"); f.scrollTop = f.querySelector(".g-cut").offsetTop - f.offsetTop - 160; }
 </script>
 </body></html>

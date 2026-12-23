@@ -11,16 +11,17 @@ Codex (or Claude, whichever engine the owner picked) reads memories and notes an
 | Link | What it means | What the owner can do | Line on the map |
 |---|---|---|---|
 | Related | belong together | open either item | thin solid |
-| Duplicate | say the same thing | Merge… (edit the merged text first) or Keep both | thick solid |
-| Conflict | disagree | Keep one of the two | red dashed (the only red) |
-| Stale | a newer item makes this one out of date | Delete memory or Edit… | dotted |
-| Idea | a draft built from a group of items | Add memory or Edit… | thin dashed, hollow node |
+| Duplicate | say the same thing | Keep this one (keeps one text, deletes the other) or Edit… (both texts on screen) | thick solid |
+| Conflict | disagree | Keep this one | red dashed (the only red) |
+| Stale | a newer item makes this one out of date | Delete memory or Edit…; a note is only opened | dotted |
+| Idea | a draft built from a group of items | Edit…; Add memory only when every reader can already read what was sent | thin dashed, hollow node |
 
 Rules the mock follows:
 
 - **The model suggests, the owner decides.** Links show at once, labelled "Suggested by Codex". Nothing changes until a click, and every change gets an Undo line. Undo steps back one change at a time until the owner leaves the page.
-- **Each suggestion is a card** with both items (type, bot avatar or scope, pinned, "from file or web"), one sentence of why, and at most one primary button. × dismisses it.
-- **Find links** says what it costs ("Runs Codex once on your memories and notes") and when it last ran. Filters: Bot, Scope (memory, notes, both), and type tabs with counts.
+- **Each suggestion is a card** with both items (type, bot avatar or scope, pinned, "from file or web"), one sentence of why, and few quiet buttons. A button for one item sits under that item. × dismisses the card.
+- **A note is never deleted from the card alone.** The owner sees its full text and confirms.
+- **Find links** says what it costs ("Runs Codex once on 21 memories and notes. Counts toward your Codex usage limit."), when it last ran, and how many memories were left out because their bot uses the other engine. Filters: Bot, Scope (memory, notes, both), and type tabs with counts.
 - **Line types differ by pattern and by word**, not only by colour.
 - **Entry point:** a Links icon in the sidebar's bottom bar, next to Memory and Notes.
 
@@ -47,14 +48,22 @@ Rules the mock follows:
 |---|---|
 | `b` | results; one undo line after a delete; the conflict card is picked and lit on the map |
 | `undo` | an undo that was blocked because the memory was edited later: the reason, then the earlier change with its own Undo |
-| `merge` | Merge… opened: editable merged text, Merge / Cancel |
+| `merge` | two duplicate memories: Keep this one under each, Edit… for a new text |
+| `mergeedit` | Edit… opened: both texts, the draft in a field, who reads it, Save / Cancel |
+| `idea`, `ideaedit` | an idea that may not be saved with one click, and its form |
+| `note` | two duplicate notes: Keep this one… under each, Edit… |
+| `noteshort` | the confirm before a note goes away, short note |
+| `notelong`, `notelongend` | the same with a 1,475 character note, at the top and scrolled to where Codex stopped reading |
+| `notemerge`, `notemergeask` | Edit… on two notes, and the confirm after Save… |
+| `changed` | the note changed after the run: nothing was deleted, and why |
+| `changededit` | the same while editing: the typed text stays and can be copied |
 | `empty` | fewer than 4 items: Find links disabled with the reason |
 | `running` | "Finding links…" with stepping dots, Cancel, the map without lines |
 | `none` | the run found nothing; nothing changed |
 | `error` | the run timed out; nothing changed; last run's suggestions stay, marked as such; Try again |
 | `large` | 240 items: the map groups into clusters sized by count, unlinked items hidden with a count; each list section shows the first few with "Show N more" |
 
-Checks on all 21 shots: no horizontal overflow, no button under 32 px, the stepping dots stand still under reduced motion.
+Checks on the shots: no horizontal overflow, no button under 32 px, the stepping dots stand still under reduced motion.
 
 ## Where the ideas come from (memorabl.es/explore/interface)
 

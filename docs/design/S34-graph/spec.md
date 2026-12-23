@@ -1,16 +1,21 @@
 # S34 Links: spec (direction B, cards with a small map)
 
-The owner picked B on 2026-12-22 (mock `mock/?v=b`, `uxui/s34-graph-mocks` at 74c2ac72). This is the
-build spec for Dev. Values come from `mock/graph.css`; the views are
-listed in `mock/README.md` (all mock; the PR needs real-app shots).
-The engine name below is "Codex"; the page uses whichever engine runs the job.
+The owner picked B on 2026-12-22 (mock `mock/?v=b`). Updated 2026-12-23 with the owner's decisions
+on merging and on notes. This is the build spec for Dev. What a click may write, who may read the
+result and how Undo is kept are in `docs/stories/S34-links.md`; this file says how it looks and reads.
+Values come from `mock/graph.css`; the views are listed in `mock/README.md` (all mock; the PR needs
+real-app shots). The engine name below is "Codex"; the page uses whichever engine runs the job.
 
 ## 1. Rules
 
 - The model suggests, the owner decides. A run changes nothing in memory or notes.
-- Every change is one click on a card and gets an Undo line. Changes can be undone, newest first,
-  until the owner leaves the page.
-- Each suggestion is one card: at most one primary button, other buttons quiet, × to dismiss.
+- One click on a memory card keeps one of the two original texts, as it is. A new combined text is
+  never one click: it goes through "Edit…", with both full texts on screen.
+- A note never goes away from the card alone. The owner sees its full text and confirms once more.
+- Every change gets an Undo line. Changes can be undone, newest first, until the owner leaves the page.
+- Buttons are few and quiet (soft grey fill, no outline). A button that acts on one item sits under
+  that item. The only primary buttons are Find links, Save, and "Add memory" when it is allowed (5.2).
+- × dismisses a card. There is no "Keep both" button: it would do the same as ×.
 - Link types differ by line pattern and by word. Red is used only for Conflict.
 
 ## 2. Entry and page
@@ -23,9 +28,15 @@ The engine name below is "Codex"; the page uses whichever engine runs the job.
 ## 3. Run bar
 
 - "Find links" button (primary) with the links icon.
-- Beside it, two lines: what it costs ("Runs Codex once on your memories and notes") and the last
-  run ("Last run today 9:42 · 21 items").
-- Running: the button turns into "Finding links..." with three 4 px square dots that step
+- Beside it (under it at 420), one line each:
+  1. What it costs, in `--ink`: "Runs Codex once on 21 memories and notes. Counts toward your Codex
+     usage limit."
+  2. The last run, in `--ink-2`: "Last run today 9:42". Over the limit it goes on: "Read 200 of 240.
+     Older notes were left out."
+  3. What was left out because of the engine, in `--ink-2`: "4 memories were left out. Their bots use
+     Claude, so Codex doesn't get them." One memory: "1 memory was left out. Its bot uses Claude, so
+     Codex doesn't get it." None: no line.
+- Running: the button turns into "Finding links…" with three 4 px square dots that step
   (900 ms, `steps(1)`), plus a quiet Cancel, and a `role="status"` line "Codex is reading 21 items.
   Usually under a minute. You can leave this page." Under reduced motion the dots stand still.
 - Fewer than 4 items: the button is disabled and the line says "Needs at least 4 items".
@@ -45,12 +56,17 @@ The engine name below is "Codex"; the page uses whichever engine runs the job.
 Order: Conflict first, then Duplicate, Stale, Ideas; inside each, by how sure the model is.
 Under the cards one line: "5 related links need no action. They are on the map."
 
-| Type | Items shown | Why line | Buttons |
-|---|---|---|---|
-| Conflict | the 2 items | what disagrees, then "Keep one; the other is deleted." | Keep [A] · Keep [B] (both quiet) |
-| Duplicate | the 2 items | what they share | Merge... (primary) · Keep both |
-| Stale | the old memory and the newer item | what is newer, "The memory may be out of date." | Delete memory (danger) · Edit... |
-| Idea | the draft memory with its scope | which items it came from, who would read it | Add memory (primary) · Edit... |
+| Type | Items shown | Why line | Under each item | Under the card |
+|---|---|---|---|---|
+| Conflict, two memories | both | what disagrees, "Keeping one deletes the other." | Keep this one | |
+| Duplicate, two memories | both | what they share, "Keeping one deletes the other, and the pin moves to the one you keep." | Keep this one | Edit… |
+| Conflict, two notes | both | what disagrees, "Keeping one deletes the other. You see all of it first." | Keep this one… | |
+| Duplicate, two notes | both | what they share, "Keeping one deletes the other. You see all of it first." | Keep this one… | Edit… |
+| Memory and note, any type | both | what is newer or repeated | memory: Delete memory (danger), Edit…; note: Open note | |
+| Stale, two memories | the old one and the newer one | what is newer, "The memory may be out of date." | old one: Delete memory (danger), Edit… | |
+| Idea | the draft memory | which items it came from | | Edit…, or Add memory and Edit… (5.2) |
+
+A memory and a note are never merged with each other in v1.
 
 - Card: `--surface`, `--r-box`, padding s3 s4 s4. The picked card has a 1 px `--ink-2` inset ring.
   An Idea card is a draft: no fill, 1 px `--rule` ring.
@@ -59,18 +75,19 @@ Under the cards one line: "5 related links need no action. They are on the map."
   `aria-label="Dismiss: conflict"`.
 - Each item: Memory (round dot) or Note (square dot) · scope (All chats, the bot avatar and name,
   or Notes · folder) · Pinned · a "from file or web" tag when the source was a file or the web.
-  Then the full text. Two items sit side by side; one column at 420.
-- Merge... opens in the card: an editable field with the merged text, one hint line
-  ("Replaces both with one memory for Code review. It stays pinned. You can undo it
-  until you leave this page."), Merge and
-  Cancel. Nothing is saved until Merge.
+  Then the text: a memory in full, a note as its title and first 4 lines. A note longer than what the
+  run read says so: "Codex read the first 1,000 of 1,475 characters." Two items sit side by side; one
+  column at 420.
+- "Keep this one" has the item in its accessible name ("Keep this one: Run the tests before...").
+- The pin moves only to a memory without the "from file or web" tag. If the kept one has the tag, the
+  why line leaves out the pin, and the Undo line ends with "The pin was not moved."
 - After a change the card goes and the undo line shows at the top of the list (section 5.1).
 - Dismiss (×) hides the suggestion until the next run. No undo line for dismiss.
 
 ### 5.1 Undo
 
-A change is a delete, a merge, an edit or an added memory. Dismiss and Keep both change no memory or
-note, so they get no undo line.
+A change is a delete, a merge, an edit or an added memory. Dismiss changes no memory or note, so it
+gets no undo line. Memory and note changes share one history.
 
 - One undo line on screen, showing the newest change: "Deleted a stale memory: "..."" with a quiet
   Undo.
@@ -88,7 +105,77 @@ note, so they get no undo line.
   step never locks the rest. With nothing before it, the reason shows alone, without a button.
 - The same holds when the write itself is refused (for example, the memory is full): nothing changes
   and the line gives the reason. That change stays in the history, so the owner can try again.
+- A note comes back as it was: text, title, category and who sees it. A merge brings back both notes.
+- After a change, focus goes to Undo.
 - Mock: `?v=undo` shows the blocked step with the earlier change under it.
+
+### 5.2 Text written by the model
+
+- **Idea card.** "Add memory" (primary) shows only when everyone who would read the new memory can
+  already read everything sent in that run (story: "What a click may change"). Otherwise the card has
+  "Edit…" only, and its why line ends with "Read the text and choose who reads it before you save."
+- **Edit… on two memories, or on an idea,** opens in the card (`?v=mergeedit`, `?v=ideaedit`):
+  1. For two memories, both full texts, without buttons.
+  2. A field labelled "New text, written by Codex" (idea: "New memory, written by Codex") with the draft.
+  3. A menu "Who reads it": bots first, All chats last. The narrowest scope is preselected, never All
+     chats. If both memories were for All chats, nothing is preselected and Save is off until the owner
+     picks.
+  4. One hint. Two memories: what is replaced and what happens to the pin. Idea: "Codex read items that
+     not every bot can see. Check that this text is fine for whoever reads it."
+  5. Save (primary) and Cancel. Nothing is saved before Save.
+- **Whose words.** If the run read a note or a tagged memory, text saved without a change keeps the
+  "from file or web" tag, and the hint says so: "If you save Codex's words as they are, the memory is
+  marked "from file or web". Change them and it counts as yours." A tagged memory is not pinned
+  automatically, so for a pinned pair the hint adds that the pin goes unless the words are changed.
+
+### 5.3 Notes: see it all, then confirm
+
+"Keep this one…" turns the card into a confirm (`?v=noteshort`, `?v=notelong`, `?v=notelongend`).
+The text is read from disk at that moment.
+
+- Heading: "Delete "Packing for Berlin"?" It gets the focus, not the Delete button.
+- Under it: what happens to the other note (""Berlin packing list" stays as it is, and the same bots
+  see it."), then how much Codex read. Short note: "This is the whole note." Long note: "Codex read
+  only the first 1,000 characters of this one. Scroll to read all 1,475."
+- The note: folder and who sees it on one line, then the **full** text as plain text. The box scrolls
+  inside, `max-height: min(420px, 55vh)`, and takes keyboard focus. A thin line with "Codex stopped
+  reading here" marks the end of the part the run read. Delete is not locked until the end is reached.
+- Under the note: links to it, if any ("1 note links to this one. That link stops working."), and
+  "Undo brings it back as it was until you leave this page. After that it is gone."
+- Delete note (danger) and Cancel. Only Delete note deletes. Cancel and Escape go back to the card, with
+  focus on the button that opened the confirm.
+
+"Edit…" on two notes (`?v=notemerge`):
+
+1. Both full texts, each in its own scroll box (240 px), with folder and who sees it.
+2. "Codex suggested, from the start of each note", with the suggestion as plain text to copy from.
+3. The field "New text for "Berlin packing list"". It starts with the kept note's full text, never with
+   the suggestion. The kept note is the one fewer bots see; if equal, the one changed last.
+4. "Who sees it". The kept note keeps its access only if everyone who sees it can also see the other
+   note. If not, "Not shared" is preselected and the hint names who is missing: "Default sees "Berlin
+   packing list" but not "Packing for Berlin", so the new text starts as not shared." The owner can
+   choose its present access instead; the hint then lists who will newly read the other note's text.
+5. "Save…" (primary) opens the same confirm (`?v=notemergeask`): "Save the new text and delete "Packing
+   for Berlin"?", who sees the result, the full text of the note that goes away, then "Save and delete"
+   (danger) and Cancel. Cancel goes back to the form with the typed text kept.
+
+### 5.4 Changed since the run
+
+The check runs when a confirm or an edit form opens, and again right before anything is written. If
+either note is not what the run read, nothing is written, and the card says why in a `role="alert"` line:
+
+| What changed | Line |
+|---|---|
+| The text | **Nothing was deleted.** "Packing for Berlin" changed after Codex read it. Find links again to compare the new text. |
+| Folder or who sees it | **Nothing was deleted.** The folder or who sees "Packing for Berlin" changed after Codex read it. Find links again. |
+| An unsaved edit on the Notes page | **Nothing was deleted.** "Packing for Berlin" has unsaved changes in Notes. Save or discard them first. |
+
+- The card's buttons become "Open note" under each note. The card stays until × or the next run
+  (`?v=changed`). For an unsaved edit the "Keep this one…" buttons stay, so the owner can try again.
+- From the edit form the line starts "Nothing was saved or deleted.", the typed text stays, and the
+  buttons are "Copy text" and "Close" (`?v=changededit`).
+- A card that is already out of date before the owner presses anything is not shown.
+- The same line, with "memory" for the title, is used when a memory changed.
 
 ### Small map (right)
 
@@ -138,4 +225,17 @@ badge would cover the mark, and the bot name is always written next to it.
 - Every control is 32 px or larger. Keyboard: Tab through cards and their buttons; the map nodes
   are in the tab order after the list.
 - The type is never shown by colour alone (word plus line pattern).
-- Undo, running and error lines use `status` or `alert` so a screen reader hears them.
+- Opening a confirm or a form moves focus into it; closing it moves focus back to its button.
+- Undo, running, changed and error lines use `status` or `alert` so a screen reader hears them.
+
+## 10. To settle with the story
+
+These differ from `docs/stories/S34-links.md` at abb53494. Until they are settled, the story wins on
+what is written and who can read it.
+
+1. "Keep both" is left out, because × does the same.
+2. Two duplicate notes, one click: this spec treats it like Keep A and Keep B. The kept note's text does
+   not change, so nobody can read anything new and its access stays. The story narrows access here too.
+   Security has to agree before this is built.
+3. After a press on a changed note the card stays with the reason. The story says it is not shown.
+4. The story does not say which note "Edit…" keeps, or what to preselect for two All chats memories.

@@ -182,3 +182,27 @@ svg.pin { width: 11px; height: 11px; flex: none; }
 .g-node.small .sc { display: none; }
 .g-node.small .lb { max-width: 96px; }
 .detail > .g-item { background: var(--surface); }
+
+/* 2026-12-23: per-item buttons, a note's full text, the form that saves a new text */
+.g-item { display: flex; flex-direction: column; }
+.g-item .nt { font-weight: 600; overflow-wrap: anywhere; }
+.g-item .cut { white-space: pre-line; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
+.g-item .len { font: var(--text-small) / var(--lh-small) var(--font-ui); color: var(--ink-2); margin-top: var(--s1); }
+.g-item .g-acts { margin-top: auto; padding-top: var(--s2); }
+.g-items.one { grid-template-columns: 1fr; }
+.g-card > .g-acts .act:is(.quiet, .danger), .g-done .act.quiet { background: var(--soft); } /* --sel disappears on --surface */
+.g-ask { margin: var(--s2) 0 0; font: 600 var(--text-ui) / 1.5 var(--font-ui); color: var(--ink); overflow-wrap: anywhere; outline: none; }
+.g-sub { margin: 0 0 var(--s2); font: var(--text-ui) / 1.5 var(--font-ui); color: var(--ink-2); }
+.g-full { max-height: min(420px, 55vh); overflow-y: auto; padding: var(--s2) var(--s3); border-radius: var(--r-action); background: var(--bg); font: var(--text-ui) / 1.5 var(--font-ui); color: var(--ink); }
+.g-full .tx { display: block; white-space: pre-wrap; overflow-wrap: anywhere; }
+.g-full .g-cut { display: flex; align-items: center; gap: var(--s2); margin: var(--s2) 0; font: var(--text-small) / var(--lh-small) var(--font-ui); color: var(--ink-2); }
+.g-full .g-cut::before, .g-full .g-cut::after { content: ""; flex: 1; height: 1px; background: var(--rule); }
+.g-item .g-full { margin-top: var(--s1); padding: 0; }
+.g-items .g-full { max-height: 240px; }
+.g-card > .g-item .nt { display: none; } /* the heading already names it */
+.g-card .g-sug { margin: 2px 0 0; font: var(--text-ui) / 1.5 var(--font-ui); color: var(--ink); }
+.g-k .g-av, .g-dd .g-av { margin-right: 4px; }
+.g-fl { display: block; margin-top: var(--s3); font: var(--text-small) / var(--lh-small) var(--font-ui); color: var(--ink-2); }
+.g-card .g-fl + .field { margin-top: var(--s1); white-space: pre-wrap; }
+.g-who { margin-top: var(--s2); } .g-who .g-dd { background: var(--soft); }
+.stopd b { font-weight: 600; }

@@ -192,7 +192,7 @@ struct Index {
     truncated: bool,
     /// ids of note files the last walk saw but did not take in
     skipped: HashSet<String>,
-    /// a folder could not be opened, so which ids are in it is not known
+    /// a folder could not be opened, or is a link (never followed), so which ids are in it is not known
     unopened: bool,
     /// raised by every write, so a read of the files that began before it is not swapped in over it
     epoch: u64,
@@ -328,6 +328,14 @@ fn file_at(parent: i32, name: &str, cap: u64) -> io::Result<File> {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     Ok(File::from(fd))
+}
+
+/// Whether the link `name` is known to lead to a file, so no note can be behind it. Only the target's kind is read.
+fn links_to_file(parent: i32, name: &str) -> bool {
+    let Ok(name) = cstr(name) else { return false };
+    let mut st = std::mem::MaybeUninit::<libc::stat>::zeroed();
+    // SAFETY: `name` is NUL-terminated, `st` is ours, and it is read only after fstatat filled it
+    unsafe { libc::fstatat(parent, name.as_ptr(), st.as_mut_ptr(), 0) == 0 && st.assume_init().st_mode & libc::S_IFMT == libc::S_IFREG }
 }
 
 /// The names in a folder, sorted, with their `d_type`; `.` and `..` and names that are not UTF-8 left out
@@ -729,8 +737,10 @@ impl Vault {
                 parts.pop();
                 continue;
             }
-            w.unopened |= kind == libc::DT_DIR; // one that could be opened was walked above
-            let Some(id) = name.strip_suffix(".md").filter(|id| is_id(id)) else { continue };
+            let id = name.strip_suffix(".md").filter(|id| is_id(id));
+            // a folder that was not walked (one that could be opened was walked above), or a link that may lead to one
+            w.unopened |= kind == libc::DT_DIR || (kind == libc::DT_LNK && id.is_none() && !links_to_file(dir.as_raw_fd(), &name));
+            let Some(id) = id else { continue };
             w.seen.insert(id.to_owned());
             if !matches!(kind, libc::DT_REG | libc::DT_UNKNOWN) {
                 continue;

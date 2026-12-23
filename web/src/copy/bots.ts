@@ -39,6 +39,10 @@ export const B = {
   replies: (n: number) => (n === 1 ? "1 unread reply" : `${n} unread replies`),
   needs: "Needs you: ",
   more: (name: string) => `More for ${name}`,
+  /** The row's menu, and the page's title (S33 PR 8c) */
+  settings: "Bot settings",
+  deleting: "Deleting…",
+  unfinished: "Delete not finished",
   pin: "Pin to top",
   unpin: "Unpin",
   pinsFull: (max: number) => `${max} of ${max} pinned. Unpin one first.`,

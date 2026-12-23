@@ -89,6 +89,8 @@ fn with_commands<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
             chat::bot_list,
             chat::bot_chats,
             chat::bot_create,
+            chat::bot_save,
+            chat::bot_delete,
             chat::bot_pin,
             chat::bot_folder,
             chat::bot_seen,

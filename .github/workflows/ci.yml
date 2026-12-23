@@ -35,7 +35,7 @@ jobs:
     # Layout checks in a real engine (WebKit, the engine of the app's webview): the built page with a fake Tauri bridge
     name: e2e (WebKit layout)
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -45,6 +45,20 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci --no-audit --no-fund
+      # The runner's first archive is fast on most days, but was 100 kB/s on some runs: 220 MB of system libraries then
+      # outlast this job. Under 1 MB/s in a short try, the Ubuntu archive the runner already lists goes first
+      - name: Leave a slow Ubuntu mirror
+        run: |
+          mirrors=/etc/apt/apt-mirrors.txt
+          first=$(awk '/priority:1$/ { print $1; exit }' "$mirrors" 2>/dev/null || true)
+          if [[ -n "$first" ]]; then
+            speed=$(curl -s -o /dev/null --max-time 8 -w '%{speed_download}' "${first}dists/noble/universe/binary-amd64/Packages.gz" || true)
+            echo "$first ${speed:-0} bytes/s"
+            if (( ${speed%.*} + 0 < 1000000 )); then
+              sudo sed -i -E 's#^(https://archive\.ubuntu\.com/ubuntu/[[:space:]]+)priority:2$#\1priority:0#' "$mirrors"
+              cat "$mirrors"
+            fi
+          fi
       # no browser cache (Security, #43): a fresh WebKit and its system libraries every run, from Playwright's pinned version
       - run: npx playwright install --with-deps webkit ffmpeg
       - run: npm run e2e -- --project=webkit

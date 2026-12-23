@@ -3,6 +3,9 @@
 
 use super::*;
 use crate::bots::{Bot, Bots, BotsError, Folder, FolderEdit, Layout, DEFAULT_ID};
+use crate::engine::claude::admin::McpAdmin;
+use crate::notes::Notes;
+use tauri::Manager;
 
 /// Chats of one `bot_chats` page
 const PAGE: usize = 30;
@@ -259,6 +262,60 @@ pub async fn bot_create(state: State<'_, Arc<Chats>>, name: String, role: Option
     let some = |v: Option<String>| v.filter(|v| !v.is_empty());
     let bot = Bot { name, role: role.unwrap_or_default(), color, instructions: instructions.unwrap_or_default(), engine: some(engine), model: some(model), effort: some(effort), ..Bot::default_bot() };
     work(move || store(&chats)?.create(bot).map_err(|(e, field)| ErrorPayload { why: field, ..crate::bots::payload(&e) })).await
+}
+
+/// The bot settings page (S33 PR 8): makes a bot (no `bot`) or replaces every field of bot `bot`. Refusals name the field.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn bot_save<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>>, bot: Option<String>, name: String, role: Option<String>, color: u8, instructions: Option<String>, engine: Option<String>, model: Option<String>, effort: Option<String>, folder: Option<String>, mcp: Option<Vec<String>>) -> Result<Bot, ErrorPayload> {
+    let chats = chats(&state);
+    let servers = app.try_state::<Arc<McpAdmin>>().map(|s| s.inner().clone());
+    let some = |v: Option<String>| v.filter(|v| !v.is_empty());
+    let new = Bot { name, role: role.unwrap_or_default(), color, instructions: instructions.unwrap_or_default(), engine: some(engine), model: some(model), effort: some(effort), folder: some(folder), mcp: mcp.unwrap_or_default(), ..Bot::default_bot() };
+    work(move || chats.bot_save(bot.as_deref(), new, servers.as_deref())).await
+}
+
+/// Deletes bot `bot` and all its chats (S33 DL1 to DL6); the screen asks the owner to type its name first
+#[tauri::command]
+pub async fn bot_delete<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>>, bot: String) -> Result<BotDeleted, ErrorPayload> {
+    let chats = chats(&state);
+    let since = chats.epoch();
+    let notes = app.try_state::<Arc<Notes>>().map(|s| s.inner().clone());
+    work(move || chats.bot_delete(&bot, since, notes.as_deref())).await
+}
+
+impl Chats {
+    fn bot_save(&self, id: Option<&str>, mut bot: Bot, servers: Option<&McpAdmin>) -> Result<Bot, ErrorPayload> {
+        let bots = store(self)?;
+        let refused = |(e, field): (BotsError, Option<&'static str>)| ErrorPayload { why: field, ..crate::bots::payload(&e) };
+        crate::bots::owners(&mut bot).map_err(refused)?; // the text first: a path that looks like a key is never looked up
+        // F1: the folder passes the guard when it is saved (and again at every new chat), and is kept as the real path
+        if let Some(folder) = &bot.folder {
+            let real = self.workspace().map_err(|e| ErrorPayload::from(&e))?.guard().folder(Path::new(folder)).map_err(|e| ErrorPayload::from(&CodexError::FolderRefused(e)))?;
+            bot.folder = Some(real.to_str().ok_or_else(|| refused((BotsError::BadValue, Some("folder"))))?.to_owned());
+        }
+        // P1: MCP names are of the owner's list, which cannot change between this look and the write
+        let names = bot.mcp.clone();
+        let write = |listed: &[String]| {
+            if names.iter().any(|n| !listed.contains(n)) {
+                return Err(refused((BotsError::BadValue, Some("mcp"))));
+            }
+            match id {
+                Some(id) => bots.save(id, bot),
+                None => bots.create(bot),
+            }
+            .map_err(refused)
+        };
+        let saved = match servers.filter(|_| !names.is_empty()) {
+            Some(servers) => servers.holding(write),
+            None => write(&[]),
+        }?;
+        // I13: the bot's empty chats are told its instructions as they are now
+        for chat in bots.chats_of(&saved.id).unwrap_or_default() {
+            self.told_again(&self.key_of(&chat));
+        }
+        Ok(saved)
+    }
 }
 
 #[tauri::command]

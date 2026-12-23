@@ -23,6 +23,10 @@ export type BotRowData = {
   unread?: number;
   /** One of its chats waits for the owner's answer */
   needs?: boolean;
+  /** One of its chats is running a turn that needs nothing from the owner */
+  working?: boolean;
+  /** It is being deleted, or a delete did not finish: the row says so and offers nothing but to open it */
+  gone?: "deleting" | "unfinished";
 };
 export type BotTab = "all" | "unread";
 /** Which bot file was refused (`bot_unsafe`) */
@@ -67,15 +71,17 @@ type Move = { folders: Folder[]; in: string | null; onMove: (folder: string | nu
 
 /** One bot: a row, or a tile when `tile`. Right-click, a long press and the menu key open its menu; a row also has ⋯.
  *  `pinsFull`: the pin limit is reached, so Pin to top is off and says why. `move`: the menu has "Move to folder".
+ *  `onSettings`: the menu has "Bot settings", also when nothing can be pinned.
  *  `onDrag`: the row can be dragged onto a folder; `source`: it is being dragged. */
-export function BotItem({ bot, current, tile = false, pinnable = true, pinsFull, maxPins, move, source, onDrag, onOpen, onPin }: {
+export function BotItem({ bot, current, tile = false, pinnable = true, pinsFull, maxPins, move, source, onDrag, onOpen, onPin, onSettings }: {
   bot: BotRowData; current: boolean; tile?: boolean; pinnable?: boolean; pinsFull: boolean; maxPins: number;
   move?: Move; source?: boolean; onDrag?: (e: ReactPointerEvent) => void;
-  onOpen: () => void; onPin: (pinned: boolean) => void;
+  onOpen: () => void; onPin: (pinned: boolean) => void; onSettings?: () => void;
 }) {
   const m = useMenu();
   const main = useRef<HTMLButtonElement>(null);
-  const press = usePress(() => m.show(main.current), pinnable);
+  const menued = !bot.gone && (pinnable || !!onSettings);
+  const press = usePress(() => m.show(main.current), menued);
   const [moving, setMoving] = useState(false);
   useEffect(() => {
     if (!m.open) setMoving(false);
@@ -85,7 +91,7 @@ export function BotItem({ bot, current, tile = false, pinnable = true, pinsFull,
   }, [moving]); // eslint-disable-line react-hooks/exhaustive-deps
   const n = bot.unread ?? 0;
   const off = !bot.pinned && pinsFull;
-  const av = <BotAvatar role={bot.role} colour={bot.colour} size={tile ? 48 : 28} unread={n} needs={bot.needs} />;
+  const av = <BotAvatar role={bot.role} colour={bot.colour} size={tile ? 48 : 28} unread={n} needs={bot.needs} working={bot.working} />;
   const said = n > 0 && <span className="sr">, {B.replies(n)}</span>;
   return (
     <li className={tile ? "bot-pin" : "bot-item"} data-open={m.open || undefined} data-source={source || undefined} onContextMenu={press.context}>
@@ -99,27 +105,29 @@ export function BotItem({ bot, current, tile = false, pinnable = true, pinsFull,
           if (!press.ate()) onOpen();
         }}>
         {av}
-        {tile ? <><b title={bot.name}>{bot.name}</b><span className="bot-tag">{bot.role}</span>{bot.needs && <span className="sr">, {B.needs}</span>}{said}</> : (
+        {tile ? <><b title={bot.name}>{bot.name}</b><span className="bot-tag" data-needs={bot.needs || undefined}>{bot.needs ? T.ask.status : bot.role}</span>{said}</> : (
           <span className="t">
             <span className="l1"><b title={bot.name}>{bot.name}</b>{bot.role && <span className="bot-tag">{bot.role}</span>}{bot.time && <time>{bot.time}</time>}</span>
-            {(bot.preview || bot.needs || n > 0) && <span className="l2"><span className="p">{bot.needs && <strong>{B.needs}</strong>}{bot.preview}{said}</span></span>}
+            {bot.gone ? <span className="l2"><span className="p" data-gone={bot.gone}>{B[bot.gone]}</span></span>
+              : (bot.preview || bot.needs || n > 0) && <span className="l2"><span className="p">{bot.needs && <strong>{B.needs}</strong>}{bot.preview}{said}</span></span>}
           </span>
         )}
+        {bot.working && <span className="sr">, {T.status.working}</span>}
       </button>
-      {!tile && pinnable && (
+      {!tile && menued && (
         <button type="button" className="icon bot-more" aria-label={B.more(bot.name)} title={B.more(bot.name)} aria-haspopup="menu" aria-expanded={m.open}
           onClick={(e) => (m.open ? m.hide(e.detail === 0) : m.show(e.currentTarget))}><Glyph name="more" /></button>
       )}
-      {m.open && (
+      {m.open && menued && (
         <div ref={m.menu} className="menu bot-menu" data-chat-action role="menu" aria-label={bot.name} onKeyDown={m.onKeyDown}>
           {/* at the limit it stays focusable, so the reason is read */}
-          <button type="button" className="mi" role="menuitem" tabIndex={-1} aria-disabled={off || undefined} onClick={(e) => {
+          {pinnable && <button type="button" className="mi" role="menuitem" tabIndex={-1} aria-disabled={off || undefined} onClick={(e) => {
             if (off) return;
             m.hide(e.detail === 0);
             onPin(!bot.pinned);
           }}>
             <span className="txt">{bot.pinned ? B.unpin : B.pin}{off && <small>{B.pinsFull(maxPins)}</small>}</span>
-          </button>
+          </button>}
           {move && <>
             <button type="button" className="mi" role="menuitem" tabIndex={-1} aria-expanded={moving} onClick={() => setMoving(!moving)}>
               <span className="txt">{B.moveToFolder}</span><Chevron to="right" />
@@ -146,6 +154,12 @@ export function BotItem({ bot, current, tile = false, pinnable = true, pinsFull,
               </div>
             )}
           </>}
+          {onSettings && <button type="button" className="mi" role="menuitem" tabIndex={-1} onClick={() => {
+            m.hide();
+            onSettings();
+          }}>
+            <span className="txt">{B.settings}</span>
+          </button>}
         </div>
       )}
     </li>
@@ -159,11 +173,11 @@ export function BotItem({ bot, current, tile = false, pinnable = true, pinsFull,
  *  one knows whose a chat is). `hidden`: how many bot chats Default's row leaves out. `onFolder`: one change of the folders;
  *  it answers the new list, or throws what Rust refused (nothing is moved until it answers). `closed`: the folders folded
  *  away ("" is Unassigned). The folders are on All only: Unread and a search stay flat. */
-export function BotList({ bots, current, tab, maxPins = 3, unsafe, hidden = 0, broken = [], failed = false, loading = false, found, folders = [], closed = [], onFold, onFolder, onTab, onOpen, onPin, onRetry }: {
+export function BotList({ bots, current, tab, maxPins = 3, unsafe, hidden = 0, broken = [], failed = false, loading = false, found, folders = [], closed = [], onFold, onFolder, onTab, onOpen, onPin, onSettings, onRetry }: {
   bots: BotRowData[]; current: string | null; tab: BotTab; maxPins?: number; unsafe?: BotFile; hidden?: number; broken?: string[]; failed?: boolean; loading?: boolean;
   found?: { bots: BotRowData[]; chats: ReactNode };
   folders?: Folder[]; closed?: string[]; onFold?: (folder: string, closed: boolean) => void; onFolder?: (edit: FolderEdit) => Promise<Folder[]>;
-  onTab: (tab: BotTab) => void; onOpen: (id: string) => void; onPin: (id: string, pinned: boolean) => void; onRetry: () => void;
+  onTab: (tab: BotTab) => void; onOpen: (id: string) => void; onPin: (id: string, pinned: boolean) => void; onSettings?: (id: string) => void; onRetry: () => void;
 }) {
   const panel = useId();
   const root = useRef<HTMLDivElement>(null);
@@ -212,11 +226,12 @@ export function BotList({ bots, current, tab, maxPins = 3, unsafe, hidden = 0, b
   /** `inFolders`: a row of the All tab, which can be moved and dragged */
   const item = (b: BotRowData, tile = false, inFolders = false) => (
     <BotItem key={b.id} bot={b} tile={tile} pinnable={!only && !layoutOff} current={b.id === current} pinsFull={pins.length >= maxPins} maxPins={maxPins} onOpen={() => onOpen(b.id)}
+      onSettings={onSettings && unsafe !== "assign.json" ? () => onSettings(b.id) : undefined}
       onPin={(pinned) => {
         moved.current = { id: b.id, pinned };
         onPin(b.id, pinned);
       }}
-      {...(inFolders && canFold && {
+      {...(inFolders && canFold && !b.gone && {
         source: drag?.bot === b.id,
         onDrag: tile ? undefined : (e: ReactPointerEvent) => start(b.id, folderOf(b.id) ?? "", e),
         move: { folders, in: folderOf(b.id), onMove: (folder: string | null) => moveBot(b.id, folder), onNew: () => setNaming({ bot: b.id }) },
@@ -355,11 +370,11 @@ export const ChatOwner = ({ bot }: { bot: string }) => <span className="end bot-
 
 /** Inside the chat's <header>: whose chat this is and its Chats panel. `onBack`: the narrow window's way back to the list. */
 export const BotHead = ({ bot, onBack, ...panel }: {
-  bot: Pick<BotRowData, "name" | "role" | "colour" | "needs">; onBack?: () => void;
+  bot: Pick<BotRowData, "name" | "role" | "colour" | "needs" | "working">; onBack?: () => void;
 } & Omit<Parameters<typeof ChatsPanel>[0], "bot">) => (
   <>
     {onBack && <BackButton onBack={onBack} />}
-    <span className="bot-who"><BotAvatar role={bot.role} colour={bot.colour} size={24} needs={bot.needs} /><b>{bot.name}</b>{bot.role && <span className="bot-tag">{bot.role}</span>}</span>
+    <span className="bot-who"><BotAvatar role={bot.role} colour={bot.colour} size={24} needs={bot.needs} working={bot.working} /><b>{bot.name}</b>{bot.role && <span className="bot-tag">{bot.role}</span>}</span>
     <ChatsPanel bot={bot.name} {...panel} />
   </>
 );

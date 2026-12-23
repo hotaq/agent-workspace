@@ -22,7 +22,7 @@ Owner's words (2026-12-23): "ให้บอตทุกตัวมีโฟล
 4. **Made at the first chat that needs it**, not when the bot is saved. Opening the app is not a use: the chat Default opens at start-up makes no folder of its own and starts nothing in it (no folder process, no MCP server) until the owner sends the first message. An MCP server is a program that runs outside the sandbox, and only its calls ask, not its start.
 5. **Renaming a bot does not move its folder.** Its chats are tied to the path.
 6. **Deleting a bot keeps the folder and its files.** The delete box says so and names the folder. This is today's rule for work folders.
-7. **A bot reaches no more than a folder chat reaches today.** No wider access, no shared folder between bots, no "whole Mac" switch. Those are separate stories. **What that means today:** a Codex folder chat writes only in its folder, but it can read most files on the Mac without asking (S10, security rule 1): other projects and other bots' folders too. Not readable: the protected names in the home folder, the app's data and `.env` files in the chat's folder. macOS still guards Documents, Desktop and Downloads. A Claude chat reads only its own folder. With this story every Codex bot gets that reach without the owner choosing a folder, so the owner must accept it before PR 1 merges.
+7. **A bot reaches no more than a folder chat reaches today.** No wider access, no shared folder between bots, no "whole Mac" switch. Those are separate stories. **What that means today:** a Codex folder chat writes only in its folder, but it can read most files on the Mac without asking (S10, security rule 1): other projects and other bots' folders too. Not readable: the protected names in the home folder, the app's data and `.env` files in the chat's folder. macOS still guards Documents, Desktop and Downloads. A Claude chat reads only its own folder. With this story every Codex bot gets that reach without the owner choosing a folder, and the owner accepted that on 2026-12-23. The screen and the change log say it plainly.
 8. **"Last used folder" never means a bot's own folder.** `last_folder()` takes the newest folder of any chat, so without this Default would walk into a bot's folder, and read what that bot wrote while it has the owner's MCP servers. It is skipped by place, not only by the list: `~/Thoth/Bots`, anything in it and any folder above it.
 9. **The record is a file of its own**, `bots/homes.json` (version, bot id to full path), under the same lock as the other bot stores. A new key in `bots.json` would make an older app refuse the whole file, and every bot chat would lose its bot.
 10. **One engine per folder stays (S17)** for a bot's own folder too. The second engine's chat has no folder and says why. Sharing is a separate PR, after Security's conditions for it are met.
@@ -54,7 +54,7 @@ Owner's words (2026-12-23): "ให้บอตทุกตัวมีโฟล
 - [ ] A bot's own folder is held by one engine at a time (decision 10). A chat with the other engine starts with no folder and says why in one line.
 
 ### Screen
-- [ ] It follows `docs/design/S35-bot-folder/README.md` (branch `uxui/s35-bot-folder`, 9804fa44), once the owner has approved its pictures.
+- [ ] It follows `docs/design/S35-bot-folder/README.md` (branch `uxui/s35-bot-folder`, 9804fa44), whose mock pictures of Bot settings, New bot and the delete box the owner approved on 2026-12-23, and its later changes for the chat wording and Default.
 - [ ] Rust gives the screen the path of each bot's own folder once it is made, and for a new chat either "this is the bot's own" or one fixed reason. The reasons are the four in the spec and a fifth, for `homes.json` that cannot be read: `Thoth couldn’t read its list of bot folders.` Never a raw error.
 - [ ] Bot settings shows the bot's own folder by default, with one way to choose a project folder and one way back. Few, quiet buttons.
 - [ ] The New bot page says in one line where the bot keeps its files.
@@ -71,10 +71,10 @@ Owner's words (2026-12-23): "ให้บอตทุกตัวมีโฟล
 ## Questions for review
 
 1. **Security:** may both engines share a bot's own folder? Answered: not yet, see decision 10.
-2. **Security:** editing files and running commands without asking, for bots that are text only today? Answered: yes, after I84 and once the owner accepts what a Codex bot can read (decision 7). The cached web search needs nothing more. Default is fine under the conditions above.
-3. **UX/UI:** answered, see the design spec. The owner's view of the pictures is pending.
+2. **Security:** editing files and running commands without asking, for bots that are text only today? Answered: yes, after I84 and the owner accepted what a Codex bot can read (decision 7). The cached web search needs nothing more. Default is fine under the conditions above.
+3. **UX/UI:** answered, see the design spec. The owner approved the mock pictures of Bot settings, New bot and the delete box on 2026-12-23.
 4. **Dev 2:** answered, see decisions 4, 8 and 9.
-5. **Owner:** may every Codex bot read files outside its own folder without asking (decision 7)? Open. Blocks the merge of PR 1.
+5. **Owner:** may every Codex bot read files outside its own folder without asking (decision 7)? Answered 2026-12-23: yes, the same as today's folder chats.
 
 ## Out of scope
 
@@ -115,3 +115,4 @@ Owner's words (2026-12-23): "ให้บอตทุกตัวมีโฟล
 - 2026-12-23: Dev 2 read the story against the code. Added: `homes.json`, the debug root, bot folders skipped as last used folder, Default moved to PR 2.
 - 2026-12-23: UX/UI's spec and mock pictures are in. Added a fifth reason for a chat with no folder.
 - 2026-12-23: Security read the story against the code. B1 to B12 are in the decisions and criteria, F1 to F6 in Follow-ups. Default no longer makes its folder at start-up.
+- 2026-12-23: the owner accepted that Codex bots can read outside their folder, and approved the mock pictures.

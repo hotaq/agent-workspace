@@ -16,7 +16,7 @@ const ITEMS: RunItem[] = [
   { ref: "i4", kind: "note", id: "n-2", folder: "Study", title: "Plan", text: "Read.", chars: 5, rev: "r" },
 ];
 const BEFORE: LinksData = { engine: "codex", items: ITEMS, over: 0, otherEngine: 0, result: null };
-const AFTER: LinksData = { ...BEFORE, result: { at: Date.now(), gone: 0, read: 4, items: ITEMS, over: 0, otherEngine: 0, cards: [{ kind: "conflict", refs: ["i1", "i3"], why: "They disagree.", draft: null }] } };
+const AFTER: LinksData = { ...BEFORE, result: { at: Date.now(), gone: [], read: 4, items: ITEMS, over: 0, otherEngine: 0, cards: [{ kind: "conflict", refs: ["i1", "i3"], why: "They disagree.", draft: null }] } };
 
 let root: Root;
 let host: HTMLDivElement;

@@ -122,9 +122,16 @@ pub struct Shown {
     pub items: Vec<Item>,
     pub cards: Vec<ShownCard>,
     /// Suggestions (not related links) that are no longer among `cards`: an item of theirs changed or was deleted
-    pub gone: usize,
+    pub gone: Vec<Gone>,
     pub over: usize,
     pub other_engine: usize,
+}
+
+/// A suggestion that no longer holds, by what names it and no text: the screen takes off the ones it dismissed
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Gone {
+    pub kind: Kind,
+    pub refs: Vec<String>,
 }
 
 /// A card and what its buttons may do now
@@ -169,10 +176,10 @@ fn current(from: &Stores, engine: &str, now: &Run, last: Last) -> (Vec<Item>, Ve
 
 fn shown(from: &Stores, engine: &str, now: &Run, last: Last) -> Shown {
     let (at, ran) = (last.at, last.run.clone());
-    let suggestions = |cards: &[Card]| cards.iter().filter(|c| c.kind != Kind::Related).count();
-    let had = suggestions(&last.cards);
+    let had = last.cards.iter().filter(|c| c.kind != Kind::Related).map(|c| Gone { kind: c.kind, refs: c.refs.clone() });
+    let mut gone: Vec<Gone> = had.collect();
     let (items, cards) = current(from, engine, now, last);
-    let gone = had - suggestions(&cards);
+    gone.retain(|g| !cards.iter().any(|c| c.kind == g.kind && c.refs == g.refs));
     let run = Run { items, ..ran.clone() };
     let cards = cards
         .into_iter()

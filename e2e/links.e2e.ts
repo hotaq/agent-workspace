@@ -1,6 +1,6 @@
 // S34: the Links map in the real built page (WebKit) with a fake Tauri, at 1200 and 420 px, with Thai and with English
-// text: words, labels and lines never meet, a label opens both full texts, nothing moves on a filter or a dismiss, and 200
-// items draw and scroll. Sample data only.
+// text: words, labels and lines never meet at 4, 18 and 200 items, a label opens both full texts, pointing lights without
+// moving anything, nothing moves on a filter or a dismiss, and 200 items draw and scroll. Sample data only.
 import { expect, test, type Page } from "@playwright/test";
 import { fakeTauri, settle } from "./fake-tauri.ts";
 
@@ -38,7 +38,22 @@ function data(t: string[]) {
   const items = [memory("i1", t[0]), memory("i2", t[1]), memory("i3", t[2], { bot: "rev" }), memory("i4", t[3], { bot: "rev" }), note("i5", "Project", t[4]), note("i6", "Study", t[5]), memory("i7", t[6]), note("i8", "", t[7])];
   const card = (kind: string, refs: string[], draft: string | null = null) => ({ kind, refs, why: t[8], draft });
   const cards = [card("conflict", ["i1", "i2"]), card("duplicate", ["i3", "i4"]), card("idea", ["i5", "i6", "i8"], t[8]), card("stale", ["i7", "i5"]), card("related", ["i4", "i7"])];
-  return { engine: "codex", items, over: 0, otherEngine: 0, result: { at: Date.now(), read: items.length, items, cards, over: 0, otherEngine: 0, gone: 0 } };
+  return { engine: "codex", items, over: 0, otherEngine: 0, result: { at: Date.now(), read: items.length, items, cards, over: 0, otherEngine: 0, gone: [] } };
+}
+
+/** the first 4 of them: two pairs, so that every line is a short one */
+function few(t: string[]) {
+  const all = data(t), items = all.items.slice(0, 4);
+  return { ...all, items, result: { ...all.result, read: 4, items, cards: all.result.cards.slice(0, 2) } };
+}
+
+/** 18 items with more long lines than are drawn at rest, so that they are named at their ends */
+function some(t: string[]) {
+  const items = Array.from({ length: 18 }, (_, n) =>
+    n % 3 === 2 ? note(`i${n + 1}`, "Study", t[n % t.length]) : memory(`i${n + 1}`, t[n % t.length], n % 3 ? { bot: "rev" } : "all"));
+  const card = (kind: string, ...refs: number[]) => ({ kind, refs: refs.map((n) => `i${n}`), why: t[8], draft: kind === "idea" ? t[8] : null });
+  const cards = [card("conflict", 1, 2), card("conflict", 4, 8), card("duplicate", 7, 3), card("stale", 10, 6), card("duplicate", 13, 17), card("idea", 9, 12), card("related", 5, 15)];
+  return { engine: "codex", items, over: 0, otherEngine: 0, result: { at: Date.now(), read: items.length, items, cards, over: 0, otherEngine: 0, gone: [] } };
 }
 
 /** 200 items over 4 places, with as many cards as a run may return: 30, all to decide */
@@ -50,7 +65,7 @@ function big(t: string[]) {
   const cards = [
     ...Array.from({ length: 30 }, (_, n) => ({ kind: n < 3 ? "conflict" : n < 17 ? "duplicate" : n < 26 ? "stale" : "idea", refs: [ref(n * 13), ref(n * 13 + 5)], why: "Both are about the same work", draft: n < 26 ? null : `Draft ${n}` })),
   ];
-  return { engine: "codex", items, over: 40, otherEngine: 0, result: { at: Date.now(), read: items.length, items, cards, over: 40, otherEngine: 0, gone: 0 } };
+  return { engine: "codex", items, over: 40, otherEngine: 0, result: { at: Date.now(), read: items.length, items, cards, over: 40, otherEngine: 0, gone: [] } };
 }
 
 async function open(page: Page, width: number) {
@@ -67,7 +82,7 @@ async function open(page: Page, width: number) {
 /** What is wrong with the map as drawn: words or labels that meet or stick out of the map, and lines over words */
 const wrong = (page: Page) => page.evaluate(() => {
   const map = document.querySelector(".lk-map")!;
-  const boxes = [...map.querySelectorAll<HTMLElement>(".lk-it > span, .lk-col h3 > span, .lk-dust small, .lk-chip")]
+  const boxes = [...map.querySelectorAll<HTMLElement>(".lk-w, .lk-col h3 > span, .lk-dust small, .lk-chip")]
     .map((el) => ({ text: `${el.className || el.tagName} ${el.textContent}`, box: el.getBoundingClientRect() }));
   const edge = map.getBoundingClientRect();
   const out: string[] = [];
@@ -78,13 +93,14 @@ const wrong = (page: Page) => page.evaluate(() => {
     }
   });
   // the words as painted, line by line, cut to what their box shows
-  const words = [...map.querySelectorAll<HTMLElement>(".lk-it > span, .lk-col h3 > span, .lk-dust small")].flatMap((el) => {
+  const words = [...map.querySelectorAll<HTMLElement>(".lk-w, .lk-col h3 > span, .lk-dust small")].flatMap((el) => {
     const range = document.createRange();
     range.selectNodeContents(el);
     const box = el.getBoundingClientRect();
     return [...range.getClientRects()].filter((r) => r.top < box.bottom - 1).map((r) => ({ r, text: el.textContent }));
   });
-  for (const path of map.querySelectorAll<SVGPathElement>(".lk-threads path")) {
+  // the lines that show only while lit must be clear of words too
+  for (const path of map.querySelectorAll<SVGPathElement>(".lk-threads path[data-type]")) {
     const from = path.ownerSVGElement!.getBoundingClientRect(), length = path.getTotalLength();
     for (let at = 0; at <= length; at += 3) {
       const point = path.getPointAtLength(at), x = point.x + from.x, y = point.y + from.y;
@@ -95,6 +111,11 @@ const wrong = (page: Page) => page.evaluate(() => {
   return out;
 });
 
+/** one per suggestion: of its two labels, the one the keyboard stops at */
+const stops = (page: Page) => page.locator("section.links .lk-chip:not([tabindex])");
+const places = (page: Page) => page.evaluate(() => [...document.querySelectorAll<HTMLElement>(".lk-it, .lk-chip, .lk-threads path")]
+  .map((el) => el.getAttribute("d") ?? `${el.textContent} ${el.offsetLeft},${el.offsetTop}`));
+
 const noSideScroll = async (page: Page, width: number) => expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
 
 for (const width of [1200, 420]) {
@@ -102,7 +123,7 @@ for (const width of [1200, 420]) {
     test(`at ${width} with ${language} text words and labels stay apart, and each label opens both full texts`, async ({ page }) => {
       await open(page, width);
       await settle(page, "links_view", true, data(texts));
-      const chips = page.locator("section.links .lk-chip");
+      const chips = stops(page);
       await expect(chips).toHaveCount(4);
       if (SHOTS) await page.screenshot({ path: `${SHOTS}/s34-links-${width}-${language}-map.png` });
       expect(await wrong(page)).toEqual([]);
@@ -130,12 +151,32 @@ for (const width of [1200, 420]) {
     });
   }
 
+  for (const [items, set, suggestions] of [[4, few, 2], [18, some, 6]] as const) {
+    test(`at ${width} with ${items} items words and labels stay apart, and pointing lights without moving anything`, async ({ page }) => {
+      await open(page, width);
+      await settle(page, "links_view", true, set(WORDS.thai));
+      await expect(stops(page)).toHaveCount(suggestions);
+      expect(await wrong(page)).toEqual([]);
+      await noSideScroll(page, width);
+      if (SHOTS) await page.screenshot({ path: `${SHOTS}/s34-links-${width}-${items}.png` });
+      const before = await places(page);
+      await stops(page).first().hover();
+      await expect(page.locator("section.links .lk-back[data-lit]")).toHaveCount(1);
+      await expect(page.locator("section.links .lk-it[data-on]")).toHaveCount(2);
+      expect(await places(page)).toEqual(before);
+      if (SHOTS) {
+        await page.waitForTimeout(400); // the others fade first
+        await page.screenshot({ path: `${SHOTS}/s34-links-${width}-${items}-lit.png` });
+      }
+    });
+  }
+
   test(`at ${width} 200 items are all there with their words, and the map draws and scrolls`, async ({ page }) => {
     await open(page, width);
     const set = big(WORDS.english);
     const start = Date.now();
     await settle(page, "links_view", true, set);
-    await expect(page.locator("section.links .lk-chip")).toHaveCount(30);
+    await expect(stops(page)).toHaveCount(30);
     console.log(`links: 200 items on screen at ${width} px in ${Date.now() - start} ms`);
     // an item with a link shows its words, the rest are dots; four drafts besides
     const linked = new Set(set.result.cards.flatMap((c) => c.refs)).size;
@@ -169,27 +210,27 @@ for (const width of [1200, 420]) {
   test(`at ${width} a filter, Dismiss and Undo move no item`, async ({ page }) => {
     await open(page, width);
     await settle(page, "links_view", true, data(WORDS.english));
-    await expect(page.locator("section.links .lk-chip")).toHaveCount(4);
-    const places = () => page.evaluate(() => [...document.querySelectorAll<HTMLElement>(".lk-it")].map((el) => `${el.dataset.ref} ${el.offsetLeft},${el.offsetTop}`));
-    const before = await places();
+    await expect(stops(page)).toHaveCount(4);
+    const items = () => page.evaluate(() => [...document.querySelectorAll<HTMLElement>(".lk-it")].map((el) => `${el.dataset.ref} ${el.offsetLeft},${el.offsetTop}`));
+    const before = await items();
     await page.locator("section.links [role=tab]", { hasText: "Conflict" }).click();
-    await expect(page.locator("section.links .lk-chip")).toHaveCount(1);
-    expect(await places()).toEqual(before);
-    await page.locator("section.links .lk-chip").click();
+    await expect(stops(page)).toHaveCount(1);
+    expect(await items()).toEqual(before);
+    await stops(page).click();
     await page.getByRole("button", { name: "Dismiss, keep both" }).click();
     await expect(page.getByRole("button", { name: "Undo" })).toBeFocused();
-    expect(await places()).toEqual(before);
+    expect(await items()).toEqual(before);
     if (SHOTS) await page.screenshot({ path: `${SHOTS}/s34-links-${width}-dismissed.png` });
     await page.getByRole("button", { name: "Undo" }).click();
-    await expect(page.locator("section.links .lk-chip")).toBeFocused();
-    expect(await places()).toEqual(before);
+    await expect(stops(page)).toBeFocused();
+    expect(await items()).toEqual(before);
   });
 }
 
 test("Open note goes to that note on the Notes page", async ({ page }) => {
   await open(page, 1200);
   await settle(page, "links_view", true, data(WORDS.english));
-  await page.locator('section.links .lk-chip[data-type="stale"]').click(); // the pair with that note
+  await page.locator('section.links .lk-chip[data-type="stale"]:not([tabindex])').click(); // the pair with that note
   await page.getByRole("button", { name: `Open note: ${WORDS.english[4]}` }).click();
   const bot = { agent: "default", label: "Default" };
   const item = { id: "note-i5", folder: "Project", title: WORDS.english[4], tags: [], size: 4, rev: "r1", shared: false, flagged: false, seenBy: [] };

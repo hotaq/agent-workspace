@@ -25,7 +25,12 @@ const LINKS: ItemLink[] = [
 const RUN = { engine: "Codex", counts: { memories: 2, notes: 2, reads: 4 }, onFind: () => {} } as const;
 const LAST = { when: "today 9:42" };
 const FULL: LinksLookProps = { ...RUN, items: ITEMS, links: LINKS, last: LAST };
-const chip = (id: string) => $(`[data-chip="${id}"]`)!;
+/** a suggestion's stop for the keyboard: of its two labels, the one that is not left out of Tab */
+const chip = (id: string) => $(`[data-chip="${id}"]:not([tabindex])`)!;
+const stops = () => $$(".lk-chip:not([tabindex])");
+const press = (el: Element | null, type: string, pointerType = "mouse") => act(async () => {
+  el!.dispatchEvent(Object.assign(new MouseEvent(type, { bubbles: true }), { pointerType }));
+});
 const CARDS = LINKS.filter((l) => l.kind !== "related").map((l) => l.id);
 /** dismiss and undo as the screen does them */
 function Dismissing() {
@@ -88,7 +93,7 @@ describe("states", () => {
     await show({ ...FULL, error, onRetry: () => {} });
     expect($("[role=alert]")!.textContent).toContain("Codex didn’t finish.The request timed out. Nothing was changed. The suggestions below are from the last run.");
     expect($(".lk-meta")!.textContent).toContain("Last run failed 10:05 · last good run 9:42");
-    expect($$(".lk-chip")).toHaveLength(4);
+    expect(stops()).toHaveLength(4);
     expect($(".lk-find")).toBeNull();
     await show({ ...RUN, error });
     expect($("[role=alert] p")!.textContent).toBe("The request timed out. Nothing was changed.");
@@ -98,7 +103,7 @@ describe("states", () => {
     const onReread = vi.fn();
     await show({ ...FULL, reread: true, onReread });
     expect($("[role=alert]")!.textContent).toBe("Couldn’t read your memories and notes again.This map may be out of date. Nothing was changed.Try again");
-    expect($$(".lk-chip")).toHaveLength(4);
+    expect(stops()).toHaveLength(4);
     expect($(".lk-find")).not.toBeNull();
     await click($("[role=alert] button"));
     expect(onReread).toHaveBeenCalledOnce();
@@ -115,7 +120,10 @@ describe("states", () => {
     expect($("p.sr")!.textContent).toBe("Your items changed");
     expect(host.textContent).not.toContain("No links found");
     await show({ ...FULL, gone: 2 });
-    expect($(".lk-notes")!.textContent).toContain("2 suggestions are gone because their text changed after the last run.");
+    expect($(".lk-notes")!.textContent).toContain("2 suggestions are gone because their items changed or were deleted after the last run.");
+    // no suggestion and nothing gone: another item being edited or deleted says nothing
+    await show({ ...RUN, items: ITEMS, links: [], last: { ...LAST, items: 6 }, gone: 0 });
+    expect($(".lk-msg h3")!.textContent).toBe("No links found");
   });
   test("filters that leave nothing say so and can be cleared, and no item moves", async () => {
     const onFilter = vi.fn();
@@ -131,7 +139,7 @@ describe("the map", () => {
   test("three columns by who can read, every item with its words", async () => {
     await show(FULL);
     expect($$(".lk-col h3").map((h) => h.textContent)).toEqual(["All chats", "Code review", "Ideas, not saved", "Notes · Study"]);
-    expect($$(".lk-it").map((i) => i.textContent)).toEqual(["Always run the tests.", "Run the tests first.", "A new memory.", "Plan", "Papers"]);
+    expect($$(".lk-w").map((i) => i.textContent)).toEqual(["Always run the tests.", "Run the tests first.", "A new memory.", "Plan", "Papers"]);
     expect($('[data-ref="i2"] [role=img]')!.getAttribute("aria-label")).toBe("Memory, from file or web");
   });
   test("above 24 items one without a link is a dot", async () => {
@@ -140,13 +148,50 @@ describe("the map", () => {
     expect($$(".lk-it")).toHaveLength(2);
     expect($(".lk-dust small")!.textContent).toBe("28 more with no links");
   });
-  test("every suggestion has a label on its line that names it and both items; a related link has none", async () => {
+  // no sizes here, so no line has a place for its label: every suggestion is named at both its ends
+  test("every suggestion is named at its ends, with where the other one is; one stop each; a related link has none", async () => {
     await show(FULL);
-    expect($$(".lk-chip").map((c) => c.textContent).sort()).toEqual(["Conflict", "Duplicate", "Idea", "Stale"]);
+    expect(stops()).toHaveLength(4);
+    expect($$(".lk-chip").map((c) => c.textContent).sort()).toEqual([
+      "Conflict with All chats", "Conflict with Notes · Study", "Duplicate with All chats", "Duplicate with Code review",
+      "Idea from 2 items", "Idea used in a draft", "Idea used in a draft", "Stale newer in Notes · Study", "Stale older in Code review",
+    ].map((t) => t.replaceAll(" · ", "\u00a0·\u00a0")));
+    // the second label of a suggestion is for the eye and the pointer only
+    expect($$(".lk-chips li[aria-hidden] .lk-chip").map((c) => c.tabIndex)).toEqual([-1, -1, -1, -1, -1]);
     expect(chip("dup").getAttribute("aria-label")).toBe("Duplicate: Run the tests first. and Always run the tests.");
     expect(chip("idea").getAttribute("aria-label")).toBe("Idea: A new memory.");
     expect($$('.lk-threads path[data-link="rel"]')).toHaveLength(1);
     expect($('.lk-threads path[data-link="idea"]')!.getAttribute("d")!.match(/M/g)).toHaveLength(2);
+  });
+  test("the end of a suggestion used last is the one the focus returns to", async () => {
+    await show(FULL);
+    const other = $('[data-chip="dup"][tabindex]')!, at = other.dataset.at;
+    await click(other);
+    await key($(".lk-slip")!, { key: "Escape" });
+    expect(chip("dup").dataset.at).toBe(at);
+    expect(document.activeElement).toBe(chip("dup"));
+  });
+  test("pointing lights a suggestion and its two items; pressing a linked item keeps its links lit", async () => {
+    await show(FULL);
+    const lit = () => ({ items: $$(".lk-it[data-on]").map((i) => i.dataset.ref).sort(), dimmed: $(".lk-back")!.hasAttribute("data-lit") });
+    const off = { items: [], dimmed: false };
+    expect(lit()).toEqual(off);
+    await press(chip("con"), "pointerover");
+    expect(lit()).toEqual({ items: ["i2", "i3"], dimmed: true });
+    await press($(".lk-col h3"), "pointerover");
+    expect(lit()).toEqual(off);
+    await press(chip("con"), "pointerover", "touch"); // a finger does not hover
+    expect(lit()).toEqual(off);
+    const item = () => $('[data-ref="i2"] button')!;
+    expect(item().getAttribute("aria-description")).toBe("Duplicate, Conflict");
+    await click(item());
+    expect(item().getAttribute("aria-pressed")).toBe("true");
+    expect(lit()).toEqual({ items: ["i1", "i2", "i3"], dimmed: true });
+    await click(item());
+    expect(lit()).toEqual(off);
+    await click(item());
+    await click($(".lk-map")); // a tap on empty space puts it out
+    expect(lit()).toEqual(off);
   });
   test("a label opens the pair with both full texts over a still map; Escape closes it and the focus goes back", async () => {
     await show(FULL);
@@ -215,7 +260,7 @@ describe("the map", () => {
     expect(tabs.map((t) => t.textContent)).toEqual(["All4", "Conflict1", "Duplicate1", "Stale1", "Ideas1"]);
     await key(tabs[0], { key: "ArrowLeft" });
     expect(document.activeElement).toBe(tabs[4]);
-    expect($$(".lk-chip").map((c) => c.textContent)).toEqual(["Idea"]);
+    expect(stops().map((c) => c.dataset.type)).toEqual(["idea"]);
     expect($$(".lk-it")).toHaveLength(5);
   });
   test("text from an item is text, never markup", async () => {

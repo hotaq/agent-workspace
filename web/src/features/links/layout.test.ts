@@ -1,11 +1,12 @@
 // S34: the map's groups, columns and lines. Made-up items.
 import { describe, expect, test } from "vitest";
-import { type Box, type Col, columns, ends, groups, pairs, route, slipAt, type Way } from "./layout.ts";
+import { apart, type Box, type Col, columns, ends, groups, pairs, route, slipAt, type Way } from "./layout.ts";
 import type { ItemLink, LinkItem } from "./LinksLook.tsx";
 
 const bot = (id: string, name: string) => ({ bot: { id, name, role: "General", colour: 8 as const } });
 const item = (ref: string, where: LinkItem["where"]): LinkItem => ({ ref, kind: typeof where === "object" && "folder" in where ? "note" : "memory", where, text: ref });
 const link = (kind: ItemLink["kind"], id: string, ...refs: string[]): ItemLink => ({ id, kind, refs });
+const way = (l: ItemLink): Way => ({ id: l.id, pairs: pairs(l), chip: l.kind === "related" ? 0 : 36 });
 
 test("an idea has a line from each item to its draft", () => {
   expect(pairs(link("idea", "x", "a", "b"))).toEqual([["a", "x"], ["b", "x"]]);
@@ -29,7 +30,7 @@ describe("groups and columns", () => {
     ]);
   });
   test("three columns, one per kind; inside a group the surest link's items come first", () => {
-    const links = [link("conflict", "c", "i8", "i7")];
+    const links = [way(link("conflict", "c", "i8", "i7"))];
     expect(refs(columns(all, links, 3))).toEqual([["i7", "i3"], ["i6", "i2", "i4", "idea"], ["i5", "i8", "i1"]]);
     expect(refs(columns(all, links, 1))).toEqual([["i7", "i3", "i6", "i2", "i4", "idea", "i5", "i8", "i1"]]);
   });
@@ -38,13 +39,25 @@ describe("groups and columns", () => {
     expect(refs(columns(of(14), [], 3)).map((col) => col.length)).toEqual([7, 7, 1]);
     expect(refs(columns(of(4), [], 3)).map((col) => col.length)).toEqual([4, 1]);
   });
+  test("items a line joins stand side by side, and no item leaves its group", () => {
+    const notes = groups(["a", "b", "c", "d"].map((r) => item(r, { folder: "A" })), [], []);
+    expect(refs(columns(notes, [way(link("duplicate", "d", "a", "d"))], 1))[0]).toEqual(["a", "d", "b", "c"]);
+  });
+  test("a line between neighbours stays; long ones are drawn while few, then each is named at its ends instead", () => {
+    const cols = [["a", "b", "c"], ["d", "e"]].map((col, c) => col.map((ref) => ({ g: `g${c}`, ref })));
+    const near = way(link("duplicate", "near", "a", "b"));
+    const far = [["a", "d"], ["a", "e"], ["b", "d"], ["b", "e"]].map(([x, y], i) => way(link("conflict", `far${i}`, x, y)));
+    const rel = way(link("related", "rel", "c", "e"));
+    expect([...apart(cols, [near, ...far, rel])]).toEqual([]);
+    // a related line is not counted, but goes with the others once there are too many
+    expect([...apart(cols, [near, ...far, way(link("stale", "ac", "a", "c")), rel])]).toEqual(["far0", "far1", "far2", "far3", "ac", "rel"]);
+  });
 });
 
 /** three columns of 300 px: words from 80 to 220 in each, three things in each */
 const COLS: Col[] = [0, 1, 2].map((c) => ({ x: c * 300, l: c * 300 + 80, r: c * 300 + 220, blocks: [[0, 20], [30, 90], [110, 170]] }));
 const box = (c: number, y: number): Box => ({ c, g: "g", y, l: c * 300 + 74, r: c * 300 + 226 });
 const AT: Record<string, Box> = { a: box(0, 50), b: box(0, 130), c: box(1, 50), d: box(1, 130), e: box(2, 130), x: box(1, 210) };
-const way = (l: ItemLink): Way => ({ id: l.id, pairs: pairs(l), chip: l.kind !== "related" });
 
 /** points along a path of M, H, V and C */
 function points(d: string) {
@@ -100,6 +113,13 @@ describe("lines", () => {
     expect(Math.max(...points(across.d).map(([x]) => x))).toBeGreaterThan(286);
     expect(onWords(inside.d, cols)).toEqual([]);
     expect(onWords(across.d, cols)).toEqual([]);
+  });
+  test("a label with no free place says so", () => {
+    const full: Col[] = COLS.map((c) => ({ ...c, blocks: [[0, 260]] }));
+    const [tight] = route(AT, [way(link("conflict", "c", "a", "c"))], full, 900, 260);
+    expect(tight.chip!.over).toBe(false); // its gutter is free
+    const [none] = route(AT, [{ ...way(link("conflict", "c", "a", "c")), chip: 120 }], full, 900, 260);
+    expect(none.chip!.over).toBe(true);
   });
   test("an end that is not on the map is left out", () => {
     expect(route(AT, [way(link("conflict", "c", "a", "nowhere")), way(link("duplicate", "d", "a", "b"))], COLS, 900, 260).map((t) => t.id)).toEqual(["d"]);

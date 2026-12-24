@@ -88,7 +88,16 @@ export const L = {
   items: (count: number) => n(count, "item"),
   relatedNote: (count: number) => (count === 1 ? "1 related link needs no action." : `${count} related links need no action.`),
   dropped: (count: number) =>
-    count === 1 ? "1 suggestion is gone because its text changed after the last run." : `${count} suggestions are gone because their text changed after the last run.`,
+    count === 1 ? "1 suggestion is gone because its items changed or were deleted after the last run."
+      : `${count} suggestions are gone because their items changed or were deleted after the last run.`,
+  /** a label at one end of a link whose line is not drawn: where the other end is */
+  end: {
+    with: (place: string) => `with ${place}`,
+    newer: (place: string) => `newer in ${place}`,
+    older: (place: string) => `older in ${place}`,
+    inDraft: "used in a draft",
+    from: (count: number) => `from ${n(count, "item")}`,
+  },
 
   few: "Too few items to link",
   fewHow: "Links need at least 4 memories or notes. Add memories from a chat or on the Memory page, or write a note, then come back.",

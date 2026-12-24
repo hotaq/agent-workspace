@@ -7,7 +7,7 @@ const memory = (ref: string, scope: "all" | { bot: string }, text = ref): RunIte
 const note = (ref: string, folder: string, chars = 20): RunItem => ({ ref, kind: "note", id: `n-${ref}`, folder, title: ref, text: "words", chars, rev: "r" });
 const ITEMS: RunItem[] = [memory("i1", "all"), memory("i2", { bot: "review" }), note("i3", "Study", 1475), note("i4", "", 1000), memory("i5", { bot: "gone" })];
 const data = (more?: Partial<LinksData>): LinksData => ({ engine: "codex", items: ITEMS, over: 0, otherEngine: 2, result: null, ...more });
-const result = (more?: Partial<NonNullable<LinksData["result"]>>) => ({ at: Date.now(), gone: 0, read: ITEMS.length, items: ITEMS, over: 0, otherEngine: 0, cards: [{ kind: "conflict" as const, refs: ["i2", "i1"], why: "They disagree.", draft: null }, { kind: "related" as const, refs: ["i3", "i4"], why: "", draft: null }], ...more });
+const result = (more?: Partial<NonNullable<LinksData["result"]>>) => ({ at: Date.now(), gone: [] as { kind: "conflict" | "duplicate" | "stale" | "idea"; refs: string[] }[], read: ITEMS.length, items: ITEMS, over: 0, otherEngine: 0, cards: [{ kind: "conflict" as const, refs: ["i2", "i1"], why: "They disagree.", draft: null }, { kind: "related" as const, refs: ["i3", "i4"], why: "", draft: null }], ...more });
 const UI: Ui = { running: false, dismissed: new Set(), filter: { bot: null, scope: "both" } };
 
 describe("view", () => {
@@ -40,8 +40,13 @@ describe("view", () => {
     expect(v.gone).toBe(0); // dismissed is not gone
   });
   test("how many suggestions went with their items is Rust's count, and none while a run reads", () => {
-    expect(view(data({ result: result({ gone: 2 }) }), UI, BOTS).gone).toBe(2);
-    expect(view(data({ result: result({ gone: 2 }) }), { ...UI, running: true }, BOTS).gone).toBe(0);
+    const gone = result({ gone: [{ kind: "stale", refs: ["i5", "i1"] }, { kind: "conflict", refs: ["i3", "i1"] }] });
+    expect(view(data({ result: gone }), UI, BOTS).gone).toBe(2);
+    // one that was dismissed before its item changed is not counted
+    expect(view(data({ result: gone }), { ...UI, dismissed: new Set(["stale:i1,i5"]) }, BOTS).gone).toBe(1);
+    expect(view(data({ result: gone }), { ...UI, running: true }, BOTS).gone).toBe(0);
+    // a run that suggested nothing has nothing to miss, whatever was edited since
+    expect(view(data({ result: result({ items: ITEMS.slice(1), cards: [], gone: [] }) }), UI, BOTS).gone).toBe(0);
   });
   test("filters keep the links with such an item and every item on the map; only bots with a memory are offered", () => {
     const of = (filter: Ui["filter"]) => view(data({ result: result() }), { ...UI, filter }, BOTS);

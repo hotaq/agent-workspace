@@ -362,12 +362,33 @@ fn the_last_good_run_stays_until_its_items_change() {
     // the note is deleted: it and its card are gone, the other card stays
     lab.vault.delete(&note).unwrap();
     let shown = links.view(&lab.stores(), "codex").result.unwrap();
-    assert_eq!((shown.read, shown.items.len(), shown.cards.len(), shown.gone), (4, 3, 1, 0)); // a related link is no suggestion
+    assert_eq!((shown.read, shown.items.len(), shown.cards.len(), shown.gone.len()), (4, 3, 1, 0)); // a related link is no suggestion
 
     // a memory of the conflict is edited: that suggestion is gone, and counted
     lab.owner.edit(&Scope::All, &one.id, "ONE, edited").unwrap();
     let shown = links.view(&lab.stores(), "codex").result.unwrap();
-    assert_eq!((shown.cards.len(), shown.gone), (0, 1));
+    assert_eq!((shown.cards.len(), shown.gone.len()), (0, 1));
+}
+
+#[test]
+fn only_the_suggestion_whose_item_changed_is_gone_and_it_carries_no_text() {
+    use super::session::Links;
+    let lab = Lab::new();
+    let one = lab.owner.add(&Scope::All, "ONE likes short replies").unwrap();
+    for text in ["TWO wants long replies", "THREE", "FOUR", "FIVE"] {
+        lab.owner.add(&Scope::All, text).unwrap();
+    }
+    let links = Links::default();
+    let run = lab.run();
+    let pair = |kind: &str, a: &str, b: &str| link(kind, &[&of(&run, a), &of(&run, b)], None);
+    let reply = json!({ "links": [pair("conflict", "ONE", "TWO"), pair("duplicate", "THREE", "FOUR"), pair("stale", "FOUR", "FIVE"), pair("related", "ONE", "FIVE")] }).to_string();
+    links.run(&lab.stores(), "codex", |_| Ok(reply)).unwrap();
+
+    lab.owner.edit(&Scope::All, &one.id, "ONE, edited").unwrap();
+    let shown = links.view(&lab.stores(), "codex").result.unwrap();
+    assert_eq!(shown.cards.len(), 2); // the related link of ONE went too, and is not counted
+    let gone = json!([{ "kind": "conflict", "refs": [of(&run, "ONE"), of(&run, "TWO")] }]);
+    assert_eq!(serde_json::to_value(&shown.gone).unwrap(), gone);
 }
 
 #[test]

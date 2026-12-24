@@ -11,7 +11,7 @@ export type RunCard = { kind: LinkKind; refs: string[]; why: string; draft: stri
 /** The last good run. Cards whose items changed since are already left out by Rust. */
 export type LinksResult = { at: number; read: number; items: RunItem[]; cards: RunCard[]; over: number; otherEngine: number;
   /** suggestions (not related links) left out because an item of theirs changed or was deleted since the run */
-  gone: number };
+  gone: Pick<RunCard, "kind" | "refs">[] };
 /** `links_view` and `links_run`. `items`, `over`, `otherEngine`: what a run would read now */
 export type LinksData = { engine: "codex" | "claude"; items: RunItem[]; over: number; otherEngine: number; result: LinksResult | null };
 export type BotName = { id: string; name: string; role: string; color: number };
@@ -30,8 +30,9 @@ function toItem(i: RunItem, bots: Map<string, LinkBot>): LinkItem {
 }
 
 /** A card's id is its kind and its refs, sorted: the same pair and type is one card */
+const idOf = (c: Pick<RunCard, "kind" | "refs">) => `${c.kind}:${[...c.refs].sort().join(",")}`;
 export const toLinks = (cards: RunCard[]): ItemLink[] =>
-  cards.map((c) => ({ id: `${c.kind}:${[...c.refs].sort().join(",")}`, kind: c.kind, refs: c.refs, why: c.why || undefined, draft: c.draft }));
+  cards.map((c) => ({ id: idOf(c), kind: c.kind, refs: c.refs, why: c.why || undefined, draft: c.draft }));
 
 export function when(at: number, now = Date.now()): string {
   const d = new Date(at);
@@ -76,7 +77,8 @@ export function view(data: LinksData, ui: Ui, botList: BotName[]): LinksLookProp
     links,
     every: all,
     dismissed: all.filter((l) => ui.dismissed.has(l.id)).map((l) => l.id),
-    gone: ui.running ? 0 : result?.gone ?? 0,
+    // one that was dismissed before its item changed is not missed
+    gone: ui.running || !result ? 0 : result.gone.filter((c) => !ui.dismissed.has(idOf(c))).length,
     reread: ui.reread,
     // only the bots that have a memory here: no choice that shows nothing
     bots: [...bots.values()].filter((b) => Object.values(items).some((i) => typeof i.where === "object" && "bot" in i.where && i.where.bot.id === b.id)),

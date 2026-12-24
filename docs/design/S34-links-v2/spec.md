@@ -66,7 +66,8 @@ A **short** line joins two neighbours in one group. Every other line is **long**
 
 - Count each pair of a link once, before any filter. So filtering and dismissing never change what is drawn.
 - Words of a label at an end: "**Conflict** with Study helper", "**Duplicate** with Notes · Work", "**Stale** newer in Notes · Work" on the old one and
-  "**Stale** older in All chats" on the new one, "**Idea** used in a draft" and "**Idea** from 5 items" on the draft. The type is never cut; the place may end in "…".
+  "**Stale** older in All chats" on the new one, "**Idea** used in a draft" and "**Idea** from 5 items" on the draft. 
+  **Neither the type nor the place is ever cut.** A long one goes on to the next line, 18 px more for each. The "·" stays with the words beside it.
 - One link whose label finds no free place on its line gets labels at both ends too, also when there are 4 or fewer.
 - Related lines: drawn in 3 columns with no filter on. In 1 column, or with a filter on, not at all. The sentence under the map says "3 related links need no action."
 
@@ -90,7 +91,7 @@ A **short** line joins two neighbours in one group. Every other line is **long**
 
 - On a line: one label, at the middle of the longest upright part or as near to it as is free. 24 px high, target 32 px, 44 px for touch.
 - **It never covers words, another label or another line.** It may stand partly out of the gutter, in the free band between two items.
-- Labels never touch: 32 px between middles, 46 px when the window is 640 px or less. Labels at an end have a row each: 32 px, 44 px when the window is 640 px or less.
+- Labels never touch: 32 px between middles, 46 px when the window is 640 px or less. Labels at an end have a row each: 32 px, 44 px when the window is 640 px or less, and 18 px more for each further line.
 - Pressing a label, at either end, or its line opens the suggestion.
 
 ### Lighting one pair
@@ -314,7 +315,7 @@ Never "Keep this one" here. Open memory goes to that item on the Memory page.
 - Focus goes to Undo, then after Undo to the card's label. The line stays until the next press or until the page is left.
 - What was deleted leaves the map; its place stays empty until the page is opened again.
 
-**Undo can't be done** (`after=edited`, `deleted`, `back`, `full`, `bot`, `part`)
+**Undo can't be done** (`after=edited`, `deleted`, `back`, `full`, `bot`)
 
 | Why | Words | Undo stays |
 | --- | --- | --- |
@@ -322,18 +323,13 @@ Never "Keep this one" here. Open memory goes to that item on the Memory page.
 | Deleted since | "Can’t undo: that memory was deleted since then. Nothing was changed." | no |
 | Already back | "Can’t undo: the deleted memory is back already. Nothing was changed." | no |
 | No room | "Couldn’t undo: All chats has no room. Nothing was changed. Make room on the Memory page, then press Undo again." | yes |
-| Its bot was deleted, nothing can come back | "Can’t undo: the bot this memory belonged to was deleted. Nothing was changed." | no |
-| Its bot was deleted, **some** came back | "Undone in part. The All chats memory is back. The bot’s memory is not, because its bot was deleted." When the suggestion does not come back: "The suggestion does not come back." | no |
+| The deleted memory was a bot's, and that bot was deleted | "Can’t undo: the bot this memory belonged to was deleted. Nothing was changed." | no |
 
-- **Undone in part:** say what is back, then what is not and why. More than one: "2 All chats memories are back." and "The bot’s 2 memories are not, because their bot was deleted."
-  Another bot's memory that came back has its bot's name: "Study helper’s memory is back." A deleted bot is "the bot": its name is gone.
-- **When it happens with today's buttons:** Edit… replaced an All chats memory and saved the new one for one bot, and that bot was deleted. The old one is back, the new one
-  went with its bot (`after=part`). No press deletes an All chats memory and a bot's memory together, so a real mix can come only with a later card.
-- The suggestion comes back only when **every** memory and note of it is there as it was. If not, its line and labels stay off the map, the line at the bottom says so,
-  and what did come back stands in its old place.
-- A new memory that the press had saved is taken away only if everything it replaced is back. If not, it stays, and the line adds "The new memory stays too." So no text is lost.
+- **Only the new memory was the deleted bot's:** Undo works as always. Edit… replaced an All chats memory and saved the new one for a bot, then that bot was deleted.
+  Every memory the press took away comes back, the suggestion comes back, and the line goes. No extra words: the new one went with its bot, as Undo would have taken it.
+- Undo brings back everything or nothing. There is no "undone in part".
 - **No Undo for that change**, in every row that says "no": what can't come back now never will. When there is an earlier change, the same line goes on with it:
-  "Before that: deleted a memory: “…”", and Undo stands beside that sentence (`after=part&earlier=1`).
+  "Before that: deleted a memory: “…”", and Undo stands beside that sentence (`after=bot&earlier=1`).
 
 **The card's memory changed before the press** (`step=lost`): nothing is written. The panel stays open, its change buttons go, and an alert
 says "This memory was edited after the run: “…”. Nothing was changed. Find links again to compare the new text." (or "deleted").
@@ -351,7 +347,9 @@ The story's rules are not changed here. The Lead decided 1 to 4 on 2026-12-24: 1
 2. The story says "Older notes were left out." The app says "The rest were left out." The app's is right, as memories can be over the limit too. Keep the app's.
 3. "The owner picks the scope, starting at the narrowest" is read as: the card's own bot is chosen at the start; with no bot on the card nothing is.
 4. Rust gives no number of dropped suggestions yet (section 2).
-5. **New.** The story's L6 says "A merge is never half undone", and Rust on main puts back all or nothing. "Undone in part" (section 10) needs both changed.
+5. **New.** Edit… of an All chats memory, saved for a bot that is deleted afterwards: Undo is to bring the old memory back (section 10). Rust on main refuses it:
+   it looks for the new memory, finds none, and says "that memory was deleted since then". A new memory that went with its deleted bot has to count as taken away already.
+   The story's "A step of a bot that was deleted can never be undone" then holds only when a memory that has to come back was that bot's.
 
 # Not checked
 

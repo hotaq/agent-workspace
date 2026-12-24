@@ -5,7 +5,7 @@ import { webkit } from "playwright";
 const page0 = new URL("index.html", import.meta.url).href, bad = [];
 const DATA = ["n=4", "n=18", "n=200", "long=1", "n=200&long=1", "only=all", "only=all&long=1", "s=fewnow", "cross=con", "cross=old&long=1", "beside=1", "tab=dup", "bot=tut&scope=note"];
 const STATES = ["never", "few&n=3", "fewnow&pressed=1", "running", "none", "review", "dismissed", "changed", "error", "errorfirst", "codex", "unread", "reread", "left", "over", "dropped"].map((s) => `s=${s}`);
-const PANELS = ["open=exam", "open=pack", "open=plan", "open=exam&part=1", "open=plan&part=1", "open=exam&step=ask&pick=a6", "open=train&beside=1&step=ask", "open=train&beside=1&step=ask&loses=unknown&moved=shown", "open=test&step=edit", "open=node&step=edit", "open=plan&step=edit", "open=node&step=lost", "open=cross&cross=con", "open=cross&cross=dup", "open=cross&cross=old", "open=cross&cross=new", "open=cross&cross=web", "open=exam&long=1", "after=1", "after=edited", "after=full", "after=bot", "after=part", "after=part&earlier=1"];
+const PANELS = ["open=exam", "open=pack", "open=plan", "open=exam&part=1", "open=plan&part=1", "open=exam&step=ask&pick=a6", "open=train&beside=1&step=ask", "open=train&beside=1&step=ask&loses=unknown&moved=shown", "open=test&step=edit", "open=node&step=edit", "open=plan&step=edit", "open=node&step=lost", "open=cross&cross=con", "open=cross&cross=dup", "open=cross&cross=old", "open=cross&cross=new", "open=cross&cross=web", "open=exam&long=1", "after=1", "after=edited", "after=full", "after=bot", "after=bot&earlier=1"];
 
 /** in the page: every pair of things that must not touch */
 function meet() {
@@ -20,6 +20,8 @@ function meet() {
   text.forEach((a, i) => text.slice(i + 1).forEach((b) => hit(a.box, b.box, 1) && out.push(`words meet: ${a.name} / ${b.name}`)));
   const chips = [...document.querySelectorAll(".chip")];
   chips.forEach((c, i) => { chips.slice(i + 1).forEach((d) => hit(R(c), R(d)) && out.push(`chips meet: ${c.textContent} / ${d.textContent}`)); text.forEach((t) => t.lines.some((l) => hit(R(c), l)) && out.push(`chip on words: ${c.textContent} / ${t.name}`)); });
+  // a label at an end is whole, and inside the room its text made for it
+  for (const c of chips) if (c.matches(".end")) { const s = R(document.querySelector(`.it[data-id="${c.dataset.at}"] .slot[data-e="${c.dataset.id}"]`)), r = R(c); if ([...c.children].flatMap((x) => [...x.getClientRects()]).some((x) => x.left < r.left || x.right > r.right || x.top < r.top || x.bottom > r.bottom) || r.top < s.top - 0.5 || r.bottom > s.bottom + 0.5) out.push(`label is cut: ${c.textContent}`); }
   const svg = document.querySelector(".threads"); if (!svg) return out;
   const o = R(svg);
   for (const p of svg.querySelectorAll("path")) {

@@ -109,7 +109,8 @@ function message() {
 const linkedEver = new Set(E.flatMap(nodes)); // by the run, whatever is filtered or dismissed: words never turn into a dot while you look
 const dust = (n) => (n ? `<div class="dust"><svg viewBox="0 0 170 ${Math.ceil(n / 17) * 10}" width="170" height="${Math.ceil(n / 17) * 10}" aria-hidden="true"><path d="${Array.from({ length: n }, (_, i) => `M${(i % 17) * 10 + 3} ${Math.floor(i / 17) * 10 + 4}h0`).join("")}"/></svg><small>${RUNNING() ? plural(n, "item") : `${n} more with no links`}</small></div>` : "");
 let K = 3, tight = new Set(), far = new Set(); // far: the links that have a label at both ends in place of a line
-/** what a label at one end says after its type: where the other end is */
+/** a label at one end: its type, then where the other end is. A "·" stays with the words beside it when the line breaks */
+const ending = (e, id) => `<b>${KIND[e.k]}</b> <span>${esc(where(e, id)).replaceAll(" · ", "&nbsp;·&nbsp;")}</span>`;
 function where(e, id) {
   if (e.k === "idea") return N[id].draft ? `from ${plural(e.ids.length, "item")}` : "used in a draft";
   return `${e.k !== "old" ? "with" : id === e.ids[0] ? "newer in" : "older in"} ${nm(N[other(e, id)].g)}`;
@@ -126,7 +127,7 @@ function map() {
   const last = {}; cols.forEach((c, i) => c.forEach((x) => { last[x.g] = i; }));
   const html = cols.map((col, c) => {
     const parts = []; for (const x of col) { if (parts.at(-1)?.g !== x.g) parts.push({ g: x.g, ids: [] }); parts.at(-1).ids.push(x.id); }
-    return `<div class="col" role="presentation">${parts.map(({ g, ids }) => { const again = cols.slice(0, c).some((o) => o.some((x) => x.g === g)); return `<section${ids.every(out) ? ' class="out"' : ""}><h3${again ? ' aria-hidden="true"' : ""}><span>${esc(nm(g))}</span></h3><ul>${ids.filter((id) => N[id]).map((id, i) => `<li class="it${i % 2 && K > 1 ? " off" : ""}${on.has(id) ? "" : " lone"}${out(id) ? " out" : ""}" data-id="${id}">${mark(N[id])}${linkedEver.has(id) ? `<button type="button" class="tx" aria-pressed="false" aria-description="${[...new Set(E.filter((e) => nodes(e).includes(id)).map((e) => KIND[e.k] ?? "Related"))].join(", ")}">` : '<span class="tx">'}<span class="w">${short(id)}</span>${E.filter((e) => e.k !== "rel" && far.has(e.id) && nodes(e).includes(id)).map((e) => `<span class="slot" data-e="${e.id}"></span>`).join("")}${linkedEver.has(id) ? "</button>" : "</span>"}</li>`).join("")}</ul>${last[g] === c ? dust(dots[g] || 0) : ""}</section>`; }).join("")}</div>`;
+    return `<div class="col" role="presentation">${parts.map(({ g, ids }) => { const again = cols.slice(0, c).some((o) => o.some((x) => x.g === g)); return `<section${ids.every(out) ? ' class="out"' : ""}><h3${again ? ' aria-hidden="true"' : ""}><span>${esc(nm(g))}</span></h3><ul>${ids.filter((id) => N[id]).map((id, i) => `<li class="it${i % 2 && K > 1 ? " off" : ""}${on.has(id) ? "" : " lone"}${out(id) ? " out" : ""}" data-id="${id}">${mark(N[id])}${linkedEver.has(id) ? `<button type="button" class="tx" aria-pressed="false" aria-description="${[...new Set(E.filter((e) => nodes(e).includes(id)).map((e) => KIND[e.k] ?? "Related"))].join(", ")}">` : '<span class="tx">'}<span class="w">${short(id)}</span>${E.filter((e) => e.k !== "rel" && far.has(e.id) && nodes(e).includes(id)).map((e) => `<span class="slot" data-e="${e.id}">${ending(e, id)}</span>`).join("")}${linkedEver.has(id) ? "</button>" : "</span>"}</li>`).join("")}</ul>${last[g] === c ? dust(dots[g] || 0) : ""}</section>`; }).join("")}</div>`;
   }).join("");
   const rel = E.filter((e) => e.k === "rel").length, notes = [rel && !RUNNING() && S.tab === "all" && !S.bot && !S.scope ? `${plural(rel, "related link needs", "related links need")} no action.` : "", ST === "dropped" ? "2 suggestions are gone because their items changed or were deleted after the last run." : ""].filter(Boolean);
   return `<div class="map${cur() ? " open" : ""}${RUNNING() ? " running" : ""}${TOTAL > WORDS ? " big" : ""}" style="--k:${cols.length}" data-k="${K}"><div class="back"${cur() ? " inert" : ""}><svg class="threads" aria-hidden="true"></svg><ul class="chips" aria-label="Suggestions"></ul><div class="cols">${html}</div></div>${cur() ? panel(cur()) : ""}</div>${notes.length ? `<div class="notes"${cur() ? " inert" : ""}>${notes.map((n) => `<p>${n}</p>`).join("")}</div>` : ""}`;
@@ -162,7 +163,7 @@ function threads() {
   row.sort((a, b) => a.c - b.c || a.y - b.y);
   // two labels of one suggestion are one stop for the keyboard and for a screen reader: the end that was used last, else the first text
   const stop = (r) => !r.id || r.id === (r.e.id === S.at?.e ? S.at.id : nodes(r.e)[0]);
-  $(".chips").innerHTML = row.map((r) => { const { e } = r; return `<li${stop(r) ? "" : ' aria-hidden="true"'}><button type="button" class="chip k-${e.k}${r.id ? " end" : ""}" data-act="open" data-id="${e.id}"${r.id ? ` data-at="${r.id}"` : ""}${stop(r) ? "" : ' tabindex="-1"'} style="left:${r.x}px;top:${r.y}px${r.id ? `;max-width:${r.w + 6}px` : ""}" aria-label="${KIND[e.k]}: ${e.k === "idea" ? short(`d-${e.id}`) : e.ids.map(short).join(" and ")}">${r.id ? `<b>${KIND[e.k]}</b><span>${esc(where(e, r.id))}</span>` : KIND[e.k]}</button></li>`; }).join("");
+  $(".chips").innerHTML = row.map((r) => { const { e } = r; return `<li${stop(r) ? "" : ' aria-hidden="true"'}><button type="button" class="chip k-${e.k}${r.id ? " end" : ""}" data-act="open" data-id="${e.id}"${r.id ? ` data-at="${r.id}"` : ""}${stop(r) ? "" : ' tabindex="-1"'} style="left:${r.x}px;top:${r.y}px${r.id ? `;max-width:${r.w + 6}px` : ""}" aria-label="${KIND[e.k]}: ${e.k === "idea" ? short(`d-${e.id}`) : e.ids.map(short).join(" and ")}">${r.id ? ending(e, r.id) : KIND[e.k]}</button></li>`; }).join("");
   place();
 }
 const chip = (id) => `.chip[data-id="${id}"]${S.at?.e === id ? `[data-at="${S.at.id}"]` : ':not([tabindex="-1"])'}`;
@@ -232,8 +233,8 @@ function effect(e, gone) {
 }
 
 // ---- after a press: one line that stays in view ----
-const U = { edited: "Can’t undo: that memory was edited since then. Nothing was changed, your edit stays.", deleted: "Can’t undo: that memory was deleted since then. Nothing was changed.", back: "Can’t undo: the deleted memory is back already. Nothing was changed.", bot: "Can’t undo: the bot this memory belonged to was deleted. Nothing was changed.", part: "Undone in part. The All chats memory is back. The bot’s memory is not, because its bot was deleted.", full: "Couldn’t undo: All chats has no room. Nothing was changed. Make room on the Memory page, then press Undo again." };
-const AFTER = P.get("after"), DEAD = { bot: "rev", part: "tut" }[AFTER]; // the bot that was deleted meanwhile
+const U = { edited: "Can’t undo: that memory was edited since then. Nothing was changed, your edit stays.", deleted: "Can’t undo: that memory was deleted since then. Nothing was changed.", back: "Can’t undo: the deleted memory is back already. Nothing was changed.", bot: "Can’t undo: the bot this memory belonged to was deleted. Nothing was changed.", full: "Couldn’t undo: All chats has no room. Nothing was changed. Make room on the Memory page, then press Undo again." };
+const AFTER = P.get("after"), DEAD = AFTER === "bot" ? "rev" : ""; // the bot that was deleted meanwhile
 if (AFTER) {
   const press = (id, gone) => { S.closed.add(id); S.gone.add(gone); return `eleted a ${id === "node" ? "stale " : ""}memory: “${short(gone)}”`; };
   if (!U[AFTER]) S.line = { say: `D${press("node", "a4")}${P.get("pin") ? ". It was pinned. The pin did not move." : ""}`, undo: 1 };
@@ -241,9 +242,8 @@ if (AFTER) {
     if (!DEAD) press("test", "r3");
     for (const id of Object.keys(N)) if (N[id].g === DEAD) S.gone.add(id);
     for (const e of E) if (e.ids.some((id) => N[id].g === DEAD)) S.closed.add(e.id);
-    const [e, gone] = DEAD === "tut" ? ["test", "r3"] : ["node", "a4"];
-    S.line = { say: U[AFTER], why: 1, undo: AFTER === "full", before: P.get("earlier") && `Before that: d${press(e, gone)}` };
-    if (S.line.before) S.hist.push({ ids: [gone], e });
+    S.line = { say: U[AFTER], why: 1, undo: AFTER === "full", before: P.get("earlier") && `Before that: d${press("node", "a4")}` };
+    if (S.line.before) S.hist.push({ ids: ["a4"], e: "node" });
   }
 }
 const line = () => (S.line ? `<div class="line${S.line.before ? " two" : ""}" role="status"><span${S.line.why ? "" : ' class="cut"'}>${S.line.say}</span>${S.line.before ? `<span class="cut">${S.line.before}</span>` : ""}${S.line.undo || S.line.before ? btn("Undo", "undo") : ""}</div>` : "");

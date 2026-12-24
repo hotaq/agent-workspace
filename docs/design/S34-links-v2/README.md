@@ -34,7 +34,7 @@ if the same data gives another map, if a pair does not light up by mouse, keyboa
 | `focus=z11` (with `n=200`), `lit=a3` | One pair lit: a label in focus, an item pressed |
 | `lean=a3` | What a button would do, while it is pointed at |
 | `step=ask`, `edit`, `lost` | The second press, the edit view, the changed card. `moved=1` changes the list of readers at the press |
-| `after=1`, `edited`, `deleted`, `back`, `full`, `bot`, `part` | The line after a press or an Undo. `earlier=1` adds a change before it |
+| `after=1`, `edited`, `deleted`, `back`, `full`, `bot` | The line after a press or an Undo. `earlier=1` adds a change before it |
 
 ## Where the idea came from
 

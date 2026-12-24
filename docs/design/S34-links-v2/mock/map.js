@@ -4,15 +4,49 @@
 const WIDE = 760; // px of the pane from which the map has 3 columns; below it 1
 const WORDS = 24; // up to this many items every item shows its words; above it an item without a link is a dot
 const WHOLE = 6; // a group kind is split over two columns only when a column would hold more items than this
+const FEW = 4; // up to this many long lines are drawn at rest; with more, every long one becomes a label at both its ends
 const LANE = 12, LANES = 8; // px between two lines side by side, and how many fit; more share the last lane
-const CHIP = 37, APART = 32; // half a chip's width, and px between the middles of two chips
+const HIGH = 12, APART = 32; // half a label's height, and px between the middles of two labels
 
-/** groups: [{ id, kind: 0 All chats | 1 bots and ideas | 2 notes, items: [id] }] in page order. links: [{ ids }], surest first.
- * Returns the columns, each a list of { g, id }. Items with a link come first, in the order of the links. */
+/** The order inside each group: linked items side by side, and near the items they have a line to in other groups.
+ * An item never leaves its group and the groups keep their order. groups and links as in columns(). */
+function arrange(groups, links, k) {
+  const pairs = links.flatMap((l) => l.pairs), home = {}, rank = {};
+  groups.forEach((g) => g.items.forEach((id) => { home[id] = g.id; }));
+  pairs.forEach(([a, b], i) => { rank[a] ??= i; rank[b] ??= i; });
+  const mates = (id, same) => pairs.flatMap(([a, b]) => (a === id ? [b] : b === id ? [a] : [])).filter((o) => home[o] && (home[o] === home[id]) === same);
+  // units: items of one group that a line joins, in a chain, surest first
+  let now = groups.map((g) => {
+    const left = [...g.items].sort((a, b) => (rank[a] ?? 1e9) - (rank[b] ?? 1e9)), units = [];
+    while (left.length) {
+      const unit = [], add = (id) => { left.splice(left.indexOf(id), 1); unit.push(id); mates(id, true).forEach((o) => left.includes(o) && add(o)); };
+      const chain = new Set([left[0]]); chain.forEach((id) => mates(id, true).forEach((o) => chain.add(o)));
+      add([...chain].find((id) => mates(id, true).length < 2) ?? left[0]);
+      units.push(unit);
+    }
+    return units;
+  });
+  // where every item stands in its column, and how long all the lines are then
+  const places = (list) => { const at = {}, n = [0, 0, 0]; list.forEach((units, i) => { const c = k === 1 ? 0 : groups[i].kind; n[c]++; units.flat().forEach((id) => { at[id] = n[c]++; }); }); return at; };
+  const long = (list) => { const at = places(list); return pairs.reduce((sum, [a, b]) => sum + (home[a] && home[b] ? Math.abs(at[a] - at[b]) : 0), 0); };
+  let best = now, least = long(now);
+  for (let turn = 0; turn < 8; turn++) {
+    for (let g = 0; g < now.length; g++) {
+      const at = places(now), mean = (list) => list.reduce((a, b) => a + b, 0) / list.length;
+      const key = new Map(now[g].map((u) => { const far = u.flatMap((id) => mates(id, false)); return [u, mean((far.length ? far : u).map((id) => at[id]))]; }));
+      // items without a link stay last
+      now = now.with(g, [...now[g]].sort((a, b) => (rank[a[0]] === undefined) - (rank[b[0]] === undefined) || key.get(a) - key.get(b)));
+    }
+    const l = long(now); if (l < least) { best = now; least = l; }
+  }
+  return groups.map((g, i) => ({ ...g, items: best[i].flat() }));
+}
+
+/** groups: [{ id, kind: 0 All chats | 1 bots and ideas | 2 notes, items: [id] }] in page order. links: [{ id, pairs: [[a, b]], chip }], surest first.
+ * Returns the columns, each a list of { g, id }. */
 function columns(groups, links, k) {
-  const rank = {};
-  links.forEach((l, i) => l.ids.forEach((id) => { rank[id] ??= i; }));
-  const kinds = [0, 1, 2].map((c) => groups.filter((g) => g.kind === c).flatMap((g) => [...g.items].sort((a, b) => (rank[a] ?? 1e9) - (rank[b] ?? 1e9)).map((id) => ({ g: g.id, id }))));
+  const near = arrange(groups, links, k);
+  const kinds = [0, 1, 2].map((c) => near.filter((g) => g.kind === c).flatMap((g) => g.items.map((id) => ({ g: g.id, id }))));
   if (k === 1) return [kinds.flat()];
   const share = kinds.map((list) => +(list.length > 0));
   // a kind that is missing gives its column to the longest one, which goes on in it like a newspaper; a short one stays whole
@@ -23,10 +57,17 @@ function columns(groups, links, k) {
   return kinds.flatMap((list, c) => Array.from({ length: share[c] }, (_, s) => list.filter((_, i) => Math.floor((i * share[c]) / list.length) === s))).filter((c) => c.length);
 }
 
+/** The links that are not drawn at rest. A short line joins two neighbours of one group and is always drawn; long ones only when they are few. */
+function apart(cols, links) {
+  const at = {}; cols.forEach((col, c) => col.forEach((x, i) => { at[x.id] = { c, i, g: x.g }; }));
+  const long = (l) => l.pairs.filter(([a, b]) => { const p = at[a], q = at[b]; return p && q && !(p.c === q.c && p.g === q.g && Math.abs(p.i - q.i) === 1); }).length;
+  return new Set(links.filter((l) => l.chip).reduce((n, l) => n + long(l), 0) > FEW ? links.filter(long).map((l) => l.id) : []);
+}
+
 /** box: { id: { c, g, y, l, r } } column, group, the first line's middle, where a line may start left and right.
  * cols: [{ x, l, r, blocks: [[top, bottom]] }] the column's left edge, its words' left and right edge, what stands in it.
- * links: [{ id, pairs: [[a, b]], chip }]. Returns [{ id, d, chip }] */
-function route(box, links, cols, width, height, apart = APART) {
+ * links: [{ id, pairs: [[a, b]], chip }], chip: half the label's width, 0 for none. Returns [{ id, d, chip }] */
+function route(box, links, cols, width, height, gap = APART) {
   if (!cols.length) return [];
   const one = cols.length === 1;
   const gut = [...cols.map((c) => [c.x, c.l]), [cols.at(-1).r, width]];
@@ -63,29 +104,44 @@ function route(box, links, cols, width, height, apart = APART) {
     const n = Math.max(1, ...mine.map((r) => r.lane + 1)), step = n > 1 ? Math.min(LANE, (to - from - 24) / (n - 1)) : 0;
     for (const r of mine) r.x = (from + to) / 2 + (one && g === 1 ? -1 : 1) * ((n - 1) / 2 - r.lane) * step;
   });
-  // chips: on their own line, never on another chip, and where the fewest other lines pass
-  const chips = [];
-  for (const l of links.filter((l) => l.chip)) l.run = runs.filter((r) => r.l === l).reduce((best, r) => (!best || span(r) > span(best) ? r : best), null);
-  for (const l of links.filter((l) => l.chip && l.run).sort((a, b) => span(a.run) - span(b.run))) {
-    const { run } = l, [from, to] = gut[run.g], x = Math.min(Math.max(run.x, from + CHIP), to - CHIP), mid = (run.y1 + run.y2) / 2;
-    const spots = (gap, over) => { const ys = []; for (let d = 0; d <= span(run) / 2 + over; d += 4) ys.push(mid + d, mid - d); return ys.filter((y) => y > 12 && chips.every((c) => c.g !== run.g || Math.abs(c.y - y) >= gap)); };
-    const cost = (y) => Math.abs(y - mid) + 60 * runs.filter((r) => r.g === run.g && r.l !== l && ((lo(r) < y + 12 && hi(r) > y - 12 && Math.abs(r.x - x) < CHIP) || Math.abs(r.y1 - y) < 12 || Math.abs(r.y2 - y) < 12)).length;
-    const free = [spots(apart, 0), spots(APART, 0), spots(APART, 400)].find((s) => s.length) ?? [mid];
-    chips.push({ g: run.g, x, y: free.reduce((best, y) => (cost(y) < cost(best) ? y : best)), l });
-  }
   const at = (n) => Math.round(n * 10) / 10;
-  // in from x1 level to the lane, along it, and out level to x2
-  const bend = (x1, x2, r) => {
-    const s = Math.sign(r.y2 - r.y1), ry = Math.min(span(r) / 2, 70);
-    if (span(r) < 2) return `H${at(x2)}`;
-    return `H${at(x1)}C${at(x1 + (r.x - x1) * 0.6)} ${at(r.y1)} ${at(r.x)} ${at(r.y1 + s * ry * 0.4)} ${at(r.x)} ${at(r.y1 + s * ry)}V${at(r.y2 - s * ry)}C${at(r.x)} ${at(r.y2 - s * ry * 0.4)} ${at(x2 + (r.x - x2) * 0.6)} ${at(r.y2)} ${at(x2)} ${at(r.y2)}`;
-  };
-  return links.map((l) => ({
-    id: l.id,
-    d: ways.filter((w) => w.l === l).map(({ p, q, right, runs }) => {
-      if (p.c === q.c) { const e = right ? cols[0].r : cols[p.c].l, side = right ? "r" : "l"; return `M${at(p[side])} ${at(p.y)}${bend(e, e, runs[0])}H${at(q[side])}`; }
-      return `M${at(p.r)} ${at(p.y)}${runs.map((r) => bend(gut[r.g][0], gut[r.g][1], r)).join("")}H${at(q.l)}`;
-    }).join(""),
-    chip: chips.find((c) => c.l === l),
-  }));
+  const out = links.map((l) => ({ id: l.id, l, d: "", dots: [] }));
+  for (const { l, p, q, right, runs } of ways) {
+    const o = out.find((x) => x.l === l); let x = 0, y = 0;
+    const move = (nx, ny) => { x = nx; y = ny; o.d += `M${at(x)} ${at(y)}`; };
+    const line = (nx, ny) => { const n = Math.ceil(Math.hypot(nx - x, ny - y) / 6); for (let i = 0; i <= n; i++) o.dots.push([x + ((nx - x) * i) / (n || 1), y + ((ny - y) * i) / (n || 1)]); o.d += ny === y ? `H${at(nx)}` : nx === x ? `V${at(ny)}` : `L${at(nx)} ${at(ny)}`; x = nx; y = ny; };
+    const curve = (x1, y1, x2, y2, nx, ny) => { for (let i = 1; i < 16; i++) { const t = i / 16, u = 1 - t, mix = (a, b, c, d) => u * u * u * a + 3 * u * u * t * b + 3 * u * t * t * c + t * t * t * d; o.dots.push([mix(x, x1, x2, nx), mix(y, y1, y2, ny)]); } o.d += `C${[x1, y1, x2, y2, nx, ny].map(at).join(" ")}`; x = nx; y = ny; };
+    // in from x1 level to the lane, along it, and out level to x2
+    const bend = (x1, x2, r) => {
+      const s = Math.sign(r.y2 - r.y1), ry = Math.min(span(r) / 2, 70);
+      if (span(r) < 2) return line(x2, r.y2);
+      line(x1, r.y1); curve(x1 + (r.x - x1) * 0.6, r.y1, r.x, r.y1 + s * ry * 0.4, r.x, r.y1 + s * ry);
+      line(r.x, r.y2 - s * ry); curve(r.x, r.y2 - s * ry * 0.4, x2 + (r.x - x2) * 0.6, r.y2, x2, r.y2);
+    };
+    if (p.c === q.c) { const e = right ? cols[0].r : cols[p.c].l, side = right ? "r" : "l"; move(p[side], p.y); bend(e, e, runs[0]); line(q[side], q.y); }
+    else { move(p.r, p.y); for (const r of runs) bend(gut[r.g][0], gut[r.g][1], r); line(q.l, q.y); }
+  }
+  // labels: on their own line, never on words, on another label or on another line. One may stand out of the gutter, in the free band between two items
+  const chips = [], EDGE = 4;
+  const open = (c, y) => !cols[c] || cols[c].blocks.every(([top, bottom]) => y + HIGH <= top || y - HIGH >= bottom);
+  for (const o of out.filter((o) => o.l.chip && o.dots.length)) o.runs = runs.filter((r) => r.l === o.l).sort((a, b) => span(b) - span(a));
+  for (const o of out.filter((o) => o.runs).sort((a, b) => span(a.runs[0]) - span(b.runs[0]))) {
+    let best = null; const half = o.l.chip;
+    // the longest upright part first; another one only when that leaves no free place
+    for (const run of o.runs) {
+      const [from, to] = gut[run.g], mid = (run.y1 + run.y2) / 2;
+      const others = out.filter((x) => x !== o).map((x) => x.dots.filter(([x, y]) => x > from - 2 * half && x < to + 2 * half && y > lo(run) - 60 && y < hi(run) + 60));
+      for (let dy = 0; dy <= span(run) / 2; dy += 4) for (const y of dy ? [mid + dy, mid - dy] : [mid]) for (let dx = 0; dx <= half - EDGE; dx += 4) for (const x of dx ? [run.x + dx, run.x - dx] : [run.x]) {
+        if (x - half < 0 || x + half > width || (x - half < from && !open(run.g - 1, y)) || (x + half > to && !open(run.g, y))) continue;
+        if (chips.some((c) => Math.abs(c.y - y) < gap && Math.abs(c.x - x) < c.half + half + 4)) continue;
+        const cost = dy / 2 + dx + 1000 * others.filter((dots) => dots.some(([a, b]) => Math.abs(a - x) < half + 4 && Math.abs(b - y) < HIGH + 4)).length;
+        if (!best || cost < best.cost) best = { g: run.g, x, y, cost };
+      }
+      if (best?.cost < 1000) break;
+    }
+    // over: no free place, so this link needs a label at both ends instead
+    const run = o.runs[0]; best ??= { g: run.g, x: run.x, y: (run.y1 + run.y2) / 2, cost: 1000 };
+    chips.push({ ...best, half, l: o.l, over: best.cost >= 1000 });
+  }
+  return out.map(({ id, l, d }) => ({ id, d, chip: chips.find((c) => c.l === l) }));
 }

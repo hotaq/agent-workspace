@@ -41,6 +41,7 @@ const LOSES = { names: { bots: ["Code review", "Trip planner"] }, limited: { bot
 let loses = LOSES[P.get("loses") || "names"];
 const RUNNING = () => S.say === "running";
 const nm = (g) => G.find((x) => x[0] === g)[1];
+const pairs = (e) => (e.k === "idea" ? e.ids.map((id) => [id, `d-${e.id}`]) : [e.ids]);
 const nodes = (e) => (e.k === "idea" ? [`d-${e.id}`, ...e.ids] : e.ids);
 const review = (e) => e.k !== "rel" && !S.closed.has(e.id);
 const fits = (e) => (!S.bot || e.ids.some((id) => N[id].g === S.bot)) && (!S.scope || e.ids.some((id) => (S.scope === "note") === !!N[id].note));
@@ -107,20 +108,27 @@ function message() {
 // ---- the map ----
 const linkedEver = new Set(E.flatMap(nodes)); // by the run, whatever is filtered or dismissed: words never turn into a dot while you look
 const dust = (n) => (n ? `<div class="dust"><svg viewBox="0 0 170 ${Math.ceil(n / 17) * 10}" width="170" height="${Math.ceil(n / 17) * 10}" aria-hidden="true"><path d="${Array.from({ length: n }, (_, i) => `M${(i % 17) * 10 + 3} ${Math.floor(i / 17) * 10 + 4}h0`).join("")}"/></svg><small>${RUNNING() ? plural(n, "item") : `${n} more with no links`}</small></div>` : "");
-let K = 3;
+let K = 3, tight = new Set(), far = new Set(); // far: the links that have a label at both ends in place of a line
+/** what a label at one end says after its type: where the other end is */
+function where(e, id) {
+  if (e.k === "idea") return N[id].draft ? `from ${plural(e.ids.length, "item")}` : "used in a draft";
+  return `${e.k !== "old" ? "with" : id === e.ids[0] ? "newer in" : "older in"} ${nm(N[other(e, id)].g)}`;
+}
 function map() {
   if (S.say === "unread") return "";
-  const ids = Object.keys(N).filter((id) => !S.gone.has(id) && !(RUNNING() && N[id].draft)), dots = {}, on = new Set(E.filter(shown).flatMap(nodes)), out = (id) => N[id]?.draft && S.closed.has(id.slice(2));
+  const ids = Object.keys(N).filter((id) => !(RUNNING() && N[id].draft)), dots = {}, on = new Set(E.filter(shown).flatMap(nodes)), out = (id) => S.gone.has(id) || (N[id]?.draft && S.closed.has(id.slice(2)));
+  const net = E.map((e) => ({ id: e.id, pairs: pairs(e), chip: e.k !== "rel" }));
   const all = RUNNING() || TOTAL > WORDS ? ids.filter((id) => RUNNING() || !linkedEver.has(id)) : [];
   for (const g of G) { const n = (MORE[g[0]] || 0) + all.filter((id) => N[id].g === g[0]).length; if (n) dots[g[0]] = n; }
   const groups = G.map(([id, , kind]) => ({ id, kind, items: ids.filter((i) => N[i].g === id && !all.includes(i)) }));
-  const cols = columns(groups.map((g) => ({ ...g, items: g.items.length || !dots[g.id] ? g.items : [`dust-${g.id}`] })), E.map((e) => ({ ids: nodes(e) })), K);
+  const cols = columns(groups.map((g) => ({ ...g, items: g.items.length || !dots[g.id] ? g.items : [`dust-${g.id}`] })), net, K);
+  far = RUNNING() ? new Set() : new Set([...apart(cols, net), ...tight]);
   const last = {}; cols.forEach((c, i) => c.forEach((x) => { last[x.g] = i; }));
   const html = cols.map((col, c) => {
     const parts = []; for (const x of col) { if (parts.at(-1)?.g !== x.g) parts.push({ g: x.g, ids: [] }); parts.at(-1).ids.push(x.id); }
-    return `<div class="col" role="presentation">${parts.map(({ g, ids }) => { const again = cols.slice(0, c).some((o) => o.some((x) => x.g === g)); return `<section${ids.every(out) ? ' class="out"' : ""}><h3${again ? ' aria-hidden="true"' : ""}><span>${esc(nm(g))}</span></h3><ul>${ids.filter((id) => N[id]).map((id, i) => `<li class="it${i % 2 && K > 1 ? " off" : ""}${on.has(id) ? "" : " lone"}${out(id) ? " out" : ""}" data-id="${id}">${mark(N[id])}<span class="w">${short(id)}</span></li>`).join("")}</ul>${last[g] === c ? dust(dots[g] || 0) : ""}</section>`; }).join("")}</div>`;
+    return `<div class="col" role="presentation">${parts.map(({ g, ids }) => { const again = cols.slice(0, c).some((o) => o.some((x) => x.g === g)); return `<section${ids.every(out) ? ' class="out"' : ""}><h3${again ? ' aria-hidden="true"' : ""}><span>${esc(nm(g))}</span></h3><ul>${ids.filter((id) => N[id]).map((id, i) => `<li class="it${i % 2 && K > 1 ? " off" : ""}${on.has(id) ? "" : " lone"}${out(id) ? " out" : ""}" data-id="${id}">${mark(N[id])}${linkedEver.has(id) ? `<button type="button" class="tx" aria-pressed="false" aria-description="${[...new Set(E.filter((e) => nodes(e).includes(id)).map((e) => KIND[e.k] ?? "Related"))].join(", ")}">` : '<span class="tx">'}<span class="w">${short(id)}</span>${E.filter((e) => e.k !== "rel" && far.has(e.id) && nodes(e).includes(id)).map((e) => `<span class="slot" data-e="${e.id}"></span>`).join("")}${linkedEver.has(id) ? "</button>" : "</span>"}</li>`).join("")}</ul>${last[g] === c ? dust(dots[g] || 0) : ""}</section>`; }).join("")}</div>`;
   }).join("");
-  const rel = E.filter((e) => e.k === "rel").length, notes = [rel && !RUNNING() && S.tab === "all" && !S.bot && !S.scope ? `${plural(rel, "related link needs", "related links need")} no action.` : "", ST === "dropped" ? "2 suggestions are gone because their text changed after the last run." : ""].filter(Boolean);
+  const rel = E.filter((e) => e.k === "rel").length, notes = [rel && !RUNNING() && S.tab === "all" && !S.bot && !S.scope ? `${plural(rel, "related link needs", "related links need")} no action.` : "", ST === "dropped" ? "2 suggestions are gone because their items changed or were deleted after the last run." : ""].filter(Boolean);
   return `<div class="map${cur() ? " open" : ""}${RUNNING() ? " running" : ""}${TOTAL > WORDS ? " big" : ""}" style="--k:${cols.length}" data-k="${K}"><div class="back"${cur() ? " inert" : ""}><svg class="threads" aria-hidden="true"></svg><ul class="chips" aria-label="Suggestions"></ul><div class="cols">${html}</div></div>${cur() ? panel(cur()) : ""}</div>${notes.length ? `<div class="notes"${cur() ? " inert" : ""}>${notes.map((n) => `<p>${n}</p>`).join("")}</div>` : ""}`;
 }
 /** measures the words, then asks map.js for the lines */
@@ -129,26 +137,39 @@ function lines() {
   const o = back.getBoundingClientRect(), r = document.createRange(), box = {}, X = (x) => x - o.left, Y = (y) => y - o.top;
   const cols = $$(".col", back).map((col, c) => {
     const its = $$(".it", col).map((el) => { const m = $(".mk", el).getBoundingClientRect(), w = $(".w", el); r.selectNodeContents(w); const first = r.getClientRects()[0]; return (box[el.dataset.id] = { c, g: N[el.dataset.id].g, y: Y(m.top + m.height / 2), l: X(m.left) - 6, r: X(Math.min(first.right, w.getBoundingClientRect().right)) + 6 }); });
-    const blocks = $$("h3, .it, .dust", col).map((el) => el.getBoundingClientRect()).map((b) => [Y(b.top), Y(b.bottom)]);
+    const blocks = $$("h3, .it, .dust", col).map((el) => [Y(el.getBoundingClientRect().top), Y(Math.max(...[el, ...$$(".slot", el)].map((x) => x.getBoundingClientRect().bottom)))]);
     return { x: X(col.getBoundingClientRect().left), l: Math.min(...its.map((i) => i.l), Infinity), r: Math.max(...its.map((i) => i.r), 0), blocks };
   });
   const pad = K === 1 ? 74 : 84;
   for (const c of cols) if (c.l === Infinity) { c.l = c.x + pad; c.r = c.l + 170; }
-  const list = E.filter((e) => shown(e) && !e.ids.some((id) => S.gone.has(id)) && !(e.k === "rel" && K === 1)).map((e) => ({ id: e.id, pairs: e.k === "idea" ? e.ids.map((id) => [id, `d-${e.id}`]) : [e.ids], chip: e.k !== "rel" }));
-  return { box, cols, list, out: route(box, list, cols, o.width, o.height, narrow() ? 46 : APART) };
+  const list = E.map((e) => ({ id: e.id, pairs: pairs(e), chip: e.k === "rel" ? 0 : half(e.k) })), rest = (l) => !far.has(l.id) && (l.chip || K > 1);
+  const draw = (some) => route(box, some, cols, o.width, o.height, narrow() ? 46 : APART);
+  // every line keeps its place whatever is filtered or dismissed. A line that shows only while it is lit finds its way alone
+  return [...draw(list.filter(rest)), ...list.filter((l) => !rest(l)).map((l) => ({ ...draw([l])[0], chip: null, hide: 1 }))];
 }
+const HALF = {};
+function half(k) { if (HALF[k]) return HALF[k]; const b = document.createElement("button"); b.className = "chip"; b.textContent = KIND[k]; $(".chips").append(b); const w = b.offsetWidth / 2; b.remove(); return document.fonts.status === "loaded" ? (HALF[k] = w) : w; }
 function threads() {
-  const m = lines(); if (!m) return;
-  const by = (id) => E.find((e) => e.id === id);
-  $(".threads").innerHTML = m.out.map((l) => `<path class="t-${by(l.id).k}" data-e="${l.id}" d="${l.d}"/>`).join("");
-  const row = m.out.filter((l) => l.chip).sort((a, b) => a.chip.g - b.chip.g || a.chip.y - b.chip.y);
-  $(".chips").innerHTML = row.map((l) => { const e = by(l.id); return `<li><button type="button" class="chip k-${e.k}" data-act="open" data-id="${e.id}" style="left:${l.chip.x}px;top:${l.chip.y}px" aria-label="${KIND[e.k]}: ${e.k === "idea" ? short(`d-${e.id}`) : e.ids.map(short).join(" and ")}">${KIND[e.k]}</button></li>`; }).join("");
+  let out = lines(); if (!out) return;
+  const over = out.filter((l) => l.chip?.over && !tight.has(l.id)); if (over.length) { over.forEach((l) => tight.add(l.id)); return draw(); }
+  out = out.filter((l) => { const e = E.find((x) => x.id === l.id); return shown(e) && !e.ids.some((id) => S.gone.has(id)); });
+  const by = (id) => E.find((e) => e.id === id), o = $(".back").getBoundingClientRect(), row = [];
+  $(".threads").innerHTML = out.map((l) => { const e = by(l.id); return `<path class="t-${e.k}${l.hide ? " hide" : ""}" data-e="${l.id}" d="${l.d}"/>${l.chip ? `<path class="hit" data-act="open" data-id="${l.id}" d="${l.d}"/>` : ""}`; }).join("");
+  for (const l of out) {
+    const e = by(l.id); if (l.chip) row.push({ e, c: l.chip.g, x: l.chip.x, y: l.chip.y });
+    else if (e.k !== "rel") $$(`.slot[data-e="${l.id}"]`).forEach((s) => { const b = s.getBoundingClientRect(), id = s.closest(".it").dataset.id; row.push({ e, id, c: $$(".col").indexOf(s.closest(".col")), x: b.left - o.left, y: b.top - o.top + b.height / 2, w: b.width }); });
+  }
+  row.sort((a, b) => a.c - b.c || a.y - b.y);
+  // two labels of one suggestion are one stop for the keyboard and for a screen reader: the end that was used last, else the first text
+  const stop = (r) => !r.id || r.id === (r.e.id === S.at?.e ? S.at.id : nodes(r.e)[0]);
+  $(".chips").innerHTML = row.map((r) => { const { e } = r; return `<li${stop(r) ? "" : ' aria-hidden="true"'}><button type="button" class="chip k-${e.k}${r.id ? " end" : ""}" data-act="open" data-id="${e.id}"${r.id ? ` data-at="${r.id}"` : ""}${stop(r) ? "" : ' tabindex="-1"'} style="left:${r.x}px;top:${r.y}px${r.id ? `;max-width:${r.w + 6}px` : ""}" aria-label="${KIND[e.k]}: ${e.k === "idea" ? short(`d-${e.id}`) : e.ids.map(short).join(" and ")}">${r.id ? `<b>${KIND[e.k]}</b><span>${esc(where(e, r.id))}</span>` : KIND[e.k]}</button></li>`; }).join("");
   place();
 }
+const chip = (id) => `.chip[data-id="${id}"]${S.at?.e === id ? `[data-at="${S.at.id}"]` : ':not([tabindex="-1"])'}`;
 /** the panel opens over its line, inside what is on screen */
 function place() {
-  const slip = $(".slip"), path = S.open && $(`.threads [data-e="${S.open}"]`); if (!slip || narrow()) return;
-  const m = $(".map").getBoundingClientRect(), b = $(".body").getBoundingClientRect(), p = path?.getBBox() ?? { x: 0, y: 0, width: 0, height: 0 }, h = slip.offsetHeight, from = Math.max(0, b.top - m.top + 8), to = Math.max(from, b.bottom - m.top - h - 24);
+  const slip = $(".slip"), path = S.open && ($(`.threads [data-e="${S.open}"]:not(.hide)`) ?? $(chip(S.open))); if (!slip || narrow()) return;
+  const m = $(".map").getBoundingClientRect(), b = $(".body").getBoundingClientRect(), p = path?.getBBox?.() ?? (path && { x: path.offsetLeft, y: path.offsetTop, width: path.offsetWidth, height: 0 }) ?? { x: 0, y: 0, width: 0, height: 0 }, h = slip.offsetHeight, from = Math.max(0, b.top - m.top + 8), to = Math.max(from, b.bottom - m.top - h - 24);
   slip.style.top = `${Math.max(from, Math.min(to, p.y + p.height / 2 - h / 2))}px`;
   slip.style.left = `${Math.max(0, Math.min(m.width - slip.offsetWidth, p.x + p.width / 2 - slip.offsetWidth / 2))}px`;
 }
@@ -200,7 +221,7 @@ function edit(e, o) {
 function effect(e, gone) {
   const t = S.text.trim(), same = gone.find((id) => N[id].t === t), outside = same ? N[same].web : t === e.draft && tagged, out = [];
   if (!t) return "Write the text to save.";
-  out.push(same ? (outside ? "Same text as the old memory, so it keeps its “from file or web” tag." : "") : t === e.draft ? (outside ? "This is Codex’s text and the run read your notes, so it is saved with the tag “from file or web”." : "This is Codex’s text, saved as a suggested memory.") : "You changed the text, so it is saved as yours, without a “from file or web” tag.");
+  out.push(same ? (outside ? "Same text as the old memory, so it keeps its “from file or web” tag." : "") : t === e.draft ? (outside ? "This is Codex’s text. It may hold text from a note, a file or the web, so it is saved with the tag “from file or web”." : "This is Codex’s text, saved as a suggested memory.") : "You changed the text, so it is saved as yours, without a “from file or web” tag.");
   const had = new Set(gone.map((id) => N[id].g));
   if (!S.who) out.push("Choose who reads it to save.");
   else if (gone.length && S.who === "all" && !had.has("all")) out.push(`Every chat will read this, not only ${esc(nm([...had][0]))}.`);
@@ -211,12 +232,24 @@ function effect(e, gone) {
 }
 
 // ---- after a press: one line that stays in view ----
-const U = { edited: "Can’t undo: that memory was edited since then. Nothing was changed, your edit stays.", deleted: "Can’t undo: that memory was deleted since then. Nothing was changed.", back: "Can’t undo: the deleted memory is back already. Nothing was changed.", full: "Couldn’t undo: All chats has no room. Nothing was changed. Make room on the Memory page, then press Undo again." };
-if (P.get("after")) { const k = P.get("after"); if (U[k]) { S.closed.add("test"); S.gone.add(E.find((e) => e.id === "test").ids[1]); S.line = { say: U[k], undo: k === "full" }; } else { S.gone.add("a4"); S.closed.add("node"); S.line = { say: `Deleted a stale memory: “${short("a4")}”${P.get("pin") ? ". It was pinned. The pin did not move." : ""}`, undo: 1 }; } }
-const line = () => (S.line ? `<div class="line" role="status"><span>${S.line.say}</span>${S.line.undo ? btn("Undo", "undo") : ""}</div>` : "");
+const U = { edited: "Can’t undo: that memory was edited since then. Nothing was changed, your edit stays.", deleted: "Can’t undo: that memory was deleted since then. Nothing was changed.", back: "Can’t undo: the deleted memory is back already. Nothing was changed.", bot: "Can’t undo: the bot this memory belonged to was deleted. Nothing was changed.", part: "Undone in part. The All chats memory is back. The bot’s memory is not, because its bot was deleted.", full: "Couldn’t undo: All chats has no room. Nothing was changed. Make room on the Memory page, then press Undo again." };
+const AFTER = P.get("after"), DEAD = { bot: "rev", part: "tut" }[AFTER]; // the bot that was deleted meanwhile
+if (AFTER) {
+  const press = (id, gone) => { S.closed.add(id); S.gone.add(gone); return `eleted a ${id === "node" ? "stale " : ""}memory: “${short(gone)}”`; };
+  if (!U[AFTER]) S.line = { say: `D${press("node", "a4")}${P.get("pin") ? ". It was pinned. The pin did not move." : ""}`, undo: 1 };
+  else {
+    if (!DEAD) press("test", "r3");
+    for (const id of Object.keys(N)) if (N[id].g === DEAD) S.gone.add(id);
+    for (const e of E) if (e.ids.some((id) => N[id].g === DEAD)) S.closed.add(e.id);
+    const [e, gone] = DEAD === "tut" ? ["test", "r3"] : ["node", "a4"];
+    S.line = { say: U[AFTER], why: 1, undo: AFTER === "full", before: P.get("earlier") && `Before that: d${press(e, gone)}` };
+    if (S.line.before) S.hist.push({ ids: [gone], e });
+  }
+}
+const line = () => (S.line ? `<div class="line${S.line.before ? " two" : ""}" role="status"><span${S.line.why ? "" : ' class="cut"'}>${S.line.say}</span>${S.line.before ? `<span class="cut">${S.line.before}</span>` : ""}${S.line.undo || S.line.before ? btn("Undo", "undo") : ""}</div>` : "");
 
 // ---- draw ----
-const nav = `<nav class="nav" aria-label="Bots"><div class="nt0"></div><ul>${[["Default", "#d6b685"], ...Object.values(BOTS)].map(([n, c]) => `<li><i style="background:${c}"></i><span>${esc(n)}</span></li>`).join("")}</ul><div class="nb"><span class="icon">${I.mem}</span><span class="icon">${I.page}</span><span class="icon cur">${I.links}</span></div></nav>`;
+const nav = `<nav class="nav" aria-label="Bots"><div class="nt0"></div><ul>${[["Default", "#d6b685"], ...Object.keys(BOTS).filter((b) => b !== DEAD).map((b) => BOTS[b])].map(([n, c]) => `<li><i style="background:${c}"></i><span>${esc(n)}</span></li>`).join("")}</ul><div class="nb"><span class="icon">${I.mem}</span><span class="icon">${I.page}</span><span class="icon cur">${I.links}</span></div></nav>`;
 const width = () => { const b = $(".body"); if (!b) return narrow() ? 1 : 3; const s = getComputedStyle(b); return b.clientWidth - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight) >= WIDE ? 3 : 1; };
 function draw(focus) {
   const y = $(".body")?.scrollTop, cover = cur() && narrow() ? " inert" : "";
@@ -245,11 +278,11 @@ function done(say, ids, e) { const h = { ids, e: e.id }; S.hist.push(h); ids.for
 function removed(e, id) { done(`Deleted ${e.k === "old" ? "a stale memory" : "a memory"}: “${short(id)}”${N[id].pin && !e.ids.some((x) => N[x].pin && x !== id) && N[other(e, id)]?.web ? ". It was pinned. The pin did not move." : ""}`, [id], e); }
 const ACT = {
   open(id) { shut(); S.open = id; const e = cur(); go(".slip", nodes(e)); },
-  close() { const e = cur(); shut(); go(`.chip[data-id="${e.id}"]`, nodes(e)); },
+  close() { const e = cur(); shut(); go(chip(e.id), nodes(e)); },
   keep(id) { const e = cur(); if (offers(e).ask.includes(id)) { S.step = "ask"; S.pick = id; go('[data-act="cancel"]'); } else removed(e, other(e, id)); },
   del(id) { const e = cur(); if (offers(e).ask.includes(id)) { S.step = "ask"; S.pick = id; go('[data-act="cancel"]'); } else removed(e, id); },
   sure(id) {
-    if (P.get("moved") && !S.moved) { S.moved = 1; loses = LOSES.both; S.alert = MOVED; return go('[data-act="cancel"]'); }
+    if (P.get("moved") === "1" && !S.moved) { S.moved = 1; loses = LOSES.both; S.alert = MOVED; return go('[data-act="cancel"]'); }
     removed(cur(), id);
   },
   edit() { S.step = "edit"; go("#tx"); },
@@ -258,7 +291,7 @@ const ACT = {
   save() { const e = cur(), o = offers(e); done(`${o.replaces.length ? (o.replaces.length === 2 ? "Merged two memories" : "Edited a memory") : "Added a memory"}: “${esc(S.text)}”`, o.replaces, e); },
   add() { const e = cur(); done(`Added a memory: “${esc(e.draft)}”`, [], e); },
   dismiss(id) { const e = cur(); S.closed.add(id); S.hist.push({ ids: [], e: id }); shut(); S.line = { say: e.k === "idea" ? "Dismissed the idea. Nothing was saved." : `Dismissed. Both are kept.`, undo: 1 }; go('[data-act="undo"]'); },
-  undo() { const h = S.hist.pop(); S.line = null; if (h) { h.ids.forEach((id) => S.gone.delete(id)); S.closed.delete(h.e); tell("Undone."); } go(h ? `.chip[data-id="${h.e}"]` : ".tabs button"); },
+  undo() { const h = S.hist.pop(); S.line = null; if (h) { h.ids.forEach((id) => S.gone.delete(id)); S.closed.delete(h.e); tell("Undone."); } go(h ? chip(h.e) : ".tabs button"); },
   tab(id) { S.tab = id; shut(); draw(`[data-act="tab"][data-id="${id}"]`); tell(plural(E.filter((e) => e.k !== "rel" && shown(e)).length, "suggestion")); },
   clear() { S.tab = "all"; S.bot = S.scope = ""; draw(".tabs button"); },
   run() { S.say = "running"; shut(); S.line = null; draw('[data-act="cancelrun"]'); }, cancelrun() { S.say = ""; draw('[data-act="run"]'); tell("Stopped. Nothing was changed."); }, reread() { S.say = ""; draw(".tabs button"); },
@@ -266,17 +299,19 @@ const ACT = {
 };
 const MOVED = "Who can read the note changed while you were deciding. Nothing was deleted. Read the new list.";
 if (P.get("moved") === "shown") { loses = LOSES.both; S.alert = MOVED; S.moved = 1; }
-document.addEventListener("click", (ev) => { const b = ev.target.closest("[data-act]"); if (b) return b.disabled || ACT[b.dataset.act](b.dataset.id); if (S.open && !S.step && !ev.target.closest(".slip, select, label")) ACT.close(); });
+document.addEventListener("click", (ev) => { const b = ev.target.closest("[data-act]"); if (b) { if (b.dataset.act === "open") S.at = b.dataset.at ? { e: b.dataset.id, id: b.dataset.at } : null; S.held = null; return b.disabled || ACT[b.dataset.act](b.dataset.id); } if (S.open && !S.step && !ev.target.closest(".slip, select, label")) return ACT.close(); const it = ev.target.closest(".it")?.dataset.id; S.held = S.held === it ? null : it; lit(S.mouse ? ev.target : null); });
 document.addEventListener("change", (ev) => { const k = ev.target.dataset?.key; if (!k) return; S[k] = ev.target.value; if (k === "who") return draw("#wh"); shut(); draw(`[data-key="${k}"]`); });
 document.addEventListener("input", (ev) => { if (ev.target.id !== "tx") return; S.text = ev.target.value; const e = cur(); $("#fx").innerHTML = effect(e, offers(e).replaces); $('[data-act="save"]').disabled = !S.who || !S.text.trim(); });
-document.addEventListener("pointerover", (ev) => { if (ev.pointerType === "mouse" && S.open && !S.step) lean(leaning(ev.target) ?? leaning(document.activeElement)); if (ev.pointerType === "mouse") lit(ev.target); });
+document.addEventListener("pointerover", (ev) => { S.mouse = ev.pointerType === "mouse"; if (ev.pointerType === "mouse" && S.open && !S.step) lean(leaning(ev.target) ?? leaning(document.activeElement)); if (ev.pointerType === "mouse") lit(ev.target); });
 document.addEventListener("focusin", (ev) => { if (S.open && !S.step) lean(leaning(ev.target)); lit(ev.target); });
-/** a chip under the pointer or in focus lights its line and its texts */
+/** what the pointer is on lights its lines and their texts: a label, a line or an item. Without a pointer: the label or item in focus, or the item last pressed. A second press puts it out */
 function lit(el) {
-  const id = el?.closest?.(".chip")?.dataset.id ?? document.activeElement?.closest?.(".chip:focus-visible")?.dataset.id, back = $(".back"); if (!back) return;
-  const e = E.find((x) => x.id === id), on = e ? nodes(e) : []; back.classList.toggle("lit", !!e);
-  $$(".threads path").forEach((p) => p.classList.toggle("on", p.dataset.e === id)); $$(".it").forEach((i) => i.classList.toggle("on", on.includes(i.dataset.id)));
+  const back = $(".back"); if (!back) return;
+  const of = (x) => { const it = x?.closest?.(".it")?.dataset.id, id = x?.closest?.(".chip, .hit")?.dataset.id; return id ? [id] : it ? E.filter((e) => shown(e) && nodes(e).includes(it)).map((e) => e.id) : []; };
+  const ids = [of(el), of($(":is(.chip, .it button):focus-visible")), of($(`.it[data-id="${S.held}"]`))].find((x) => x.length) ?? [], on = new Set(E.filter((e) => ids.includes(e.id)).flatMap(nodes));
+  back.classList.toggle("lit", ids.length > 0);
+  $$(".threads path, .chip").forEach((p) => p.classList.toggle("on", ids.includes(p.dataset.e ?? p.dataset.id))); $$(".it").forEach((i) => { i.classList.toggle("on", on.has(i.dataset.id)); $("button", i)?.setAttribute("aria-pressed", S.held === i.dataset.id); });
 }
 document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && S.open) S.discard ? ACT.stay() : S.step && S.step !== "lost" ? ACT.cancel() : ACT.close(); });
-let w = innerWidth; addEventListener("resize", () => { if (innerWidth !== w) { w = innerWidth; draw(); } });
-draw(S.step === "ask" ? '[data-act="cancel"]' : S.open ? ".slip" : ""); document.fonts.ready.then(() => { threads(); if (S.lean) lean(S.lean); });
+let w = innerWidth; addEventListener("resize", () => { if (innerWidth !== w) { w = innerWidth; tight.clear(); draw(); } });
+draw(S.step === "ask" ? '[data-act="cancel"]' : S.open ? ".slip" : ""); if (P.get("lit")) S.held = P.get("lit"); document.fonts.ready.then(() => { threads(); if (P.get("focus")) $(chip(P.get("focus")))?.focus(); else lit(null); if (S.lean) lean(S.lean); });

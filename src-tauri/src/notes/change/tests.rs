@@ -2,6 +2,7 @@ use super::*;
 use crate::bots::{Bot, Bots};
 use crate::links::{Stores, collect, parse};
 use crate::memory::Memory;
+use crate::vault::Field;
 use crate::vault::access::{Kind as RuleKind, Mode, Rule};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -600,4 +601,219 @@ fn a_file_that_does_not_match_goes_back_and_no_name_is_taken_from_another_file()
     let now = lab.disk();
     assert_eq!(now.len(), 2, "both are kept");
     assert!(now.values().any(|b| *b == files[&path]));
+}
+
+fn mode(path: &std::path::Path, mode: u32) {
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// Another program saves `text` into the note right before a change moves its file aside; gives the file it saves
+fn save_before_move(lab: &Lab, id: &str, text: &str) -> Vec<u8> {
+    let bytes = format!("---\ntitle: \"Plan\"\n---\n{text}\n").into_bytes();
+    *lab.notes.vault.as_ref().unwrap().saved_before_aside.lock().unwrap() = Some((id.to_owned(), bytes.clone()));
+    bytes
+}
+
+/// An "Edit…" of two notes that is ready to apply: "Plan" is kept (fewer bots see it), "Plan two" in `folder` goes
+struct Ready {
+    lab: Lab,
+    run: Run,
+    card: Card,
+    ask: Ask,
+    view: View,
+    kept: String,
+    gone: String,
+}
+
+fn ready(folder: &str) -> Ready {
+    let lab = Lab::new();
+    let kept = lab.note("", "Plan", "kept\n", &[DEFAULT_AGENT]);
+    let gone = lab.note(folder, "Plan two", "gone\n", &[DEFAULT_AGENT, &lab.c]);
+    let run = lab.run();
+    let card = card(&run, Kind::Duplicate, &kept, &gone);
+    let start = lab.notes.edit_start(&run, &card).unwrap();
+    let ask = edit(&start, "kept and gone\n", Some(true));
+    let view = lab.notes.view(&run, &card, &ask).unwrap();
+    assert_eq!((&view.kept.id, &view.gone.id), (&kept, &gone));
+    Ready { lab, run, card, ask, view, kept, gone }
+}
+
+impl Ready {
+    fn apply(&self) -> Result<NoteStep, ChangeError> {
+        self.lab.notes.apply(&self.run, &self.card, &self.ask, &self.view, &[])
+    }
+
+    fn state(&self) -> (BTreeMap<PathBuf, Vec<u8>>, Access) {
+        (self.lab.disk(), self.lab.notes.access())
+    }
+}
+
+#[test]
+fn a_save_by_another_program_between_reading_and_moving_a_file_stops_the_change() {
+    for which in ["the note that goes", "the kept note"] {
+        let r = ready("");
+        let id = if which == "the kept note" { &r.kept } else { &r.gone };
+        let (mut files, access) = r.state();
+        let saved = save_before_move(&r.lab, id, "saved just now");
+        assert_eq!(r.apply().err(), Some(ChangeError::Changed), "{which}");
+        files.insert(r.lab.dir.join("notes").join(format!("{id}.md")), saved);
+        assert_eq!(r.state(), (files, access), "{which}");
+    }
+}
+
+#[test]
+fn undo_stops_when_another_program_saves_the_kept_note_between_reading_and_moving_it() {
+    let r = ready("");
+    let mut step = r.apply().unwrap();
+    let narrow = r.lab.notes.access();
+    let saved = save_before_move(&r.lab, &r.kept, "saved just now");
+    assert_eq!(r.lab.notes.undo(&mut step, &[]), Err(ChangeError::Changed));
+    assert_eq!(r.lab.file("", &r.kept), Some(saved));
+    assert_eq!(r.lab.disk().len(), 2, "the removed note is back and nothing is left aside");
+    assert_eq!(r.lab.notes.access(), narrow);
+}
+
+#[test]
+fn an_undo_that_stopped_half_way_does_not_go_on_once_the_restored_note_changed() {
+    let changes: [(&str, fn(&Lab, &str)); 2] = [
+        ("edited", |lab, id| {
+            let rev = lab.notes.get(id).unwrap().item.summary.rev;
+            lab.notes.update(id, &rev, "Plan two", &[], "edited since\n").unwrap();
+        }),
+        ("shared", |lab, id| drop(lab.notes.share(id, true).unwrap())),
+    ];
+    for (what, change) in changes {
+        let r = ready("Work");
+        let mut step = r.apply().unwrap();
+        // the removed note comes back, the kept note's old text cannot
+        let root = r.lab.dir.join("notes");
+        mode(&root, 0o500);
+        assert!(r.lab.notes.undo(&mut step, &[]).is_err());
+        mode(&root, 0o700);
+        assert!(r.lab.file("Work", &r.gone).is_some(), "{what}");
+        change(&r.lab, &r.gone);
+        let before = r.state();
+        assert_eq!(r.lab.notes.undo(&mut step, &[]), Err(ChangeError::Changed), "{what}");
+        assert_eq!(r.state(), before, "{what}");
+    }
+}
+
+#[test]
+fn undo_goes_on_only_over_the_very_file_it_wrote() {
+    let changes: [(&str, fn(&Lab, &str)); 2] = [
+        ("other text", |lab, id| fs::write(lab.dir.join("notes/Work").join(format!("{id}.md")), "---\ntitle: \"Plan two\"\n---\nother\n").unwrap()),
+        ("moved", |lab, id| fs::rename(lab.dir.join("notes/Work").join(format!("{id}.md")), lab.dir.join("notes").join(format!("{id}.md"))).unwrap()),
+    ];
+    for (what, change) in changes {
+        let lab = Lab::new();
+        let kept = lab.note("", "Plan", "kept\n", &[DEFAULT_AGENT]);
+        let gone = lab.note("Work", "Plan two", "gone\n", &[DEFAULT_AGENT]);
+        let run = lab.run();
+        let card = card(&run, Kind::Duplicate, &kept, &gone);
+        let view = lab.notes.view(&run, &card, &keep(&run, &kept)).unwrap();
+        let mut step = lab.notes.apply(&run, &card, &keep(&run, &kept), &view, &[]).unwrap();
+        let lost = &lab.notes.vault.as_ref().unwrap().lost_sync;
+        lost.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(lab.notes.undo(&mut step, &[]), Err(ChangeError::Vault(VaultError::Io)), "{what}");
+        lost.store(false, std::sync::atomic::Ordering::Relaxed);
+        change(&lab, &gone);
+        let before = (lab.disk(), lab.notes.access());
+        assert_eq!(lab.notes.undo(&mut step, &[]), Err(ChangeError::IdTaken), "{what}");
+        assert_eq!((lab.disk(), lab.notes.access()), before, "{what}");
+    }
+}
+
+#[test]
+fn undo_is_refused_once_the_kept_note_was_moved() {
+    let lab = Lab::new();
+    let kept = lab.note("", "Plan", "a\n", &[DEFAULT_AGENT]);
+    let gone = lab.note("", "Plan two", "b\n", &[DEFAULT_AGENT]);
+    let run = lab.run();
+    let card = card(&run, Kind::Duplicate, &kept, &gone);
+    let view = lab.notes.view(&run, &card, &keep(&run, &kept)).unwrap();
+    let mut step = lab.notes.apply(&run, &card, &keep(&run, &kept), &view, &[]).unwrap();
+    let root = lab.dir.join("notes");
+    fs::create_dir(root.join("Work")).unwrap();
+    fs::rename(root.join(format!("{kept}.md")), root.join("Work").join(format!("{kept}.md"))).unwrap();
+    let before = (lab.disk(), lab.notes.access());
+    assert_eq!(lab.notes.undo(&mut step, &[]), Err(ChangeError::Changed));
+    assert_eq!((lab.disk(), lab.notes.access()), before);
+}
+
+#[test]
+fn a_conflict_card_takes_no_edit() {
+    let r = ready("");
+    // the same two notes, and the text a duplicate card would have started from
+    let conflict = card(&r.run, Kind::Conflict, &r.kept, &r.gone);
+    let before = r.state();
+    assert_eq!(r.lab.notes.view(&r.run, &conflict, &r.ask), Err(ChangeError::NotAllowed));
+    assert_eq!(r.lab.notes.apply(&r.run, &conflict, &r.ask, &r.view, &[]).err(), Some(ChangeError::NotAllowed));
+    assert_eq!(r.state(), before);
+}
+
+#[test]
+fn a_new_text_that_cannot_be_saved_is_refused_before_anything_is_written() {
+    let r = ready("");
+    let Ask::Edit { kept, .. } = r.ask.clone() else { unreachable!() };
+    let refused = |what: &str, text: &str, why: VaultError| {
+        let ask = Ask::Edit { kept: kept.clone(), text: text.into(), keep_access: Some(true) };
+        let before = r.state();
+        assert_eq!(r.lab.notes.view(&r.run, &r.card, &ask), Err(ChangeError::Vault(why)), "{what}");
+        assert_eq!(r.state(), before, "{what}");
+    };
+    refused("a secret", "see sk-proj-Abc123Def456Ghi789Jkl012Mno345\n", VaultError::SecretDetected(Field::Text));
+    refused("too big", &"word ".repeat(crate::vault::NOTE_BYTES as usize / 5 + 1), VaultError::TooBig);
+    // a folder too deep to be read: the list may lack notes
+    fs::create_dir_all(r.lab.dir.join("notes/a/b/c/d/e/f/g/h/i")).unwrap();
+    refused("a list that is cut off", "kept and gone\n", VaultError::Truncated);
+}
+
+#[test]
+fn an_access_file_damaged_while_the_app_is_open_stops_every_change_and_is_left_as_it_is() {
+    let r = ready("");
+    let path = r.lab.dir.join("access.json");
+    let damaged = |run: &mut dyn FnMut()| {
+        let good = fs::read(&path).unwrap();
+        fs::write(&path, "{").unwrap();
+        let files = r.lab.disk();
+        run();
+        assert_eq!(r.lab.disk(), files);
+        assert_eq!(fs::read(&path).unwrap(), b"{");
+        fs::write(&path, good).unwrap();
+    };
+    damaged(&mut || {
+        assert_eq!(r.lab.notes.view(&r.run, &r.card, &r.ask), Err(ChangeError::Access));
+        assert_eq!(r.apply().err(), Some(ChangeError::Access));
+    });
+    let mut step = r.apply().unwrap();
+    damaged(&mut || assert_eq!(r.lab.notes.undo(&mut step, &[]), Err(ChangeError::Access)));
+}
+
+#[test]
+fn a_read_of_the_folder_that_runs_while_a_file_is_moved_aside_starts_again() {
+    let lab = Lab::new();
+    let id = lab.note("", "Plan", "a\n", &[DEFAULT_AGENT]);
+    let vault = lab.notes.vault.clone().unwrap();
+    let (other, moving) = (vault.clone(), id.clone());
+    *vault.after_walk.lock().unwrap() = Some(Box::new(move || drop(other.writer().unwrap().set_aside(&moving).unwrap())));
+    vault.reindex().unwrap();
+    assert_eq!(lab.file("", &id), None, "it was moved while the folder was being read");
+    assert!(!vault.writer().unwrap().has(&id), "the list from before the move was not taken");
+}
+
+#[test]
+fn a_file_left_aside_that_has_a_second_name_or_is_too_big_stays_aside() {
+    let lab = Lab::new();
+    let linked = lab.note("", "Plan", "a\n", &[DEFAULT_AGENT]);
+    let big = lab.note("", "Plan two", "b\n", &[DEFAULT_AGENT]);
+    let root = lab.dir.join("notes");
+    for id in [&linked, &big] {
+        fs::rename(root.join(format!("{id}.md")), root.join(aside(id))).unwrap();
+    }
+    fs::hard_link(root.join(aside(&linked)), lab.dir.join("second-name")).unwrap();
+    fs::write(root.join(aside(&big)), "x".repeat(crate::vault::NOTE_BYTES as usize + 1)).unwrap();
+    Notes::at(&lab.dir);
+    for id in [&linked, &big] {
+        assert!(root.join(aside(id)).exists() && !root.join(format!("{id}.md")).exists(), "{id}");
+    }
 }

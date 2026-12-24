@@ -451,6 +451,66 @@ fn a_failed_step_leaves_access_narrow_and_no_text_lost() {
     assert_eq!((lab.disk(), lab.entries(&kept), lab.entries(&gone)), (files, access.entries(&kept), access.entries(&gone)));
 }
 
+#[test]
+fn a_save_that_reports_failure_after_writing_never_gives_the_new_text_the_old_access() {
+    let lab = Lab::new();
+    let kept = lab.note("", "Plan", "kept\n", &[&lab.b]);
+    let gone = lab.note("", "Plan two", "gone\n", &[&lab.c, DEFAULT_AGENT]);
+    lab.edit_access(|a| {
+        a.shared.insert(kept.clone());
+    });
+    let run = lab.run();
+    let card = card(&run, Kind::Duplicate, &kept, &gone);
+    let start = lab.notes.edit_start(&run, &card).unwrap();
+    let ask = edit(&start, "kept and gone\n", None);
+    let view = lab.notes.view(&run, &card, &ask).unwrap();
+    let lost = &lab.notes.vault.as_ref().unwrap().lost_sync;
+
+    lost.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(lab.notes.apply(&run, &card, &ask, &view, &[]).err(), Some(ChangeError::BothKept));
+    lost.store(false, std::sync::atomic::Ordering::Relaxed);
+    // the combined text is under the kept id, and no more readable than the change asked for
+    assert_eq!(lab.notes.get(&kept).unwrap().body, "kept and gone\n");
+    let listed = lab.notes.list(true).unwrap().notes;
+    assert_eq!(listed.len(), 3, "the combined text and both old ones");
+    for n in &listed {
+        assert!(!n.shared && n.seen_by.is_empty(), "{}", n.summary.id);
+    }
+}
+
+#[test]
+fn undo_goes_on_over_the_file_it_made_when_the_save_reported_a_failure() {
+    let lab = Lab::new();
+    let kept = lab.note("", "Plan", "kept\n", &[DEFAULT_AGENT]);
+    let gone = lab.note("Work", "Plan two", "gone\n", &[DEFAULT_AGENT]);
+    let run = lab.run();
+    let card = card(&run, Kind::Duplicate, &kept, &gone);
+    let (files, access) = (lab.disk(), lab.notes.access());
+    let view = lab.notes.view(&run, &card, &keep(&run, &kept)).unwrap();
+    let mut step = lab.notes.apply(&run, &card, &keep(&run, &kept), &view, &[]).unwrap();
+    let lost = &lab.notes.vault.as_ref().unwrap().lost_sync;
+    lost.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(lab.notes.undo(&mut step, &[]), Err(ChangeError::Vault(VaultError::Io)));
+    lost.store(false, std::sync::atomic::Ordering::Relaxed);
+    lab.notes.undo(&mut step, &[]).unwrap();
+    assert_eq!((lab.disk(), lab.entries(&kept), lab.entries(&gone)), (files, access.entries(&kept), access.entries(&gone)));
+}
+
+#[test]
+fn a_file_stays_aside_while_a_folder_cannot_be_listed() {
+    let lab = Lab::new();
+    let id = lab.note("", "Plan", "a\n", &[DEFAULT_AGENT]);
+    lab.note("Work", "Other", "b\n", &[]);
+    let (root, work) = (lab.dir.join("notes"), lab.dir.join("notes/Work"));
+    fs::rename(root.join(format!("{id}.md")), root.join(aside(&id))).unwrap();
+    fs::set_permissions(&work, fs::Permissions::from_mode(0o000)).unwrap();
+    Notes::at(&lab.dir);
+    assert!(root.join(aside(&id)).exists(), "the id may be taken in the folder that was not listed");
+    fs::set_permissions(&work, fs::Permissions::from_mode(0o700)).unwrap();
+    Notes::at(&lab.dir);
+    assert!(root.join(format!("{id}.md")).exists());
+}
+
 /// The name a change gives a file it moved aside
 fn aside(id: &str) -> String {
     format!(".links-aside-{id}-00000000000000000000000000000000")

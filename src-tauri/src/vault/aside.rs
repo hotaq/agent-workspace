@@ -174,6 +174,10 @@ impl Writer<'_> {
         let (dir, disk) = make_dirs(self.vault, &parts).map_err(|_| VaultError::Unsafe)?;
         let e = entry(id, disk, bytes).ok_or(VaultError::Io)?;
         put_at(&dir, &format!("{id}.md"), bytes, false).map_err(|e| if e.kind() == io::ErrorKind::AlreadyExists { VaultError::Conflict } else { VaultError::Io })?;
+        #[cfg(test)]
+        if self.vault.lost_sync.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(VaultError::Io);
+        }
         let rev = e.summary.rev.clone();
         self.index.total += e.summary.size;
         self.index.epoch += 1;
@@ -186,7 +190,9 @@ impl Writer<'_> {
     /// limit of `old`; if it cannot, the file stays aside. Returns how many came back; the caller reads the folder again.
     pub fn recover(&mut self, mut narrow: impl FnMut(&str, &str) -> bool) -> usize {
         let (mut ids, mut left) = (HashSet::new(), vec![]);
-        self.find(&self.vault.root, &mut vec![], &mut ids, &mut left);
+        if !self.find(&self.vault.root, &mut vec![], &mut ids, &mut left) {
+            return 0; // a folder that was not listed may hold a note with the same id
+        }
         let mut back = 0;
         for (dirs, name, old) in left {
             let Ok(dir) = dirs_at(&self.vault.root, &dirs, false) else { continue };
@@ -212,8 +218,8 @@ impl Writer<'_> {
     }
 
     /// Every note id on disk, and every file left aside with its folder and id. Links are not followed.
-    fn find(&self, dir: &OwnedFd, parts: &mut Vec<String>, ids: &mut HashSet<String>, left: &mut Vec<(Vec<String>, String, String)>) {
-        let Ok((list, _)) = self.vault.listed(dir) else { return };
+    fn find(&self, dir: &OwnedFd, parts: &mut Vec<String>, ids: &mut HashSet<String>, left: &mut Vec<(Vec<String>, String, String)>) -> bool {
+        let Ok((list, mut whole)) = self.vault.listed(dir) else { return false };
         for (name, kind) in list {
             let kind = if kind == libc::DT_UNKNOWN { kind_at(dir.as_raw_fd(), &name) } else { kind };
             if let Some(rest) = name.strip_prefix(PREFIX) {
@@ -224,13 +230,18 @@ impl Writer<'_> {
                 }
             } else if name.starts_with('.') {
                 continue;
-            } else if kind == libc::DT_DIR && parts.len() < MAX_DEPTH && let Ok(sub) = dir_at(dir.as_raw_fd(), &name) {
+            } else if kind == libc::DT_DIR && parts.len() < MAX_DEPTH {
+                let Ok(sub) = dir_at(dir.as_raw_fd(), &name) else {
+                    whole = false;
+                    continue;
+                };
                 parts.push(name);
-                self.find(&sub, parts, ids, left);
+                whole &= self.find(&sub, parts, ids, left);
                 parts.pop();
             } else if let Some(id) = name.strip_suffix(".md").filter(|id| is_id(id)) {
                 ids.insert(id.to_owned());
             }
         }
+        whole
     }
 }

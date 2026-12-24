@@ -119,6 +119,8 @@ pub struct NoteStep {
     kept_left: Entries,
     /// Undo steps that are done
     done: u8,
+    /// Undo tried to make the removed note's file and was told it failed
+    tried: bool,
 }
 
 /// A card's note as the run read it
@@ -351,10 +353,11 @@ impl Notes {
                 for a in &aside {
                     all &= w.put_back(a);
                 }
-                if before.save(&self.data).is_ok() {
-                    *access = before;
-                }
+                // the old access only for the old files: a name that is taken may hold the new text
                 if all {
+                    if before.save(&self.data).is_ok() {
+                        *access = before;
+                    }
                     return Err(e.into());
                 }
                 self.recover(&mut w, &mut access);
@@ -382,6 +385,7 @@ impl Notes {
             kept_was,
             kept_left,
             done: 0,
+            tried: false,
         })
     }
 
@@ -410,10 +414,12 @@ impl Notes {
             return Err(ChangeError::Changed);
         }
         if step.done == 0 {
-            if w.has(&step.gone) {
+            // an earlier press may have written this file and then been told that the save failed
+            let made = step.tried && w.read(&step.gone).is_ok_and(|n| n.dirs == step.gone_dirs && n.bytes == step.gone_bytes);
+            if !made && w.has(&step.gone) {
                 return Err(ChangeError::IdTaken);
             }
-            if w.titled(&step.gone_title).iter().any(|id| !step.same_title.contains(id)) {
+            if w.titled(&step.gone_title).iter().any(|id| *id != step.gone && !step.same_title.contains(id)) {
                 return Err(ChangeError::TitleTaken);
             }
             let mut next = access.clone();
@@ -422,7 +428,12 @@ impl Notes {
                 next.save(&self.data).map_err(|_| ChangeError::Access)?;
                 *access = next;
             }
-            w.create(&step.gone, &step.gone_dirs, &step.gone_bytes).map_err(|e| if e == VaultError::Conflict { ChangeError::IdTaken } else { e.into() })?;
+            if !made {
+                w.create(&step.gone, &step.gone_dirs, &step.gone_bytes).map_err(|e| {
+                    step.tried |= e == VaultError::Io;
+                    if e == VaultError::Conflict { ChangeError::IdTaken } else { e.into() }
+                })?;
+            }
             step.done = 1;
         } else if w.read(&step.gone)?.bytes != step.gone_bytes || access.entries(&step.gone) != closed(&step.gone_was) {
             return Err(ChangeError::Changed);

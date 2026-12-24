@@ -260,6 +260,9 @@ pub struct Vault {
     /// tests only: every folder listing breaks off before its first name, or gives no file types (as some file systems do)
     #[cfg(test)]
     cut_listing: AtomicBool,
+    /// tests only: a new file of a change is written, but saving its folder reports a failure
+    #[cfg(test)]
+    pub(crate) lost_sync: AtomicBool,
     #[cfg(test)]
     untyped: AtomicBool,
 }
@@ -679,6 +682,8 @@ impl Vault {
             walk_fails: AtomicBool::new(false),
             #[cfg(test)]
             cut_listing: AtomicBool::new(false),
+            #[cfg(test)]
+            lost_sync: AtomicBool::new(false),
             #[cfg(test)]
             untyped: AtomicBool::new(false) })
     }

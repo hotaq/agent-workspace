@@ -19,6 +19,7 @@
 //!   `notesRoot` must lie inside `<app data>` until L6 passes Security.
 
 pub mod access;
+pub(crate) mod aside;
 pub mod context;
 
 use crate::memory::{looks_secret, path_looks_secret};
@@ -259,6 +260,9 @@ pub struct Vault {
     /// tests only: every folder listing breaks off before its first name, or gives no file types (as some file systems do)
     #[cfg(test)]
     cut_listing: AtomicBool,
+    /// tests only: a new file of a change is written, but saving its folder reports a failure
+    #[cfg(test)]
+    pub(crate) lost_sync: AtomicBool,
     #[cfg(test)]
     untyped: AtomicBool,
 }
@@ -451,6 +455,11 @@ fn make_dirs(v: &Vault, parts: &[String]) -> io::Result<(OwnedFd, Vec<String>)> 
 
 /// A temp file (0600, new) in `dir`, fsynced, renamed over `name`, then the folder fsynced
 fn write_at(dir: &OwnedFd, name: &str, bytes: &[u8]) -> io::Result<()> {
+    put_at(dir, name, bytes, true)
+}
+
+/// [`write_at`]; without `replace`, only if nothing has the name
+fn put_at(dir: &OwnedFd, name: &str, bytes: &[u8], replace: bool) -> io::Result<()> {
     let tmp = format!(".tmp-{}-{}", std::process::id(), crate::workspace::approvals::nonce().ok_or(io::ErrorKind::Other)?);
     let fd = open_at(dir.as_raw_fd(), &tmp, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW, 0o600)?;
     let mut out = File::from(fd);
@@ -462,10 +471,14 @@ fn write_at(dir: &OwnedFd, name: &str, bytes: &[u8]) -> io::Result<()> {
         e
     };
     out.write_all(bytes).and_then(|_| out.sync_all()).map_err(unlink)?;
-    let (from, to) = (cstr(&tmp)?, cstr(name)?);
-    // SAFETY: two NUL-terminated names and a descriptor we own
-    if unsafe { libc::renameat(dir.as_raw_fd(), from.as_ptr(), dir.as_raw_fd(), to.as_ptr()) } != 0 {
-        return Err(unlink(last()));
+    if replace {
+        let (from, to) = (cstr(&tmp)?, cstr(name)?);
+        // SAFETY: two NUL-terminated names and a descriptor we own
+        if unsafe { libc::renameat(dir.as_raw_fd(), from.as_ptr(), dir.as_raw_fd(), to.as_ptr()) } != 0 {
+            return Err(unlink(last()));
+        }
+    } else {
+        aside::rename_new(dir, &tmp, name).map_err(unlink)?;
     }
     File::from(dir.try_clone()?).sync_all()
 }
@@ -669,6 +682,8 @@ impl Vault {
             walk_fails: AtomicBool::new(false),
             #[cfg(test)]
             cut_listing: AtomicBool::new(false),
+            #[cfg(test)]
+            lost_sync: AtomicBool::new(false),
             #[cfg(test)]
             untyped: AtomicBool::new(false) })
     }

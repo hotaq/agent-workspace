@@ -191,6 +191,8 @@ def once(req):
     if case == "two_requests":
         usage(99)
     status = "failed" if case == "failed" else "completed"
+    if case == "late_thread":
+        item("agentMessage", "t2", text="hi")
     send({"method": "turn/completed", "params": {"threadId": "t1", "turn": {"id": tid, "status": status, "items": []}}})
 
 
@@ -244,7 +246,7 @@ while True:
     elif method == "account/read":
         if mode == "probe_no_account" and "mcp_servers.demo.enabled=false" not in args:
             sys.exit(3)  # an MCP-discovery process must never fetch the account
-        account = None if mode == "not_signed_in" else {"type": "chatgpt", "email": None, "planType": "plus"}
+        account = None if mode in ("not_signed_in", "once_signed_out") else {"type": "chatgpt", "email": None, "planType": "plus"}
         reply(req, {"account": account, "requiresOpenaiAuth": True})
     elif method == "config/read":
         if not same_dir(req["params"].get("cwd")):
@@ -268,12 +270,14 @@ while True:
             continue
         safe = p.get("sandbox") == "read-only" and p.get("approvalPolicy") == "never" and p.get("ephemeral") is True
         safe = safe and same_dir(p.get("cwd")) and "--disable" in args
+        if mode.startswith("once_"):  # a one-off run must also turn off the tool that asks the user
+            safe = safe and "tools.experimental_request_user_input.enabled=false" in args
         if safe:
             thread_params.update(p)
             if mode.startswith("once_"):  # like Codex: the thread's own notification, before the reply names it
                 send({"method": "thread/started", "params": {"thread": {"id": "t1"}}})
             # like Codex 0.169.0: the effective settings come back with the thread (the app checks them)
-            reply(req, {"thread": {"id": "t1"}, "approvalPolicy": "never", "sandbox": {"type": "readOnly", "networkAccess": False}, "cwd": here})
+            reply(req, {"thread": {"id": "t1"}, "approvalPolicy": "on-request" if mode == "once_loose" else "never", "sandbox": {"type": "readOnly", "networkAccess": False}, "cwd": here})
             if mode == "noread":
                 time.sleep(3600)  # stops reading: the turn/start line (64 KB) fills the pipe and the write blocks
         else:

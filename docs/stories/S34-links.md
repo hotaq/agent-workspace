@@ -187,8 +187,11 @@ Memory has no revision number, so Thoth compares the whole record.
   Today's `add`, `edit` and `delete` lock one store per call, so they cannot be chained.
 - Two files cannot be written as one: write the new first, remove the old after. A crash can leave a double, never a loss.
 - Undo puts back the exact record. Today's `restore` (`memory/mod.rs:780`) refuses model memories and makes a new id, so PR 1 adds this.
-- Changed since: write nothing, say why, drop that step. Refused (scope full, pin cap): write nothing, say why, keep the step.
-  A step of a bot that was deleted can never be undone: it is dropped, so that the step before it can be.
+- Changed since: write nothing, say why, drop that step. Refused (scope full, pin cap, a list of bots that can't be read): write
+  nothing, say why, keep the step.
+- A bot deleted or being deleted: a new memory saved for it went with it and counts as taken out, so Undo brings back every old
+  memory and the card. If an old memory was that bot's, Undo writes nothing, says the bot was deleted and drops the step, so the
+  step before it can be undone. Never half undone.
 - History is in the app's memory and cleared when the owner leaves the page. Memory and note changes share it, newest first.
 
 **Notes.** Today's Undo (`Vault::restore`, `vault/mod.rs:1017`) cannot be used as it is: it keeps only the last deleted note (a later

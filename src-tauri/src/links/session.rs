@@ -232,10 +232,19 @@ fn blocked(from: &Stores, back: &[Step]) -> &'static str {
     why
 }
 
-/// A step names a bot that was deleted, or is being deleted. A list that can't be read says nothing.
-fn bot_gone(from: &Stores, back: &[Step]) -> bool {
-    let Ok(bots) = from.bots.list() else { return false };
-    back.iter().any(|step| matches!(&step.scope, Scope::Bot(id) if !bots.iter().any(|b| &b.id == id && !b.deleting)))
+/// What of `back` can still be written when a bot it names is deleted or being deleted. A new memory of that bot went
+/// with it: nothing is left to take out or check there. `None`: an old memory was that bot's, it can't come back, and a
+/// change is never half undone. While the list of bots can't be read, no step that names a bot is written.
+fn still(from: &Stores, back: &[Step]) -> Result<Option<Vec<Step>>, ErrorPayload> {
+    if !back.iter().any(|s| matches!(s.scope, Scope::Bot(_))) {
+        return Ok(Some(back.to_vec()));
+    }
+    let bots = from.bots.list().map_err(|_| memory::unavailable())?;
+    let gone = |s: &Step| matches!(&s.scope, Scope::Bot(id) if !bots.iter().any(|b| &b.id == id && !b.deleting));
+    if back.iter().any(|s| gone(s) && s.after.is_some() && s.after != s.before) {
+        return Ok(None);
+    }
+    Ok(Some(back.iter().filter(|s| !gone(s)).cloned().collect()))
 }
 
 impl Links {
@@ -337,7 +346,7 @@ impl Links {
         Ok(self.view(from, engine))
     }
 
-    /// Takes back the newest change, or says why it can't: a memory of it was edited since
+    /// Takes back the newest change, or says why it can't: a memory of it was edited since, or its bot was deleted
     pub fn undo(&self, from: &Stores, engine: &str) -> Result<View, ErrorPayload> {
         {
             let mut held = self.held();
@@ -347,7 +356,22 @@ impl Links {
                 (undo.done.pop(), undo.left)
             };
             if let Some(done) = step {
-                match swap(from.owner, model, &done.back) {
+                let keep = |done| {
+                    let mut undo = self.done();
+                    if undo.left == since {
+                        undo.done.push(done);
+                    }
+                };
+                let back = match still(from, &done.back) {
+                    Ok(Some(back)) => back,
+                    // never to be undone: what was saved since stays
+                    Ok(None) => return Err(refused("links_undo_changed", "bot")),
+                    Err(e) => {
+                        keep(done);
+                        return Err(e);
+                    }
+                };
+                match swap(from.owner, model, &back) {
                     Ok(_) => {
                         if let Some(last) = held.last.as_mut().filter(|l| l.at == done.at) {
                             let place = done.place.min(last.cards.len());
@@ -355,13 +379,9 @@ impl Links {
                         }
                     }
                     // never to be undone: the edit stays
-                    Err(ChangeError::Changed) => return Err(refused("links_undo_changed", blocked(from, &done.back))),
+                    Err(ChangeError::Changed) => return Err(refused("links_undo_changed", blocked(from, &back))),
                     Err(ChangeError::Memory(e)) => {
-                        // a bot that is gone never comes back, and its step must not block the ones before it
-                        let mut undo = self.done();
-                        if undo.left == since && !bot_gone(from, &done.back) {
-                            undo.done.push(done);
-                        }
+                        keep(done);
                         return Err(memory::payload(&e));
                     }
                 }

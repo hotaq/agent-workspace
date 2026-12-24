@@ -49,10 +49,14 @@ fn with_commands<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
         .plugin(stay_on_app_page())
         // A new page (a reload, or the page's process died) holds no chat's turns: chats read them from disk again
         .on_page_load(|webview, payload| {
-            if matches!(payload.event(), tauri::webview::PageLoadEvent::Started)
-                && let Some(chats) = webview.try_state::<std::sync::Arc<chat::Chats>>()
-            {
-                chats.page_loaded();
+            if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+                if let Some(chats) = webview.try_state::<std::sync::Arc<chat::Chats>>() {
+                    chats.page_loaded();
+                }
+                // S34: the new page shows no Undo
+                if let Some(links) = webview.try_state::<std::sync::Arc<links::session::Links>>() {
+                    links.leave();
+                }
             }
         })
         // S34: a window that is gone can show no Links run
@@ -133,6 +137,9 @@ fn with_commands<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
             links::session::links_view,
             links::session::links_run,
             links::session::links_cancel,
+            links::session::links_change,
+            links::session::links_undo,
+            links::session::links_leave,
             settings::settings_get,
             settings::settings_set,
             engine::claude::admin::mcp_servers_list,

@@ -265,6 +265,12 @@ pub struct Vault {
     pub(crate) lost_sync: AtomicBool,
     #[cfg(test)]
     untyped: AtomicBool,
+    /// tests only: another program saves these bytes as this note's file right before a change moves it aside
+    #[cfg(test)]
+    pub(crate) saved_before_aside: Mutex<Option<(String, Vec<u8>)>>,
+    /// tests only: runs once, after a walk has read the files and before its result is taken
+    #[cfg(test)]
+    pub(crate) after_walk: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 fn uid() -> u32 {
@@ -685,7 +691,11 @@ impl Vault {
             #[cfg(test)]
             lost_sync: AtomicBool::new(false),
             #[cfg(test)]
-            untyped: AtomicBool::new(false) })
+            untyped: AtomicBool::new(false),
+            #[cfg(test)]
+            saved_before_aside: Mutex::new(None),
+            #[cfg(test)]
+            after_walk: Mutex::new(None) })
     }
 
     #[cfg(test)]
@@ -742,6 +752,13 @@ impl Vault {
                 }
             }
             self.walk(&self.root, &mut vec![], &mut walk, &cache).map_err(|_| VaultError::Io)?;
+            #[cfg(test)]
+            {
+                let hook = self.after_walk.lock().unwrap_or_else(|e| e.into_inner()).take();
+                if let Some(hook) = hook {
+                    hook();
+                }
+            }
             // an id on two files is not trusted: both are left out
             let mut count: HashMap<&str, usize> = HashMap::new();
             for e in &walk.found {

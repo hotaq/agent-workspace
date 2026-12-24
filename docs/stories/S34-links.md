@@ -95,6 +95,27 @@ So the promise is "nothing it can call can act", not "no tool is offered".
 - A `draft` the owner did not change goes to the model store (`add_model`, chat id `links`), also when saved from "Edit…", and gets
   the "from file or web" tag if the run sent any note or tagged memory. It is the owner's only once the owner changes the text, and the
   screen says so.
+- **One All chats memory and one bot's** are never merged and get no "Keep this one". A click deletes only what everyone who
+  read it can still do without, so the All chats one is never deleted from such a card:
+
+  | Card | Offered |
+  |---|---|
+  | conflict | Delete memory (the bot's), Open memory (All chats) |
+  | duplicate | Delete memory (the bot's) |
+  | stale, the old one is the bot's | Delete memory and Edit… (the bot's) |
+  | stale, the old one is All chats | Open memory (All chats) |
+  | any, only the All chats one is tagged "from file or web" | Open memory (All chats) |
+
+  "Open memory" goes to that item on the Memory page, with one line that says why the card cannot delete it. The approved
+  picture showed such a conflict with "Keep this one" on both; this rule replaces that example.
+- **Ask first:** a "Keep this one" or "Delete memory" that would delete a memory not tagged "from file or web" and leave the
+  tagged one of the same card shows both full texts and needs a second press.
+- Every button's rule is checked again in Rust at the click: a change the card does not offer, or one that asks first and was
+  not confirmed, writes nothing.
+- A card keeps its `why` line until the next run or quit, also when another item of that run has been deleted since (a v1
+  limit: only the owner sees it, and it is never written to disk). Its `draft` is then no longer saved in one click: "Edit…"
+  remains.
+- A card whose note is moved or re-shared goes until the next run.
 - × dismisses a card and keeps both items. There is no "Keep both" button; the accessible name of × says it ("Dismiss duplicate, keep both").
 - Caps stay: 20 model memories and 10 tagged per scope (`memory/tools.rs:40`), 8 KiB per scope (`memory/mod.rs:34`), 5 pins.
 
@@ -269,3 +290,5 @@ Each uses the owner's usage limit; the team lead says go before each. Sample dat
 - 2026-12-23: after Security's review, a suggested text is treated as coming from everything sent in the run.
 - 2026-12-23: owner decided the five questions; notes can be deleted and merged, with the rules in "Changing notes".
 - 2026-12-23: four points settled with the design: × replaces "Keep both", keeping one note leaves its access, changed cards, what "Edit…" keeps.
+- [ ] L15 No card deletes an All chats memory while it also shows a bot's, and the two are never merged; the command refuses it too.
+- [ ] L16 A change that asks first writes nothing without the confirmation, and checks both memories again after it.

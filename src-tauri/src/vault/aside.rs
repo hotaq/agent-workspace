@@ -132,6 +132,10 @@ impl Writer<'_> {
         let entry = self.index.notes.get(id).cloned().ok_or(VaultError::Conflict)?;
         let dir = dirs_at(&self.vault.root, &entry.dirs, false).map_err(|_| VaultError::Conflict)?;
         let name = format!("{PREFIX}{id}-{}", crate::workspace::approvals::nonce().ok_or(VaultError::Io)?);
+        #[cfg(test)]
+        if let Some((_, bytes)) = self.vault.saved_before_aside.lock().unwrap_or_else(|e| e.into_inner()).take_if(|(of, _)| of == id) {
+            put_at(&dir, &format!("{id}.md"), &bytes, true).map_err(|_| VaultError::Io)?;
+        }
         rename_new(&dir, &format!("{id}.md"), &name).map_err(|e| if e.kind() == io::ErrorKind::NotFound { VaultError::Conflict } else { VaultError::Io })?;
         sync(&dir);
         // a reindex that runs now must start again

@@ -90,8 +90,6 @@ pub struct Card {
     pub why: String,
     /// Suggested memory text. Never set for two notes.
     pub draft: Option<String>,
-    /// Where an idea's one-click "Add memory" writes; `None`: "Edit…" only
-    pub add: Option<Scope>,
     /// An unchanged draft is saved with the "from file or web" tag
     pub tagged: bool,
 }
@@ -271,7 +269,7 @@ struct Link {
 
 /// The reply of the engine, which is untrusted data: `{"links":[{"type","refs","why","draft"}]}`. The reply names what a
 /// card shows and nothing else; scope, store, tag and buttons are decided here.
-pub fn parse(reply: &str, run: &Run, app_data: &Path, bots: &Bots) -> Result<Vec<Card>, ReplyError> {
+pub fn parse(reply: &str, run: &Run) -> Result<Vec<Card>, ReplyError> {
     if reply.len() > REPLY_BYTES {
         return Err(ReplyError::TooLarge);
     }
@@ -281,7 +279,7 @@ pub fn parse(reply: &str, run: &Run, app_data: &Path, bots: &Bots) -> Result<Vec
     Ok(links
         .iter()
         .filter(|link| link.is_object())
-        .filter_map(|link| card(Link::deserialize(link).ok()?, run, app_data, bots))
+        .filter_map(|link| card(Link::deserialize(link).ok()?, run))
         .filter(|card| {
             let mut refs = card.refs.clone();
             refs.sort();
@@ -292,7 +290,7 @@ pub fn parse(reply: &str, run: &Run, app_data: &Path, bots: &Bots) -> Result<Vec
 }
 
 /// One link as a card, or `None` when anything about it is wrong
-fn card(link: Link, run: &Run, app_data: &Path, bots: &Bots) -> Option<Card> {
+fn card(link: Link, run: &Run) -> Option<Card> {
     let Link { kind, refs, why, draft } = link;
     let most = if kind == Kind::Idea { 5 } else { 2 };
     if !(2..=most).contains(&refs.len()) || refs.iter().collect::<BTreeSet<_>>().len() != refs.len() {
@@ -318,32 +316,37 @@ fn card(link: Link, run: &Run, app_data: &Path, bots: &Bots) -> Option<Card> {
         Source::Memory { note, .. } => note.by.as_ref().is_some_and(|by| by.outside),
         Source::Note { .. } => true,
     });
-    let add = (kind == Kind::Idea && draft.is_some())
-        .then(|| {
-            items.iter().find_map(|i| match &i.source {
-                Source::Memory { scope: scope @ Scope::Bot(_), .. } => Some(scope.clone()),
-                _ => None,
-            })
-        })
-        .map(|bot| bot.unwrap_or(Scope::All))
-        .filter(|scope| may_add(run, scope, app_data, bots));
-    Some(Card { kind, refs, why, draft, add, tagged })
+    Some(Card { kind, refs, why, draft, tagged })
 }
 
 fn item<'a>(run: &'a Run, reference: &str) -> Option<&'a Item> {
     run.items.iter().find(|i| i.reference == reference)
 }
 
+/// The same item as it was read: pinning it is not a change
+fn same(then: &Source, now: &Source) -> bool {
+    match (then, now) {
+        (Source::Memory { scope, note }, Source::Memory { scope: s, note: n }) => scope == s && note.id == n.id && memory::Note { pinned: n.pinned, ..note.clone() } == *n,
+        _ => then == now,
+    }
+}
+
 /// May a suggested text be saved in `scope` with one click? The model read every item, so the text may hold any of them:
+/// each must still be there as it was read (a deleted text must not come back, a moved note has another rule), and
 /// everyone who would read the new memory, on either engine, must already read them all. Asked again at the click.
-pub fn may_add(run: &Run, scope: &Scope, app_data: &Path, bots: &Bots) -> bool {
-    let Ok(bots) = bots.list() else { return false };
+pub fn may_add(run: &Run, scope: &Scope, from: &Stores) -> bool {
+    let now = gather(from, &run.engine, true);
+    run.items.iter().all(|item| now.items.iter().any(|n| same(&item.source, &n.source))) && readers_ok(run, scope, from)
+}
+
+fn readers_ok(run: &Run, scope: &Scope, from: &Stores) -> bool {
+    let Ok(bots) = from.bots.list() else { return false };
     let readers: Vec<&str> = match scope {
         Scope::All => std::iter::once(DEFAULT_AGENT).chain(bots.iter().map(|b| b.id.as_str())).collect(),
         Scope::Bot(id) if bots.iter().any(|b| &b.id == id && !b.deleting) => vec![id],
         _ => return false,
     };
-    let access = Access::load(app_data);
+    let access = Access::load(from.app_data);
     run.items.iter().all(|item| match &item.source {
         Source::Memory { scope: of, .. } => *of == Scope::All || of == scope,
         Source::Note { id, folder, .. } => access.as_ref().is_ok_and(|access| {
@@ -352,6 +355,93 @@ pub fn may_add(run: &Run, scope: &Scope, app_data: &Path, bots: &Bots) -> bool {
             !access.engines.contains_key(id) && access.chat_narrow.values().all(|ids| ids.contains(id)) && readers.iter().all(|a| access.rule_level(a, &note).is_some())
         }),
     })
+}
+
+/// Where an idea's one-click "Add memory" writes: the bot whose memory is on the card, else All chats
+pub fn add_scope(run: &Run, card: &Card) -> Scope {
+    memories(run, card).iter().find(|m| matches!(m.1, Scope::Bot(_))).map_or(Scope::All, |m| m.1.clone())
+}
+
+/// What a card's buttons may do, by ref. A click is checked against this again.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Offers {
+    /// "Keep this one" under these
+    pub keep: Vec<String>,
+    /// "Delete memory" under these
+    pub delete: Vec<String>,
+    /// "Edit…"
+    pub edit: bool,
+    /// "Add memory" in one click; only the view can tell ([`may_add`])
+    pub add: bool,
+    /// "Open memory" under this one, which the card may not change
+    pub open: Option<String>,
+    pub note: Option<Reason>,
+    /// The "Keep this one" and "Delete memory" that ask first: they would delete a memory not from a file or web and
+    /// leave one that is
+    pub confirm: Vec<String>,
+}
+
+/// Why a card of an All chats memory and a bot's offers what it offers
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Reason {
+    /// A conflict: the bot reads both
+    Reads,
+    /// A duplicate: the bot still reads the All chats one
+    Keeps,
+    /// Stale, and only that bot has the newer one
+    Newer,
+    /// The All chats one is from a file or web and the bot's is not
+    Tagged,
+}
+
+/// One click deletes only what everyone who read it can still do without: between an All chats memory and a bot's, only
+/// the bot's, never the All chats one, and never the only one not from a file or web. They are never merged.
+pub fn offers(run: &Run, card: &Card) -> Offers {
+    let mut offers = Offers::default();
+    let memories = memories(run, card);
+    let tagged = |note: &memory::Note| note.by.as_ref().is_some_and(|by| by.outside);
+    let refs = || memories.iter().map(|m| m.0.to_owned()).collect::<Vec<_>>();
+    match card.kind {
+        Kind::Related => return offers,
+        Kind::Idea => {
+            offers.edit = card.draft.is_some();
+            return offers;
+        }
+        _ => {}
+    }
+    let all = memories.iter().find(|m| *m.1 == Scope::All);
+    let own = memories.iter().find(|m| matches!(m.1, Scope::Bot(_)));
+    let old = card.refs.first();
+    if let (Some(all), Some(own)) = (all, own) {
+        offers.note = match card.kind {
+            _ if tagged(all.2) && !tagged(own.2) => Some(Reason::Tagged),
+            Kind::Conflict => Some(Reason::Reads),
+            Kind::Duplicate => Some(Reason::Keeps),
+            _ if old.is_some_and(|r| r == all.0) => Some(Reason::Newer),
+            _ => None,
+        };
+        if !matches!(offers.note, Some(Reason::Tagged | Reason::Newer)) {
+            offers.delete = vec![own.0.to_owned()];
+            offers.edit = card.kind == Kind::Stale;
+        }
+        if matches!(offers.note, Some(Reason::Reads | Reason::Newer | Reason::Tagged)) {
+            offers.open = Some(all.0.to_owned());
+        }
+    } else if card.kind == Kind::Stale || memories.len() == 1 {
+        // the old one, or a memory beside a note
+        offers.delete = refs().into_iter().filter(|r| card.kind != Kind::Stale || old == Some(r)).collect();
+        offers.edit = true;
+    } else if memories.len() == 2 {
+        offers.keep = refs();
+        offers.edit = card.kind == Kind::Duplicate;
+    }
+    // "Keep this one" deletes the other one; "Delete memory" deletes the one it is under
+    let asks = |gone: &str, stays: &str| memories.iter().any(|m| m.0 == gone && !tagged(m.2)) && memories.iter().any(|m| m.0 == stays && tagged(m.2));
+    let other = |of: &str| memories.iter().find(|m| m.0 != of).map_or("", |m| m.0);
+    offers.confirm = offers.keep.iter().filter(|r| asks(other(r), r)).chain(offers.delete.iter().filter(|r| asks(r, other(r)))).cloned().collect();
+    offers
 }
 
 /// The card's memory items: ref, scope and the record the run read
@@ -373,12 +463,12 @@ fn step(scope: &Scope, before: Option<&memory::Note>, after: Option<memory::Note
 // screen sends back. Every memory on the card is in the change, so each must still be what the run read.
 
 /// "Keep this one" on two memories of one scope: `keep` stays as it is, the other goes
-pub fn keep(run: &Run, card: &Card, keep: &str) -> Result<Vec<Step>, MemoryError> {
-    let both = memories(run, card);
-    let offered = matches!(card.kind, Kind::Duplicate | Kind::Conflict) && both.len() == 2 && both[0].1 == both[1].1;
-    if !offered || !both.iter().any(|m| m.0 == keep) {
+pub fn keep(run: &Run, card: &Card, keep: &str, confirmed: bool) -> Result<Vec<Step>, MemoryError> {
+    let offers = offers(run, card);
+    if !offers.keep.iter().any(|r| r == keep) || (!confirmed && offers.confirm.iter().any(|r| r == keep)) {
         return Err(MemoryError::NotAllowed);
     }
+    let both = memories(run, card);
     let pinned = both.iter().any(|m| m.2.pinned);
     Ok(both
         .iter()
@@ -394,32 +484,21 @@ pub fn keep(run: &Run, card: &Card, keep: &str) -> Result<Vec<Step>, MemoryError
 }
 
 /// "Delete memory"
-pub fn delete(run: &Run, card: &Card, reference: &str) -> Result<Vec<Step>, MemoryError> {
-    let memories = memories(run, card);
-    let offered = match card.kind {
-        Kind::Stale => card.refs.first().is_some_and(|r| r == reference),
-        Kind::Duplicate | Kind::Conflict => memories.len() == 1, // a memory beside a note
-        _ => false,
-    };
-    if !offered || !memories.iter().any(|m| m.0 == reference) {
+pub fn delete(run: &Run, card: &Card, reference: &str, confirmed: bool) -> Result<Vec<Step>, MemoryError> {
+    let offers = offers(run, card);
+    if !offers.delete.iter().any(|r| r == reference) || (!confirmed && offers.confirm.iter().any(|r| r == reference)) {
         return Err(MemoryError::NotAllowed);
     }
-    Ok(memories.iter().map(|&(r, scope, note)| step(scope, Some(note), (r != reference).then(|| note.clone()))).collect())
+    Ok(memories(run, card).iter().map(|&(r, scope, note)| step(scope, Some(note), (r != reference).then(|| note.clone()))).collect())
 }
 
 /// "Add memory", and Save of "Edit…": `text` as a memory in `scope`, in place of the card's old memory (stale), of both
 /// (duplicate), or of nothing (idea). A draft left as it was is never the owner's and keeps the outside tag.
 pub fn save(run: &Run, card: &Card, scope: &Scope, text: &str) -> Result<Vec<Step>, MemoryError> {
-    let memories = memories(run, card);
-    let offered = match card.kind {
-        Kind::Idea | Kind::Stale => true,
-        Kind::Duplicate => !memories.is_empty(),
-        Kind::Conflict => memories.len() == 1,
-        Kind::Related => false,
-    };
-    if !offered || matches!(scope, Scope::Folder(_)) {
+    if !offers(run, card).edit || matches!(scope, Scope::Folder(_)) {
         return Err(MemoryError::NotAllowed);
     }
+    let memories = memories(run, card);
     let text = memory::clean(text)?;
     let replaced = |reference: &str| match card.kind {
         Kind::Idea => false,

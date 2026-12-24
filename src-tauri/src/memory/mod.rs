@@ -76,6 +76,13 @@ pub struct Note {
     pub pinned: bool,
 }
 
+impl Note {
+    /// The form of every id Thoth writes, and the only one it reads back
+    fn id_ok(id: &str) -> bool {
+        id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit())
+    }
+}
+
 /// S32: pins in one scope, owner notes and model memories together
 pub const PINS_PER_SCOPE: usize = 5;
 
@@ -97,6 +104,10 @@ impl Prov {
     /// `claude` or `codex`, the only engines that write memories
     fn engine_ok(engine: &str) -> bool {
         matches!(engine, "claude" | "codex")
+    }
+
+    fn chat_ok(chat_id: &str) -> bool {
+        chat_id.len() <= 64 && chat_id.bytes().all(|b| b.is_ascii_graphic())
     }
 }
 
@@ -656,13 +667,13 @@ impl Memory {
         }
         let notes = doc["notes"].as_array().ok_or_else(bad)?;
         let note = |n: &Value| {
-            let id = n["id"].as_str().filter(|id| id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()))?;
+            let id = n["id"].as_str().filter(|id| Note::id_ok(id))?;
             let text = n["text"].as_str()?;
             // every note as the app keeps it (M2 + M3 hold for a file edited by hand too)
             (clean(text).ok()? == text).then_some(())?;
             let by = if self.model {
                 let engine = n["engine"].as_str().filter(|e| Prov::engine_ok(e))?;
-                let chat_id = n["chatId"].as_str().filter(|c| c.len() <= 64 && c.bytes().all(|b| b.is_ascii_graphic()))?;
+                let chat_id = n["chatId"].as_str().filter(|c| Prov::chat_ok(c))?;
                 Some(Prov { engine: engine.to_owned(), chat_id: chat_id.to_owned(), created_at: n["createdAt"].as_u64()?, outside: n["outside"].as_bool()? })
             } else {
                 None
@@ -748,7 +759,7 @@ impl Memory {
     /// S28: a model memory (only on the model store), with its source set by Thoth. Beyond the owner's caps: at most
     /// [`tools::MODEL_PER_SCOPE`] memories in a scope, and at most [`tools::TAGGED_PER_SCOPE`] of them from file/web.
     pub fn add_model(&self, scope: &Scope, text: &str, engine: &str, chat_id: &str, outside: bool) -> Result<Note, MemoryError> {
-        if !self.model || !Prov::engine_ok(engine) || chat_id.len() > 64 || !chat_id.bytes().all(|b| b.is_ascii_graphic()) {
+        if !self.model || !Prov::engine_ok(engine) || !Prov::chat_ok(chat_id) {
             return Err(MemoryError::BadArguments);
         }
         let by = Prov { engine: engine.to_owned(), chat_id: chat_id.to_owned(), created_at: now_ms(), outside };

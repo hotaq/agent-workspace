@@ -137,6 +137,25 @@ mod tests {
     }
 
     #[test]
+    fn s34_a_page_load_ends_the_run() {
+        let fake = Fake::new("once_hang");
+        let data = std::env::temp_dir().join(format!("aw-links-reload-{}", std::process::id()));
+        std::fs::create_dir_all(&data).unwrap();
+        let chats = Arc::new(Chats::new(&fake.program(), data.join("chats")));
+        let run = chats.links_start(chats.epoch()).unwrap();
+        let running = {
+            let chats = chats.clone();
+            std::thread::spawn(move || chats.links_ask("[]", &run.handle))
+        };
+        fake.wait_started();
+        chats.page_loaded();
+        assert_eq!(running.join().unwrap().unwrap_err().kind, "links_cancelled");
+        chats.close();
+        fake.assert_none_running();
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    #[test]
     fn s34_a_cause_the_owner_can_act_on_keeps_its_own_kind() {
         assert_eq!(failed(CodexError::Timeout, false).kind, "links_timeout");
         assert_eq!(failed(CodexError::Protocol("x"), false).kind, "links_error");

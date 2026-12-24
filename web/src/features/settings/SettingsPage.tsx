@@ -27,7 +27,7 @@ const kindOf = (e: unknown) => (typeof e === "object" && e !== null && "kind" in
 /** The field an error belongs under; everything else goes above the buttons */
 const place = (kind: string): McpErrors =>
   kind === "name_invalid" || kind === "name_reserved" || kind === "name_taken" ? { name: kind }
-    : kind === "program_missing" || kind === "program_unsafe" || kind === "program_shell" ? { target: kind }
+    : kind === "program_missing" || kind === "program_unsafe" || kind === "program_shell" || kind === "program_in_bot_folder" ? { target: kind }
       : { form: kind };
 
 export function SettingsPage({ api, toolbar, behind, onClose }: {
@@ -179,7 +179,10 @@ export function SettingsPage({ api, toolbar, behind, onClose }: {
       apply(list);
       shut();
     } catch (e) {
-      if (alive.current) setErrors(place(kindOf(e)));
+      if (!alive.current) return;
+      // an edit that keeps its program shows no Program field: what belongs under it goes above the buttons, not nowhere
+      const at = place(kindOf(e));
+      setErrors(saved?.target && at.target ? { form: at.target } : at);
     } finally {
       busy.current = false;
     }

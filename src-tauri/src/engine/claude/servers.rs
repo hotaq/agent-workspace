@@ -19,7 +19,8 @@ use crate::bots::{Bots, Who};
 use crate::settings::Settings;
 use crate::workspace::{Activity, plain};
 use serde_json::{Map, Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
+use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
@@ -360,6 +361,50 @@ fn overlaps_protected(path: &Path, plan: &Plan) -> bool {
     path.parent().is_none() || homes.iter().any(|h| h.starts_with(path)) || protected.iter().any(|p| path.starts_with(p) || p.starts_with(path))
 }
 
+/// Every folder and link that `path` goes through, one link at a time (`..` is taken from where a link led). A missing part
+/// ends the walk, and so do too many links: `canonicalize` refuses both, with their own reasons
+fn walked(path: &Path) -> Vec<PathBuf> {
+    let mut pending: VecDeque<OsString> = path.components().map(|c| c.as_os_str().to_owned()).collect();
+    let (mut at, mut seen, mut links) = (PathBuf::from("/"), Vec::new(), 0);
+    while let Some(part) = pending.pop_front() {
+        if part == "/" {
+            at = PathBuf::from("/");
+        } else if part == ".." {
+            at.pop();
+        } else if part != "." {
+            let next = at.join(part);
+            seen.push(next.clone());
+            let Ok(meta) = std::fs::symlink_metadata(&next) else { break };
+            if !meta.is_symlink() {
+                at = next;
+                continue;
+            }
+            links += 1;
+            let Ok(target) = std::fs::read_link(&next) else { break };
+            if links > 40 {
+                break;
+            }
+            for c in target.components().rev() {
+                pending.push_front(c.as_os_str().to_owned());
+            }
+        }
+    }
+    seen
+}
+
+/// S35: a server's program and files are kept outside bot folders and the folders above them. Judged by each path as written
+/// and by where it leads, by the runtime's folder, which the server reads too, and by everything on the way there (inside a
+/// bot's folder only: the folders above are on the way to most places)
+pub(super) fn reaches_bots(config: &Config, bots: Option<&Bots>) -> bool {
+    let reaches = |p: &Path| crate::bots::in_bot_folders(p) || bots.is_some_and(|b| b.reaches_bot_folders(p));
+    let inside = |p: &PathBuf| crate::bots::in_bot_folders(p) || bots.is_some_and(|b| b.in_real_bot_folders(p));
+    let install = std::fs::canonicalize(&config.command).ok().and_then(|c| install_dir(&c));
+    std::iter::once(&config.command)
+        .chain(&config.files)
+        .any(|p| reaches(p) || std::fs::canonicalize(p).is_ok_and(|real| reaches(&real)) || walked(p).iter().any(inside))
+        || install.is_some_and(|p| reaches(&p))
+}
+
 /// A server that is checked and ready to start
 struct Prepared {
     config: Config,
@@ -412,6 +457,9 @@ fn prepare(config: &Config, plan: &Plan) -> Result<Prepared, &'static str> {
     // with no home or folder to compare with, no protection would work: nothing starts (fail closed)
     if !plan.home.is_absolute() || !plan.folder.is_absolute() || !plan.data.is_absolute() {
         return Err("the account's home or the chat's folder is not known");
+    }
+    if reaches_bots(config, plan.bots.as_deref()) {
+        return Err("the command or a file is in a bot's folder or above them");
     }
     let command = std::fs::canonicalize(&config.command).map_err(|_| "the command is not there")?;
     let meta = std::fs::metadata(&command).map_err(|_| "the command is not there")?;
@@ -1593,5 +1641,136 @@ mod tests {
         assert!(!bridge.may_use("fake"), "the chat is a bot's now");
         std::fs::write(t.p("data/bots/homes.json"), "{").unwrap();
         assert!(start(plan("other", &own, Some(&bots))).names().is_empty(), "a refused record: not sure, so none");
+    }
+
+    /// A bot writes in its folder with no card, so no server's program or file is taken from there, in any chat
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_server_kept_in_a_bots_folder_does_not_start_in_any_chat() {
+        use crate::bots::{Bot, Bots, DEFAULT_ID};
+        let t = Tree::new();
+        let bots = Arc::new(Bots::at(&t.p("data")).with_home(Some(t.p("home"))));
+        let maker = bots.add(&Bot { name: "Maker".into(), ..Bot::default_bot() }).unwrap().id;
+        let own = PathBuf::from(bots.home_folder(DEFAULT_ID).unwrap().unwrap());
+        let theirs = PathBuf::from(bots.home_folder(&maker).unwrap().unwrap());
+        let mut kept = vec![("ordinary", t.fake_list()["fake"].clone())];
+        let in_a_bots = |command: PathBuf, files: PathBuf| json!({"command": command, "args": [t.p("srv/server.pl")], "env": ["SECRET_TOKEN"], "files": [t.p("srv"), files]});
+        std::fs::write(theirs.join("server.pl"), FAKE_SERVER).unwrap();
+        std::fs::write(own.join("server.pl"), FAKE_SERVER).unwrap();
+        std::fs::copy("/usr/bin/true", theirs.join("program")).unwrap();
+        std::fs::set_permissions(theirs.join("program"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        symlink("/usr/bin/perl", theirs.join("perl")).unwrap(); // a link inside, to a system program
+        symlink(t.p("other"), theirs.join("out")).unwrap();
+        symlink(&theirs, t.p("srv-in")).unwrap(); // and one outside can lead in
+        kept.push(("theirs", in_a_bots("/usr/bin/perl".into(), theirs.join("server.pl"))));
+        kept.push(("default", in_a_bots("/usr/bin/perl".into(), own.join("server.pl"))));
+        kept.push(("program", in_a_bots(theirs.join("program"), t.p("srv"))));
+        kept.push(("link-program", in_a_bots(theirs.join("perl"), t.p("srv"))));
+        kept.push(("link-out", in_a_bots("/usr/bin/perl".into(), theirs.join("out"))));
+        kept.push(("link-in", in_a_bots("/usr/bin/perl".into(), t.p("srv-in"))));
+        let list: serde_json::Map<String, Value> = kept.iter().map(|(name, entry)| ((*name).to_owned(), entry.clone())).collect();
+        let (configs, refused) = parse(&Value::Object(list.clone()));
+        assert!(refused.is_empty() && configs.len() == kept.len());
+        t.plan(Value::Object(list));
+        for folder in [t.p("work"), own.clone()] {
+            let plan = Plan { home: t.p("home"), data: t.p("data"), folder: folder.clone(), chat: "chat".into(), bots: Some(bots.clone()) };
+            // an unsafe secret file is its own refusal: the folder is judged before any is read
+            for config in configs.iter().filter(|c| c.name != "ordinary") {
+                t.secret(&config.name, 0o644);
+                assert_eq!(prepare(config, &plan).err(), Some("the command or a file is in a bot's folder or above them"), "{} from {}", config.name, folder.display());
+            }
+            t.secret("ordinary", 0o600);
+            assert_eq!(Bridge::start(&plan, &AtomicBool::new(false)).names(), ["ordinary"], "from {}", folder.display());
+        }
+    }
+
+    /// Not `~/Thoth` nor above it; a folder of its own beside `Thoth/Bots` is fine
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_server_does_not_start_from_above_the_bots_folder() {
+        use crate::bots::Bots;
+        let t = Tree::new();
+        let bots = Arc::new(Bots::at(&t.p("data")).with_home(Some(t.p("home"))));
+        std::fs::create_dir_all(t.p("home/Thoth/Bots")).unwrap();
+        std::fs::create_dir_all(t.p("home/Thoth/bin")).unwrap();
+        std::fs::create_dir_all(t.p("home/Thoth/tools")).unwrap();
+        for at in ["home/Thoth/program", "home/Thoth/bin/program", "home/Thoth/tools/program"] {
+            std::fs::copy("/usr/bin/true", t.p(at)).unwrap();
+            std::fs::set_permissions(t.p(at), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        symlink(t.p("home/Thoth"), t.p("srv/to-thoth")).unwrap();
+        let plan = Plan { home: t.p("home"), data: t.p("data"), folder: t.p("work"), chat: "chat".into(), bots: Some(bots) };
+        let said = |entry: Value| {
+            let (kept, _) = parse(&json!({"s": entry}));
+            prepare(&kept[0], &plan).err()
+        };
+        let files = |at: PathBuf| json!({"command": "/usr/bin/perl", "files": [at]});
+        let program = |at: &str| json!({"command": t.p(at)});
+        // `/var` and `/private/var` are one temp folder: the tree is canonical, so these are the real paths
+        for entry in [files(t.p("home/Thoth")), files(t.p("home/tHOTH")), files(t.p("home")), files(t.p("srv/to-thoth")), program("home/Thoth/program"), program("home/Thoth/bin/program")] {
+            assert_eq!(said(entry.clone()), Some("the command or a file is in a bot's folder or above them"), "{entry}");
+        }
+        for entry in [files(t.p("home/Thoth/tools")), program("home/Thoth/tools/program"), files(t.p("other"))] {
+            assert_eq!(said(entry.clone()), None, "{entry}");
+        }
+        // a `Thoth` that is a link: the folder it leads to is the real one
+        std::fs::rename(t.p("home/Thoth"), t.p("other/moved")).unwrap();
+        symlink(t.p("other/moved"), t.p("home/Thoth")).unwrap();
+        for at in ["other/moved", "other/moved/Bots", "other"] {
+            assert_eq!(said(files(t.p(at))), Some("the command or a file is in a bot's folder or above them"), "{at}");
+        }
+        assert_eq!(said(files(t.p("other/moved/tools"))), None);
+        // the data volume's spelling of the same folder
+        let spelled = PathBuf::from(format!("/System/Volumes/Data{}", t.p("other/moved").display()));
+        assert!(spelled.is_dir());
+        assert_eq!(said(files(spelled)), Some("the command or a file is in a bot's folder or above them"));
+    }
+
+    /// The program and the files are both outside; what matters is what the way there goes through
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_link_on_the_way_is_judged_too() {
+        use crate::bots::Bots;
+        let t = Tree::new();
+        let bots = Arc::new(Bots::at(&t.p("data")).with_home(Some(t.p("home"))));
+        let theirs = t.p("home/Thoth/Bots/Maker");
+        for dir in ["home/Thoth/Bots/Maker", "home/Cellar/tool/1/bin", "home/bin", "srv/good"] {
+            std::fs::create_dir_all(t.p(dir)).unwrap();
+        }
+        for at in ["srv/good/server", "home/Cellar/tool/1/bin/tool"] {
+            std::fs::copy("/usr/bin/true", t.p(at)).unwrap();
+            std::fs::set_permissions(t.p(at), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        symlink(t.p("srv/good/server"), theirs.join("hop")).unwrap();
+        symlink(t.p("srv/good"), theirs.join("dir-hop")).unwrap();
+        symlink(theirs.join("hop"), t.p("srv/via")).unwrap();
+        symlink(theirs.join("dir-hop"), t.p("srv/dir-via")).unwrap();
+        symlink("../home/Thoth/Bots/Maker/hop", t.p("srv/relative")).unwrap();
+        symlink("loop-b", t.p("srv/loop-a")).unwrap();
+        symlink("loop-a", t.p("srv/loop-b")).unwrap();
+        symlink("../Cellar/tool/1/bin/tool", t.p("home/bin/tool")).unwrap(); // as Homebrew links
+        let plan = Plan { home: t.p("home"), data: t.p("data"), folder: t.p("work"), chat: "chat".into(), bots: Some(bots) };
+        let said = |entry: Value| {
+            let (kept, _) = parse(&json!({"s": entry}));
+            prepare(&kept[0], &plan).err()
+        };
+        let files = |at: &str| json!({"command": "/usr/bin/perl", "files": [t.p(at)]});
+        let program = |at: &str| json!({"command": t.p(at)});
+        for entry in [program("srv/via"), files("srv/via"), program("srv/dir-via/server"), files("srv/dir-via"), program("srv/relative"), files("srv/relative")] {
+            assert_eq!(said(entry.clone()), Some("the command or a file is in a bot's folder or above them"), "{entry}");
+        }
+        assert_eq!(said(program("srv/loop-a")), Some("the command is not there"));
+        assert_eq!(said(files("srv/loop-a")), Some("a file of the server is not there"));
+        assert_eq!(said(program("srv/none")), Some("the command is not there"));
+        for entry in [program("srv/good/server"), program("home/bin/tool"), files("home/bin/tool")] {
+            assert_eq!(said(entry.clone()), None, "{entry}");
+        }
+        // `Thoth/Bots` as a link to a folder of another name: on the way, only the real folder says it is the bots'
+        std::fs::rename(t.p("home/Thoth/Bots"), t.p("other/moved")).unwrap();
+        symlink(t.p("other/moved"), t.p("home/Thoth/Bots")).unwrap();
+        symlink(t.p("other/moved/Maker/hop"), t.p("srv/via-moved")).unwrap();
+        for entry in [program("srv/via-moved"), files("srv/via-moved")] {
+            assert_eq!(said(entry.clone()), Some("the command or a file is in a bot's folder or above them"), "{entry}");
+        }
     }
 }

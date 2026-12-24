@@ -282,6 +282,19 @@ describe("editing", () => {
     expect(names()).toContain("demo-notes-2");
   });
 
+  test("a refusal about the saved program is said although an edit shows no Program field", async () => {
+    const b = backend();
+    await mount(b.api);
+    await click(btn(S.mcp.edit("demo-notes")));
+    await flush();
+    await text(field("Name"), "demo-notes-2");
+    b.st.fail.set("mcp_server_save", { kind: "program_in_bot_folder", message: "SECRET english text" });
+    await click(btn(S.mcp.save));
+    await flush();
+    expect($$(".srv-form [role=alert]").map((e) => e.textContent)).toEqual([S.mcp.error.program_in_bot_folder]);
+    expect(host.textContent).not.toContain("SECRET english text");
+  });
+
   test("Replace on a variable asks for a new value for that name; Replace on the program asks for the program again", async () => {
     const b = backend();
     await mount(b.api);

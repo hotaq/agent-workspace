@@ -1275,12 +1275,12 @@ describe("steps and text in the order they happened, folded under the reply (S29
 
 describe("S35: Default's own folder", () => {
   const OWN = "/Users/x/Thoth/Bots/Default";
-  async function mountDefault(home: object | "waiting" = {}, start: object = {}) {
+  async function mountDefault(home: object | "waiting" = {}, start: object = {}, defaultHome: { path?: string } = {}) {
     tauri = fake();
     host = document.createElement("div");
     document.body.append(host);
     root = createRoot(host);
-    await act(async () => root.render(<ChatPane api={tauri.api} defaultHome={{}} />));
+    await act(async () => root.render(<ChatPane api={tauri.api} defaultHome={defaultHome} />));
     await tauri.resolve("chat_start", { chat: "c", loaded: false, turns: [], lastTurn: 0, ...start });
     if (home !== "waiting") await tauri.resolve("default_folder", home);
   }
@@ -1300,6 +1300,18 @@ describe("S35: Default's own folder", () => {
     await mountDefault({}, { engine: "claude", model: "claude-opus-4-8" });
     expect(blank()).toContain(`${T.folder.own.mcpClaude}${T.folder.own.later}`);
     expect(blank()).not.toContain(T.folder.own.mcp);
+  });
+
+  test.each([["codex", T.folder.own.mcp], ["claude", T.folder.own.mcpClaude]])("%s: the line about MCP servers is not shown in another bot's folder", async (engine, line) => {
+    const start = engine === "claude" ? { engine, model: "claude-opus-4-8" } : {};
+    for (const [folder, shown] of [["/Users/x/Thoth/Bots/Maker", false], ["/Users/x/thoth/bots/Maker/sub", false], [OWN, true], ["/Users/x/Projects/app", true]] as const) {
+      // a chat that has its folder asks no `default_folder`: the bot list names Default's own
+      await mountDefault("waiting", { ...start, folder }, { path: OWN });
+      expect([folder, blank().includes(line)]).toEqual([folder, shown]);
+      await act(async () => root.unmount());
+      host.remove();
+    }
+    await mountDefault({}, start); // one left for afterEach to take down
   });
 
   test.each([["codex", T.emptyTextOnly], ["claude", T.claude.emptyTextOnly]])("%s: until default_folder answers, the screen says neither text only nor No folder", async (engine, textOnly) => {

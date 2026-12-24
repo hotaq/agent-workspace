@@ -79,6 +79,19 @@ pub struct Access {
     pub shared: BTreeSet<String>,
 }
 
+/// What `access.json` says about one note: what a change of the note takes away and its Undo puts back (S34)
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Entries {
+    /// The rules that name the note, by subject
+    pub rules: Vec<Rule>,
+    pub shared: bool,
+    pub labels: Option<Vec<String>>,
+    /// An empty list is a ceiling too (no engine), not the same as none
+    pub engines: Option<Vec<String>>,
+    /// The narrowed chats that have the note
+    pub chats: BTreeSet<String>,
+}
+
 /// The bot asking. It comes from the chat's record in Rust, never from the UI or the model (B2). It always names the
 /// chat, so the chat's narrowing can never be skipped (a path that has no chat has no bot); an empty chat sees nothing.
 #[derive(Debug, Clone, Copy)]
@@ -107,6 +120,43 @@ impl Default for Access {
 }
 
 impl Access {
+    pub fn entries(&self, id: &str) -> Entries {
+        let mut rules: Vec<Rule> = self.rules.iter().filter(|r| r.kind == Kind::Note && r.target == id).cloned().collect();
+        rules.sort_by(|a, b| (&a.subject, a.level).cmp(&(&b.subject, b.level)));
+        Entries {
+            rules,
+            shared: self.shared.contains(id),
+            labels: self.labels.get(id).cloned(),
+            engines: self.engines.get(id).cloned(),
+            chats: self.chat_narrow.iter().filter(|(_, ids)| ids.iter().any(|i| i == id)).map(|(chat, _)| chat.clone()).collect(),
+        }
+    }
+
+    /// Makes `entries` all that is said about `id`. A chat that is no longer narrowed stays so.
+    pub fn set_entries(&mut self, id: &str, entries: &Entries) {
+        self.rules.retain(|r| !(r.kind == Kind::Note && r.target == id));
+        self.rules.extend(entries.rules.iter().cloned());
+        if entries.shared {
+            self.shared.insert(id.to_owned());
+        } else {
+            self.shared.remove(id);
+        }
+        for (map, value) in [(&mut self.labels, &entries.labels), (&mut self.engines, &entries.engines)] {
+            match value {
+                Some(v) => map.insert(id.to_owned(), v.clone()),
+                None => map.remove(id),
+            };
+        }
+        for (chat, ids) in &mut self.chat_narrow {
+            let (has, had) = (ids.iter().any(|i| i == id), entries.chats.contains(chat));
+            if has && !had {
+                ids.retain(|i| i != id);
+            } else if had && !has {
+                ids.push(id.to_owned());
+            }
+        }
+    }
+
     /// The one decision: may `bot` see `note` at all? It is [`Access::level`] being something.
     pub fn visible(&self, bot: &Bot, note: &NoteRef) -> bool {
         self.level(bot, note).is_some()

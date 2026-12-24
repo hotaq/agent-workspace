@@ -5,7 +5,7 @@ use crate::bots::{Bot, Bots};
 use crate::memory::swap::Step;
 use crate::memory::{self, Memory, MemoryError, Prov, Scope};
 use crate::vault::Vault;
-use crate::vault::access::{self, Access, DEFAULT_AGENT, NoteRef};
+use crate::vault::access::{self, Access, DEFAULT_AGENT, Entries, NoteRef};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::cmp::Reverse;
@@ -44,6 +44,9 @@ pub enum Source {
         chars: usize,
         /// The whole file's revision when it was read
         rev: String,
+        /// What `access.json` said about it then: a change is refused if that differs
+        #[serde(skip)]
+        entries: Entries,
     },
 }
 
@@ -217,7 +220,8 @@ fn gather(from: &Stores, engine: &str, all: bool) -> Run {
             let text: String = note.body.chars().take(NOTE_HEAD).collect();
             let chars = note.body.chars().count();
             let s = note.summary;
-            pile.add(Source::Note { id: s.id, folder: s.folder, title: s.title, text, chars, rev: s.rev }, readers);
+            let entries = access.entries(&s.id);
+            pile.add(Source::Note { id: s.id, folder: s.folder, title: s.title, text, chars, rev: s.rev, entries }, readers);
         }
     }
     // the whole message has a limit of its own, over text and wrapping: the last items give way

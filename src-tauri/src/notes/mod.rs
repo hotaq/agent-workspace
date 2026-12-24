@@ -18,6 +18,8 @@
 //! copied from Default. Nothing here is sent to a model: that is L2, which reads [`Notes::vault`] and [`Notes::access`] so the
 //! app holds one vault.
 
+pub mod change;
+
 use crate::chat::{ErrorPayload, NoteSource};
 use crate::vault::access::{Access, DEFAULT_AGENT, Kind, Level, Mode, NoteRef, Rule};
 use crate::vault::{Backlinks, Hit, Note, Summary, Vault, VaultError};
@@ -232,7 +234,9 @@ impl Notes {
             Ok(a) => (a, false),
             Err(_) => (Access::default(), true),
         };
-        Self { data: data.to_owned(), vault, access: Mutex::new(access), access_unsafe }
+        let notes = Self { data: data.to_owned(), vault, access: Mutex::new(access), access_unsafe };
+        notes.bring_back_aside();
+        notes
     }
 
     /// Default, then every bot of `bots.json` that is not being deleted, by its id (S33 B2). A refused `bots.json` leaves

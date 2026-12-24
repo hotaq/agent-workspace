@@ -53,7 +53,7 @@ async function open(page: Page, width: number) {
   await page.setViewportSize({ width, height: 800 });
   await page.goto("/");
   await settle(page, "chat_list", true, { chats: [], next: null });
-  await settle(page, "bot_list", true, { bots: [{ id: "default", name: "Default", role: "General", color: 8, chats: 0, unread: 0 }, { id: "rev", name: "Code review", role: "Code", color: 2, chats: 0, unread: 0 }] });
+  await settle(page, "bot_list", true, { bots: [{ id: "default", name: "Default", role: "General", color: 8, chats: 0, unread: 0 }, { id: "rev", name: "Code review", role: "Code", color: 2, chats: 0, unread: 0 }], pins: [], hidden: 0, broken: [], partial: false });
   await settle(page, "chat_new", true, { chat: "new" });
   if (width === 420) await page.getByRole("button", { name: /show sidebar/i }).click();
   await page.getByRole("button", { name: "Links", exact: true }).click();

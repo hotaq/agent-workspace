@@ -1,7 +1,7 @@
 //! S34 PR 3 and 4: the commands of the Links page, the last good run, and the changes that can still be undone, all kept
 //! in memory only (gone on quit).
 
-use super::{Card, Item, Kind, Offers, Run, Source, Stores, add_scope, delete, gather, keep, may_add, offers, parse, prompt, readers_ok, same, save};
+use super::{Card, Item, Kind, Loses, Offers, Run, Source, Stores, add_scope, delete, gather, keep, loses, may_add, offers, parse, prompt, readers_ok, same, save};
 use crate::chat::{Chats, ErrorPayload};
 use crate::memory::swap::{ChangeError, Step, swap};
 use crate::memory::{self, Scope};
@@ -15,13 +15,23 @@ const FEWEST: usize = 4;
 
 /// One per app. One run at a time is [`Chats::links_start`]'s.
 #[derive(Default)]
-pub struct Links(Mutex<Held>);
+pub struct Links {
+    held: Mutex<Held>,
+    /// Its own lock: leaving the page never waits for a write
+    undo: Mutex<Undo>,
+}
 
 #[derive(Default)]
 struct Held {
     last: Option<Last>,
+}
+
+#[derive(Default)]
+struct Undo {
     /// The newest last. A new run keeps them; leaving the page drops them.
     done: Vec<Done>,
+    /// How often the page was left
+    left: u64,
 }
 
 /// One change made from a card, and what takes it back
@@ -49,6 +59,9 @@ pub enum Act {
         item: String,
         #[serde(default)]
         confirmed: bool,
+        /// The [`Offers::loses`] the owner said yes to
+        #[serde(default)]
+        loses: Option<Loses>,
     },
     Add,
     /// `bot`: who reads it; none: All chats
@@ -161,6 +174,12 @@ fn shown(from: &Stores, engine: &str, now: &Run, last: Last) -> Shown {
         .map(|card| {
             let mut offers = offers(&run, &card);
             // every item is still as the run read it, and whoever would read the new memory reads them all
+            if !offers.delete.is_empty()
+                && let Some(loses) = loses(&run, &card, from)
+            {
+                offers.confirm = offers.delete.clone();
+                offers.loses = Some(loses);
+            }
             offers.add = card.kind == Kind::Idea && card.draft.is_some() && run.items.len() == ran.items.len() && readers_ok(&ran, &add_scope(&run, &card), from);
             ShownCard { card, offers }
         })
@@ -201,16 +220,32 @@ fn blocked(from: &Stores, back: &[Step]) -> &'static str {
     why
 }
 
+/// A step names a bot that was deleted, or is being deleted. A list that can't be read says nothing.
+fn bot_gone(from: &Stores, back: &[Step]) -> bool {
+    let Ok(bots) = from.bots.list() else { return false };
+    back.iter().any(|step| matches!(&step.scope, Scope::Bot(id) if !bots.iter().any(|b| &b.id == id && !b.deleting)))
+}
+
 impl Links {
+    /// Taken before `undo` where both are
     fn held(&self) -> MutexGuard<'_, Held> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+        self.held.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn done(&self) -> MutexGuard<'_, Undo> {
+        self.undo.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Asked when a click comes in: a change made for a page that was left since then keeps no Undo
+    pub fn leaves(&self) -> u64 {
+        self.done().left
     }
 
     pub fn view(&self, from: &Stores, engine: &str) -> View {
         let now = gather(from, engine, false);
         let (last, undo) = {
             let held = self.held();
-            (held.last.clone(), held.done.last().map(|d| d.line.clone()))
+            (held.last.clone(), self.done().done.last().map(|d| d.line.clone()))
         };
         let result = last.map(|last| shown(from, engine, &now, last));
         View { engine: now.engine, items: now.items, over: now.left.over, other_engine: now.left.other_engine, result, undo }
@@ -228,8 +263,9 @@ impl Links {
         Ok(self.view(from, engine))
     }
 
-    /// One click on the card `kind` + `refs` of the run made `at`
-    pub fn change(&self, from: &Stores, engine: &str, at: u64, kind: Kind, refs: &[String], act: Act) -> Result<View, ErrorPayload> {
+    /// One click on the card `kind` + `refs` of the run made `at`. `since`: [`Links::leaves`] when it was clicked.
+    #[allow(clippy::too_many_arguments)]
+    pub fn change(&self, since: u64, from: &Stores, engine: &str, at: u64, kind: Kind, refs: &[String], act: Act) -> Result<View, ErrorPayload> {
         {
             // held to the end of the write: two clicks can't both use one card
             let mut held = self.held();
@@ -243,7 +279,14 @@ impl Links {
             let run = Run { items, ..last.run.clone() };
             let steps = match &act {
                 Act::Keep { item, confirmed } => keep(&run, &card, item, *confirmed),
-                Act::Delete { item, confirmed } => delete(&run, &card, item, *confirmed),
+                Act::Delete { item, confirmed, loses: shown } => {
+                    // worked out again at the click: a yes counts only for the question the owner was shown
+                    let now = loses(&run, &card, from);
+                    if now.is_some() && !(*confirmed && *shown == now) {
+                        return Err(refused("links_confirm", "The owner must confirm this first"));
+                    }
+                    delete(&run, &card, item, *confirmed)
+                }
                 Act::Add => {
                     let scope = add_scope(&run, &card);
                     let Some(draft) = card.draft.as_deref().filter(|_| card.kind == Kind::Idea && may_add(&last.run, &scope, from)) else { return Err(changed()) };
@@ -274,7 +317,10 @@ impl Links {
             if let Some(last) = held.last.as_mut() {
                 last.cards.remove(place);
             }
-            held.done.push(Done { back, card, place, at, line });
+            let mut undo = self.done();
+            if undo.left == since {
+                undo.done.push(Done { back, card, place, at, line });
+            }
         }
         Ok(self.view(from, engine))
     }
@@ -284,7 +330,11 @@ impl Links {
         {
             let mut held = self.held();
             let model = from.model.ok_or_else(memory::unavailable)?;
-            if let Some(done) = held.done.pop() {
+            let (step, since) = {
+                let mut undo = self.done();
+                (undo.done.pop(), undo.left)
+            };
+            if let Some(done) = step {
                 match swap(from.owner, model, &done.back) {
                     Ok(_) => {
                         if let Some(last) = held.last.as_mut().filter(|l| l.at == done.at) {
@@ -295,7 +345,11 @@ impl Links {
                     // never to be undone: the edit stays
                     Err(ChangeError::Changed) => return Err(refused("links_undo_changed", blocked(from, &done.back))),
                     Err(ChangeError::Memory(e)) => {
-                        held.done.push(done);
+                        // a bot that is gone never comes back, and its step must not block the ones before it
+                        let mut undo = self.done();
+                        if undo.left == since && !bot_gone(from, &done.back) {
+                            undo.done.push(done);
+                        }
                         return Err(memory::payload(&e));
                     }
                 }
@@ -306,7 +360,9 @@ impl Links {
 
     /// The page was left: nothing can be undone any more
     pub fn leave(&self) {
-        self.held().done.clear();
+        let mut undo = self.done();
+        undo.done.clear();
+        undo.left += 1;
     }
 }
 
@@ -345,7 +401,8 @@ pub fn links_cancel(chats: State<'_, Arc<Chats>>) {
 #[allow(clippy::too_many_arguments)]
 pub async fn links_change(chats: State<'_, Arc<Chats>>, notes: State<'_, Arc<Notes>>, links: State<'_, Arc<Links>>, at: u64, kind: Kind, refs: Vec<String>, act: Act) -> Result<View, ErrorPayload> {
     let links = links.inner().clone();
-    with_stores(chats.inner().clone(), notes.inner().clone(), move |chats, from| links.change(from, chats.links_engine().as_str(), at, kind, &refs, act)).await
+    let since = links.leaves(); // at once, as the click came in
+    with_stores(chats.inner().clone(), notes.inner().clone(), move |chats, from| links.change(since, from, chats.links_engine().as_str(), at, kind, &refs, act)).await
 }
 
 #[tauri::command]

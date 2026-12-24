@@ -110,6 +110,12 @@ So the promise is "nothing it can call can act", not "no tool is offered".
   picture showed such a conflict with "Keep this one" on both; this rule replaces that example.
 - **Ask first:** a "Keep this one" or "Delete memory" that would delete a memory not tagged "from file or web" and leave the
   tagged one of the same card shows both full texts and needs a second press.
+- **A memory beside a note:** "Delete memory" asks first when someone who can read the memory cannot read the note: a bot on
+  either engine the note is not shared with, an engine limit on the note, a chat narrowed without it, or access that cannot be
+  read. The confirmation names those bots, or says that a limit is the reason. Worked out again at the click: the click carries
+  what was shown, and if that is no longer what holds, it asks again.
+- **"Edit…"** asks for no second confirmation, but before Save it shows the full text of every memory that will go, and says so
+  when what will be saved is tagged "from file or web", following the owner's typing.
 - Every button's rule is checked again in Rust at the click: a change the card does not offer, or one that asks first and was
   not confirmed, writes nothing.
 - A card keeps its `why` line until the next run or quit, also when another item of that run has been deleted since (a v1
@@ -169,13 +175,16 @@ PR 5 and 6 also:
 ## Undo never overwrites (question d)
 Memory has no revision number, so Thoth compares the whole record.
 
-- Before a change: every source must still equal what the run read (id, text, `updated_at`, `pinned`, provenance; `memory/mod.rs:62`).
-- Before Undo: every memory the change wrote must still equal what it wrote, and every removed id must still be absent.
+- Before a change: every source must still equal what the run read (id, text, `updated_at`, provenance; `memory/mod.rs:62`).
+  Pinning is not an edit, so a pin made or removed since the run does not stop a change.
+- Before Undo: every memory the change wrote must still equal what it wrote, pin included, and every removed id must still be
+  absent.
 - One function does check and write while holding both stores' locks (owner first, then model; `memory/mod.rs:545`).
   Today's `add`, `edit` and `delete` lock one store per call, so they cannot be chained.
 - Two files cannot be written as one: write the new first, remove the old after. A crash can leave a double, never a loss.
 - Undo puts back the exact record. Today's `restore` (`memory/mod.rs:780`) refuses model memories and makes a new id, so PR 1 adds this.
 - Changed since: write nothing, say why, drop that step. Refused (scope full, pin cap): write nothing, say why, keep the step.
+  A step of a bot that was deleted can never be undone: it is dropped, so that the step before it can be.
 - History is in the app's memory and cleared when the owner leaves the page. Memory and note changes share it, newest first.
 
 **Notes.** Today's Undo (`Vault::restore`, `vault/mod.rs:1017`) cannot be used as it is: it keeps only the last deleted note (a later
@@ -223,6 +232,10 @@ again safely (#348).
       Failing it at each step leaves no bot reading more than before the change and no text lost.
 - [ ] L16 A note with an unsaved edit on the Notes page cannot be deleted or rewritten from Links.
 - [ ] L17 Stopped while a file is aside, a mismatch, and a new file under the old name: no note disappears and none is overwritten.
+- [ ] L18 No card deletes an All chats memory while it also shows a bot's, and the two are never merged; the command refuses it too.
+- [ ] L19 A change that asks first writes nothing without the confirmation, and checks both memories again after it.
+- [ ] L20 "Delete memory" beside a note writes nothing without the confirmation when a reader of the memory cannot read the note,
+  or with a confirmation of a list of readers that is no longer true.
 
 ## Out of scope
 - Merging a memory with a note. Rewriting links in other notes. Work-folder memory. Automatic or scheduled runs. Keeping results after quit. Search by meaning.
@@ -290,5 +303,3 @@ Each uses the owner's usage limit; the team lead says go before each. Sample dat
 - 2026-12-23: after Security's review, a suggested text is treated as coming from everything sent in the run.
 - 2026-12-23: owner decided the five questions; notes can be deleted and merged, with the rules in "Changing notes".
 - 2026-12-23: four points settled with the design: × replaces "Keep both", keeping one note leaves its access, changed cards, what "Edit…" keeps.
-- [ ] L15 No card deletes an All chats memory while it also shows a bot's, and the two are never merged; the command refuses it too.
-- [ ] L16 A change that asks first writes nothing without the confirmation, and checks both memories again after it.

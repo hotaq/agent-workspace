@@ -270,6 +270,18 @@ mod tests {
         assert_eq!(lab.all(), before);
     }
 
+    /// A step that would move a record to another id or store finds nothing that equals `before`
+    #[test]
+    fn a_record_never_changes_its_id_or_store() {
+        let lab = Lab::new();
+        let (a, b) = lab.pair();
+        let before = lab.all();
+        for after in [Note { id: "0123456789abcdef".into(), ..a.clone() }, Note { id: b.id.clone(), ..a.clone() }, Note { by: b.by.clone(), ..a.clone() }] {
+            assert_eq!(swap(&lab.owner, &lab.model, &[step(Some(&a), Some(&after))]), Err(ChangeError::Changed));
+        }
+        assert_eq!(lab.all(), before);
+    }
+
     /// What is new is written before what is removed: a stop in between leaves a double, never a loss
     #[test]
     fn what_is_new_is_written_first() {
@@ -277,7 +289,9 @@ mod tests {
         let (a, b) = lab.pair();
         let new = Note { id: "0123456789abcdef".into(), text: "use pnpm".into(), pinned: false, ..b };
         lab.owner.fail_write.store(true, Ordering::Relaxed);
+        let written = lab.model.changes();
         assert!(swap(&lab.owner, &lab.model, &[step(Some(&a), None), step(None, Some(&new))]).is_err());
+        assert_eq!(lab.model.changes(), written + 2, "written, then put back");
         // the removal came second: the model store was written and put back, the owner's memory never left
         assert_eq!(lab.all(), (vec![a], vec![lab.model.list(&Scope::All).unwrap().notes[0].clone()]));
     }

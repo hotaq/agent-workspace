@@ -378,8 +378,44 @@ pub struct Offers {
     pub open: Option<String>,
     pub note: Option<Reason>,
     /// The "Keep this one" and "Delete memory" that ask first: they would delete a memory not from a file or web and
-    /// leave one that is
+    /// leave one that is, or delete a memory that a note beside it does not replace for everyone ([`loses`])
     pub confirm: Vec<String>,
+    /// Why that "Delete memory" asks, for a memory beside a note
+    pub loses: Option<Loses>,
+}
+
+/// Who reads the card's one memory and not the note beside it. Both empty: `bots.json` or `access.json` can't be read.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Loses {
+    /// Names of the bots the note is not shared with
+    pub bots: Vec<String>,
+    /// The note has an engine limit, or a narrowed chat does not have it
+    pub limited: bool,
+}
+
+/// Would deleting the memory leave some reader of it without the note? Worked out from every bot on either engine, not
+/// from [`Item::readers`] (the run's engine only), and asked again at the click: a bot or a category rule may change.
+pub fn loses(run: &Run, card: &Card, from: &Stores) -> Option<Loses> {
+    let [(_, scope, _)] = memories(run, card)[..] else { return None };
+    let (id, folder) = card.refs.iter().find_map(|r| match &item(run, r)?.source {
+        Source::Note { id, folder, .. } => Some((id, folder)),
+        Source::Memory { .. } => None,
+    })?;
+    let (Ok(bots), Ok(access)) = (from.bots.list(), Access::load(from.app_data)) else { return Some(Loses::default()) };
+    let default = Bot::default_bot();
+    let note = NoteRef { id, folder };
+    let bots: Vec<String> = std::iter::once(&default)
+        .chain(bots.iter().filter(|b| !b.deleting))
+        .filter(|b| match scope {
+            Scope::Bot(own) => &b.id == own,
+            _ => true,
+        })
+        .filter(|b| access.rule_level(&b.id, &note).is_none())
+        .map(|b| b.name.clone())
+        .collect();
+    let limited = access.engines.contains_key(id) || !access.chat_narrow.values().all(|ids| ids.contains(id));
+    (limited || !bots.is_empty()).then_some(Loses { bots, limited })
 }
 
 /// Why a card of an All chats memory and a bot's offers what it offers

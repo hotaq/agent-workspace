@@ -385,7 +385,7 @@ pub struct Offers {
 }
 
 /// Who reads the card's one memory and not the note beside it. Both empty: `bots.json` or `access.json` can't be read.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Loses {
     /// Names of the bots the note is not shared with

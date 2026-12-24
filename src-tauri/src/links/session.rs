@@ -1,7 +1,7 @@
 //! S34 PR 3 and 4: the commands of the Links page, the last good run, and the changes that can still be undone, all kept
 //! in memory only (gone on quit).
 
-use super::{Card, Item, Kind, Offers, Run, Source, Stores, add_scope, delete, gather, keep, loses, may_add, offers, parse, prompt, readers_ok, same, save};
+use super::{Card, Item, Kind, Loses, Offers, Run, Source, Stores, add_scope, delete, gather, keep, loses, may_add, offers, parse, prompt, readers_ok, same, save};
 use crate::chat::{Chats, ErrorPayload};
 use crate::memory::swap::{ChangeError, Step, swap};
 use crate::memory::{self, Scope};
@@ -59,6 +59,9 @@ pub enum Act {
         item: String,
         #[serde(default)]
         confirmed: bool,
+        /// The [`Offers::loses`] the owner said yes to
+        #[serde(default)]
+        loses: Option<Loses>,
     },
     Add,
     /// `bot`: who reads it; none: All chats
@@ -276,9 +279,10 @@ impl Links {
             let run = Run { items, ..last.run.clone() };
             let steps = match &act {
                 Act::Keep { item, confirmed } => keep(&run, &card, item, *confirmed),
-                Act::Delete { item, confirmed } => {
-                    // asked again at the click: who reads the note may have changed since the card was shown
-                    if !confirmed && loses(&run, &card, from).is_some() {
+                Act::Delete { item, confirmed, loses: shown } => {
+                    // worked out again at the click: a yes counts only for the question the owner was shown
+                    let now = loses(&run, &card, from);
+                    if now.is_some() && !(*confirmed && *shown == now) {
                         return Err(refused("links_confirm", "The owner must confirm this first"));
                     }
                     delete(&run, &card, item, *confirmed)

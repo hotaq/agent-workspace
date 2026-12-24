@@ -112,7 +112,8 @@ So the promise is "nothing it can call can act", not "no tool is offered".
   tagged one of the same card shows both full texts and needs a second press.
 - **A memory beside a note:** "Delete memory" asks first when someone who can read the memory cannot read the note: a bot on
   either engine the note is not shared with, an engine limit on the note, a chat narrowed without it, or access that cannot be
-  read. The confirmation names those bots, or says that a limit is the reason. Worked out again at the click.
+  read. The confirmation names those bots, or says that a limit is the reason. Worked out again at the click: the click carries
+  what was shown, and if that is no longer what holds, it asks again.
 - **"Edit…"** asks for no second confirmation, but before Save it shows the full text of every memory that will go, and says so
   when what will be saved is tagged "from file or web", following the owner's typing.
 - Every button's rule is checked again in Rust at the click: a change the card does not offer, or one that asks first and was
@@ -233,7 +234,8 @@ again safely (#348).
 - [ ] L17 Stopped while a file is aside, a mismatch, and a new file under the old name: no note disappears and none is overwritten.
 - [ ] L18 No card deletes an All chats memory while it also shows a bot's, and the two are never merged; the command refuses it too.
 - [ ] L19 A change that asks first writes nothing without the confirmation, and checks both memories again after it.
-- [ ] L20 "Delete memory" beside a note writes nothing without the confirmation when a reader of the memory cannot read the note.
+- [ ] L20 "Delete memory" beside a note writes nothing without the confirmation when a reader of the memory cannot read the note,
+  or with a confirmation of a list of readers that is no longer true.
 
 ## Out of scope
 - Merging a memory with a note. Rewriting links in other notes. Work-folder memory. Automatic or scheduled runs. Keeping results after quit. Search by meaning.

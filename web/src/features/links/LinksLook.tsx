@@ -540,6 +540,8 @@ export function LinksLook(p: LinksLookProps) {
   const press = onChange && ((link: ItemLink, act: LinkAct) => { pressed.current = {}; onChange(link, act); });
   const undoChange = onUndoChange && (() => { pressed.current = { undo: new Set(every.map((l) => l.id)) }; setLine(null); onUndoChange(); });
   const done = useRef(p.done);
+  // the bar is inert while a confirm page is open: the focus moves in the render after the page has closed
+  const land = useRef(false);
   useLayoutEffect(() => {
     if (done.current === p.done) return;
     done.current = p.done;
@@ -549,10 +551,15 @@ export function LinksLook(p: LinksLookProps) {
       setSaid(L.undone);
       focus((back && chip(back.id)) ?? inView(".lk-done button") ?? tab());
     } else {
-      flushSync(() => { setOpen(null); setStep(null); setLine(null); setSaid(change ? L.did(change) : ""); });
-      focus(inView(".lk-done button") ?? tab());
+      setOpen(null); setStep(null); setLine(null); setSaid(change ? L.did(change) : "");
+      land.current = true;
     }
   }, [p.done]); // eslint-disable-line react-hooks/exhaustive-deps
+  useLayoutEffect(() => {
+    if (!land.current || open !== null || step) return;
+    land.current = false;
+    focus(inView(".lk-done button") ?? tab());
+  });
   // Undo could not: its button may be gone, and the focus must not be lost with it
   useEffect(() => {
     if (undoError && (!document.activeElement || document.activeElement === document.body)) focus(inView(".lk-done button") ?? inView(".lk-done"));

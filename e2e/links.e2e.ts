@@ -392,3 +392,29 @@ for (const width of [1200, 420]) {
     }
   });
 }
+
+// only a real engine refuses the focus on an inert bar; jsdom does not
+for (const width of [1200, 420]) {
+  for (const how of ["delete", "edit"] as const) {
+    test(`at ${width} the focus is on Undo after ${how} from a confirm page`, async ({ page }) => {
+      await open(page, width);
+      const d = data(WORDS.english);
+      const offers = how === "delete" ? { keep: ["i1", "i2"], confirm: ["i1"] } : { keep: ["i1", "i2"], edit: true };
+      const run = { ...d, result: { ...d.result, cards: [{ ...d.result.cards[0], ...offers }] } };
+      await settle(page, "links_view", true, run);
+      await stops(page).click();
+      const slip = page.locator(".lk-slip");
+      if (how === "delete") {
+        await slip.getByRole("button", { name: /^Keep this one/ }).first().click();
+        await slip.getByRole("button", { name: /^Delete memory/ }).click();
+      } else {
+        await slip.getByRole("button", { name: "Edit both" }).click();
+        await slip.locator("textarea").fill("Keep answers short");
+        await slip.locator("select").selectOption("all");
+        await slip.getByRole("button", { name: /^Save and/ }).click();
+      }
+      await settle(page, "links_change", true, { ...run, result: { ...run.result, cards: [] }, undo: { did: "deleted", stale: false, text: "x", pinLeft: false } });
+      await expect(page.locator(".lk-done").getByRole("button", { name: "Undo" })).toBeFocused();
+    });
+  }
+}

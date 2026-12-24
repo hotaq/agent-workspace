@@ -247,6 +247,11 @@ impl Notes {
         std::iter::once(default).chain(own.into_iter().filter(|b| !b.deleting).map(|b| BotInfo { agent: b.id, label: b.name })).collect()
     }
 
+    /// The app's data folder
+    pub(crate) fn data(&self) -> &Path {
+        &self.data
+    }
+
     /// The vault, for the context builder (L2): one vault in the app
     pub fn vault(&self) -> Option<Arc<Vault>> {
         self.vault.clone()

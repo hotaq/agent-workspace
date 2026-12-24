@@ -2,7 +2,7 @@
 //! can happen between the check and the write. The same call takes it back: [`swap`] returns the reverse change.
 //! This is the only code that holds both locks, always the owner's first.
 
-use super::{Memory, MemoryError, Note, PINS_PER_SCOPE, SCOPE_BYTES, Scope, clean, note_bytes, tools};
+use super::{Memory, MemoryError, Note, PINS_PER_SCOPE, Prov, SCOPE_BYTES, Scope, clean, note_bytes, tools};
 
 /// One record. Its store is the model's when it has a source (`by`), else the owner's.
 #[derive(Debug, Clone, PartialEq)]
@@ -80,7 +80,8 @@ pub fn swap(owner: &Memory, model: &Memory, change: &[Step]) -> Result<Vec<Step>
             file.store.bot_ok(&step.scope)?;
             if let Some(after) = &step.after {
                 // never a record the next read would refuse
-                if clean(&after.text)? != after.text || step.before.as_ref().is_some_and(|b| b.id != after.id || b.by.is_some() != after.by.is_some()) {
+                let source_ok = after.by.as_ref().is_none_or(|by| Prov::engine_ok(&by.engine) && Prov::chat_ok(&by.chat_id));
+                if clean(&after.text)? != after.text || !Note::id_ok(&after.id) || !source_ok {
                     return Err(MemoryError::BadArguments.into());
                 }
             }
@@ -236,6 +237,49 @@ mod tests {
         }
         let more = Note { id: "0123456789abcdef".into(), pinned: false, ..b };
         assert_eq!(swap(&lab.owner, &lab.model, &[step(None, Some(&more))]), Err(ChangeError::Memory(MemoryError::ModelFull)));
+    }
+
+    /// What the next read would refuse is never written
+    #[test]
+    fn a_record_the_store_could_not_read_back_is_refused() {
+        let lab = Lab::new();
+        let (a, b) = lab.pair();
+        let before = lab.all();
+        let new = Note { id: "0123456789abcdef".into(), pinned: false, ..b.clone() };
+        let by = |f: fn(&mut Prov)| {
+            let mut note = new.clone();
+            f(note.by.as_mut().unwrap());
+            note
+        };
+        let bad = [
+            step(None, Some(&Note { id: "not-an-id".into(), ..new.clone() })),
+            step(None, Some(&by(|p| p.engine = "Codex".into()))),
+            step(None, Some(&by(|p| p.chat_id = "two words".into()))),
+            step(Some(&a), Some(&Note { text: "  spaced  ".into(), ..a.clone() })),
+        ];
+        for one in bad {
+            assert_eq!(swap(&lab.owner, &lab.model, &[one]), Err(ChangeError::Memory(MemoryError::BadArguments)));
+        }
+        assert_eq!(lab.all(), before);
+        // over 8 KiB of text in a scope, and over 10 tagged memories
+        let many = |by: Option<Prov>, count: usize, text: &str| -> Vec<Step> {
+            (0..count).map(|i| step(None, Some(&Note { id: format!("{i:016x}"), text: format!("{i} {text}"), updated_at: 1, by: by.clone(), pinned: false }))).collect()
+        };
+        assert_eq!(swap(&lab.owner, &lab.model, &many(None, 40, "word ".repeat(60).trim())), Err(ChangeError::Memory(MemoryError::ScopeFull)));
+        assert_eq!(swap(&lab.owner, &lab.model, &many(b.by.clone(), tools::TAGGED_PER_SCOPE, "tagged")), Err(ChangeError::Memory(MemoryError::ModelFull)));
+        assert_eq!(lab.all(), before);
+    }
+
+    /// What is new is written before what is removed: a stop in between leaves a double, never a loss
+    #[test]
+    fn what_is_new_is_written_first() {
+        let lab = Lab::new();
+        let (a, b) = lab.pair();
+        let new = Note { id: "0123456789abcdef".into(), text: "use pnpm".into(), pinned: false, ..b };
+        lab.owner.fail_write.store(true, Ordering::Relaxed);
+        assert!(swap(&lab.owner, &lab.model, &[step(Some(&a), None), step(None, Some(&new))]).is_err());
+        // the removal came second: the model store was written and put back, the owner's memory never left
+        assert_eq!(lab.all(), (vec![a], vec![lab.model.list(&Scope::All).unwrap().notes[0].clone()]));
     }
 
     #[test]

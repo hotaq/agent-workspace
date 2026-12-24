@@ -174,7 +174,7 @@ again safely (#348).
 ## Limits and cost (question e)
 - Fewer than 4 items: the button is off.
 - At most 200 items and 48 KiB of item text (Thoth caps a Codex message at 64 KiB, `codex/mod.rs:50`). Order: All chats memory, bot memory,
-  then notes newest first. A note sends its title and first 1,000 characters. The page says "Read 200 of 230. Older notes were left out."
+  then notes newest first. A note sends its title and first 1,000 characters. The page says "Read 200 of 230. The rest were left out."
 - One run at a time, only on a click, 120 s time limit, Cancel ends the process. Thoth never retries by itself, but Codex may resend a
   failed request (by default up to 4 times, and reconnect a stream 5 times), and a cancelled run may still count.
 - Cost line: "Runs Codex once on 21 memories and notes. Counts toward your Codex usage limit." No money figure: Thoth does not know the plan.

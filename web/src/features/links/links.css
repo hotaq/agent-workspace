@@ -47,7 +47,7 @@
 
 /* a link's kind is a word and a line pattern. Only a conflict is red. */
 .lk line { stroke: var(--ink-2); stroke-width: 1.5; }
-.lk line[data-type="duplicate"] { stroke-width: 4; }
+.lk line[data-type="duplicate"] { stroke-width: 4; stroke-linecap: round; }
 .lk line[data-type="conflict"] { stroke: var(--err); stroke-width: 2; stroke-dasharray: 5 3; }
 .lk line[data-type="stale"] { stroke-width: 2; stroke-dasharray: 1.5 3; stroke-linecap: round; }
 .lk line[data-type="idea"] { stroke-width: 1; stroke-dasharray: 6 4; }

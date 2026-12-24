@@ -54,6 +54,11 @@ describe("states", () => {
     await show({ ...FULL, links: [], dismissed: 2 });
     expect($(".lk-say h3")!.textContent).toBe("No suggestions left");
   });
+  test("related links and no card: the heading and what is read out do not say none was found", async () => {
+    await show({ ...FULL, links: FULL.links!.filter((l) => l.kind === "related") });
+    expect($(".lk-say h3")!.textContent).toBe("Nothing to review");
+    expect($("[role=status]")!.textContent).toBe("Nothing to review");
+  });
   test("a run shows the map without links, and Cancel; a second press of Find links does nothing", async () => {
     const onFind = vi.fn(), onCancel = vi.fn();
     await show({ ...FULL, running: true, onFind, onCancel });

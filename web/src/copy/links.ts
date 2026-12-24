@@ -16,7 +16,7 @@ export const L = {
   tooFew: "Needs at least 4 items",
   have: (memories: number, notes: number) => `You have ${n(memories, "memory", "memories")} and ${n(notes, "note")}.`,
   lastRun: (when: string, run: { items?: number; read?: number; of?: number }) =>
-    `Last run ${when}${run.items === undefined ? "" : ` · ${n(run.items, "item")}`}${run.of === undefined ? "" : `. Read ${run.read} of ${run.of}. Older notes were left out.`}`,
+    `Last run ${when}${run.items === undefined ? "" : ` · ${n(run.items, "item")}`}${run.of === undefined ? "" : `. Read ${run.read} of ${run.of}. The rest were left out.`}`,
   lastFailed: (when: string, good?: string) => `Last run failed ${when}${good ? ` · last good run ${good}` : ""}`,
   leftOut: (count: number, engine: string) => {
     const other = engine === "Claude" ? "Codex" : "Claude";
@@ -33,15 +33,17 @@ export const L = {
   tryAgain: "Try again",
   unread: "Couldn’t read your memories and notes.",
   /** why a run or a read failed, by the error's kind */
-  reasons: { links_timeout: "The request timed out after 2 minutes.", links_failed: "The reply could not be used.", links_busy: "Another run has not ended yet.",
+  reasons: { links_timeout: "The request timed out after 2 minutes.", links_failed: "Its reply couldn’t be used.", links_busy: "Another run has not ended yet.",
     links_stopped: "Codex stopped before it answered. Check your connection and usage limit, then click Try again.",
     links_few: "Needs at least 4 items.",
     not_installed: "Codex isn’t installed. Install the Codex CLI, then click Try again.",
     not_signed_in: "Codex isn’t signed in. Run codex login in Terminal, then click Try again.",
-    wrong_version: "This Codex version isn’t supported. Update the app or switch to a supported version, then click Try again.",
+    wrong_version: "This Codex version isn’t supported. Update the app or switch to a supported Codex version, then click Try again.",
   } as Record<string, string | undefined>,
   /** the title of those three: the owner has to do something first */
   needsCodex: "Links needs Codex.",
+  /** the title of `links_few` and `links_busy`: no engine was asked */
+  notStarted: "Links didn’t start.",
   reason: "Something went wrong.",
   noCategory: "No category",
   unknownBot: "Unknown bot",
@@ -100,6 +102,7 @@ export const L = {
   looking: "Looking for links",
   lookingHow: (engine: string) => `Your memories and notes are on the map. Suggestions appear here when ${engine} is done; nothing is changed.`,
   none: "No links found",
+  nothingToReview: "Nothing to review",
   noneHow: (items: number) => `Nothing in your ${items} memories and notes looks repeated, in conflict or out of date. Run it again after you add more.`,
   allDismissed: "No suggestions left",
   allDismissedHow: "You dismissed them all. Your memories and notes did not change. Find links again to look once more.",

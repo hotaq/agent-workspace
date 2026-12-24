@@ -106,7 +106,7 @@ export function view(data: LinksData, ui: Ui, botList: BotName[]): LinksLookProp
   const reads = data.items.length;
   const memories = data.items.filter((i) => i.kind === "memory").length;
   const setup = ui.error && ["not_installed", "not_signed_in", "wrong_version"].includes(ui.error.kind);
-  const error = ui.error && { when: when(ui.error.at).replace(/^today /, ""), reason: L.reasons[ui.error.kind] ?? L.reason, title: setup ? L.needsCodex : undefined };
+  const error = ui.error && { when: when(ui.error.at).replace(/^today /, ""), reason: L.reasons[ui.error.kind] ?? L.reason, title: setup ? L.needsCodex : ["links_few", "links_busy"].includes(ui.error.kind) ? L.notStarted : undefined };
   return {
     engine,
     counts: { memories, notes: reads - memories, reads },

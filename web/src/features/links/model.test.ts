@@ -64,6 +64,7 @@ describe("view", () => {
   test("an error says its kind in words, never the message of Rust", () => {
     expect(view(data(), { ...UI, error: { at: Date.now(), kind: "links_timeout" } }, BOTS).error!.reason).toBe("The request timed out after 2 minutes.");
     expect(view(data(), { ...UI, error: { at: Date.now(), kind: "codex_something" } }, BOTS).error!.reason).toBe("Something went wrong.");
+    for (const kind of ["links_few", "links_busy"]) expect(view(data(), { ...UI, error: { at: Date.now(), kind } }, BOTS).error!.title).toBe("Links didn’t start."); // no engine was asked
     const setup = view(data(), { ...UI, error: { at: Date.now(), kind: "not_signed_in" } }, BOTS).error!;
     expect([setup.title, setup.reason]).toEqual(["Links needs Codex.", "Codex isn’t signed in. Run codex login in Terminal, then click Try again."]);
   });

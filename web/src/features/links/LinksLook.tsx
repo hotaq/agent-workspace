@@ -8,6 +8,7 @@ import { L } from "../../copy/links.ts";
 import { focusWithDeferredRing } from "../../ui/focus.ts";
 import { Chevron, Glyph } from "../../ui/icons.tsx";
 import { BotAvatar, type BotColour } from "../bots/BotAvatar.tsx";
+import { type At, GROUP_CLEAR, GROUP_COLS, GROUP_ROW, route } from "./layout.ts";
 
 export type Engine = "Codex" | "Claude";
 export interface LinkBot { id: string; name: string; role: string; colour: BotColour }
@@ -74,6 +75,10 @@ const X = <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M5 5l8 8M13 5l-8 
 const Pin = <svg className="lk-pin" viewBox="0 0 18 18" aria-hidden="true"><path d="M6.5 2.5h5l-.7 4.3 2.7 2.7v1.5H4.5V9.5l2.7-2.7z" fill="currentColor" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" /><path d="M9 11v4.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg>;
 /** A sample of the type's line on the map: types differ by pattern and word, not by colour alone */
 const Line = ({ type }: { type: LinkKind }) => <svg className="lk-line" viewBox="0 0 20 8" aria-hidden="true"><line data-type={type} x1="1" y1="4" x2="19" y2="4" /></svg>;
+/** A line through its corners: an svg polyline takes no %, so one `<g>` of straight pieces */
+const Path = ({ at, type, lit }: { at: At[]; type: LinkKind; lit?: boolean }) => (
+  <g>{at.slice(1).map((to, i) => <line key={i} data-type={type} data-lit={lit || undefined} x1={`${at[i][0]}%`} y1={`${at[i][1]}%`} x2={`${to[0]}%`} y2={`${to[1]}%`} />)}</g>
+);
 const Dot = ({ is }: { is: "memory" | "note" | "outside" | "draft" }) => <i className="lk-dot" data-is={is} aria-hidden="true" />;
 
 function Tabs<K extends string>({ label, className, tabs, value, panel, onPick }: {
@@ -165,9 +170,10 @@ function LinkMap({ items, links, spots, height, running, lit, by, onNode }: { it
   }, [first]);
   const lines = links.flatMap((l) => (l.kind === "idea" ? l.refs.map((i) => [i, l.id]) : [l.refs]).map(([a, b]) => ({ id: l.id, a, b, type: l.kind }))).filter(({ a, b }) => spots[a] && spots[b]);
   const drafts = new Map(links.filter((l) => l.kind === "idea").map((l) => [l.id, l.draft ?? ""]));
+  const round = (a: string, b: string) => route(spots[a], spots[b], Object.keys(spots).filter((i) => i !== a && i !== b).map((i) => spots[i]), height ?? 360);
   return (
     <div ref={box} className="lk-map" role="group" aria-label={L.mapName} data-by={by} data-running={running || undefined}><div className="lk-plot" style={{ height }}>
-      <svg aria-hidden="true">{lines.map((l) => <line key={`${l.id} ${l.a}`} data-type={l.type} data-lit={(lit.has(l.a) && lit.has(l.b)) || undefined} x1={x(l.a)} y1={y(l.a)} x2={x(l.b)} y2={y(l.b)} />)}</svg>
+      <svg aria-hidden="true">{lines.map((l) => <Path key={`${l.id} ${l.a}`} at={round(l.a, l.b)} type={l.type} lit={lit.has(l.a) && lit.has(l.b)} />)}</svg>
       {Object.keys(spots).map((id) => {
         const item = items[id];
         const words = item ? item.title ?? item.text : drafts.get(id);
@@ -186,9 +192,10 @@ function LinkMap({ items, links, spots, height, running, lit, by, onNode }: { it
 
 function Groups({ groups, links, height, unlinked = 0, onGroup }: { groups: LinkGroup[]; links: [string, string][]; height?: number; unlinked?: number; onGroup?: (id: string) => void }) {
   const at = Object.fromEntries(groups.map((g) => [g.id, g.at]));
+  const round = (a: string, b: string) => route(at[a], at[b], groups.filter((g) => g.id !== a && g.id !== b).map((g) => g.at), height ?? 360, GROUP_COLS, GROUP_ROW, GROUP_CLEAR);
   return (
     <div className="lk-map lk-groups" role="group" aria-label={L.groupsName}><div className="lk-plot" style={{ height }}>
-      <svg aria-hidden="true">{links.map(([a, b]) => at[a] && at[b] && <line key={`${a} ${b}`} data-type="related" x1={`${at[a][0]}%`} y1={`${at[a][1]}%`} x2={`${at[b][0]}%`} y2={`${at[b][1]}%`} />)}</svg>
+      <svg aria-hidden="true">{links.map(([a, b]) => at[a] && at[b] && <Path key={`${a} ${b}`} at={round(a, b)} type="related" />)}</svg>
       {groups.map((g) => {
         const look = { className: "lk-group", style: { left: `${g.at[0]}%`, top: `${g.at[1]}%`, "--d": `${Math.round(Math.min(144, Math.max(80, 18.5 * Math.sqrt(g.count))))}px` } as React.CSSProperties };
         const words = <><b>{g.name}</b><small>{L.items(g.count)}</small></>;
@@ -257,6 +264,9 @@ export function LinksLook(p: LinksLookProps) {
   const filtered = filter.bot !== null || filter.scope !== "both";
   const has = links.length > 0 || filtered || (p.dismissed ?? 0) > 0;
   const say = few ? "few" : running ? "running" : has ? "cards" : last ? "none" : error ? "failed" : "never";
+  // no card is left: related links are still links, so the page does not say that none was found
+  const none = related > 0 ? L.nothingToReview : L.none;
+  const found = cards.length > 0 ? L.found(cards.length) : filtered ? L.noMatch : p.dismissed ? L.allDismissed : none;
   const columns = say === "running" || say === "cards";
 
   // the first card is lit until another card, or a dot without a card, is picked
@@ -291,7 +301,7 @@ export function LinksLook(p: LinksLookProps) {
   return (
     <div className="lk" ref={root}>
       {title}
-      <p className="sr" role="status">{running ? L.reading(engine, counts.reads) : last && !error ? (cards.length > 0 ? L.found(cards.length) : L.none) : ""}</p>
+      <p className="sr" role="status">{running ? L.reading(engine, counts.reads) : last && !error ? found : ""}</p>
       {p.onFind && (
         <div className="lk-run">
           <button ref={find} type="button" className="act" disabled={few} aria-disabled={running || undefined} onClick={() => { if (!running) p.onFind!(); }}>
@@ -349,7 +359,7 @@ export function LinksLook(p: LinksLookProps) {
                       ),
                     ];
                   })}
-                  {shown.length === 0 && (filtered || type !== "all" ? <p className="lk-rel">{L.noMatch}</p> : p.dismissed ? <Say title={L.allDismissed}>{L.allDismissedHow}</Say> : <Say title={L.none}>{L.noneHow(last?.items ?? total)}</Say>)}
+                  {shown.length === 0 && (filtered || type !== "all" ? <p className="lk-rel">{L.noMatch}</p> : p.dismissed ? <Say title={L.allDismissed}>{L.allDismissedHow}</Say> : <Say title={none}>{L.noneHow(last?.items ?? total)}</Say>)}
                   {related > 0 && type === "all" && <p className="lk-rel">{L.related(related)}</p>}
                 </>
               )}

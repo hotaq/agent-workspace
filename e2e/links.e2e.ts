@@ -59,7 +59,8 @@ async function open(page: Page, width: number) {
   await page.getByRole("button", { name: "Links", exact: true }).click();
 }
 
-/** What is wrong with the words of the map as drawn: pairs that meet, and lit lines they mostly cover */
+/** What is wrong with the map as drawn: words that meet, lit lines they mostly cover, and lines that pass a dot that is
+ * not their end */
 const wrong = (page: Page) => page.evaluate(() => {
   const map = document.querySelector(".lk-map")!;
   const words = [...map.querySelectorAll(".lk-node > span")].filter((s) => getComputedStyle(s).display !== "none").map((s) => ({ text: s.textContent, box: s.getBoundingClientRect() }));
@@ -72,16 +73,32 @@ const wrong = (page: Page) => page.evaluate(() => {
     }
   });
   const svg = map.querySelector("svg")!.getBoundingClientRect();
-  const lines = [...map.querySelectorAll("line[data-lit]")];
+  // a line that goes round is several pieces in one <g>: the whole of it is measured
+  const lines = [...new Set([...map.querySelectorAll("line[data-lit]")].map((l) => l.parentElement!))];
   for (const line of lines) {
-    const at = (name: string, size: number) => (parseFloat(line.getAttribute(name)!) / 100) * size;
-    const [x1, x2, y1, y2] = [svg.left + at("x1", svg.width), svg.left + at("x2", svg.width), svg.top + at("y1", svg.height), svg.top + at("y2", svg.height)];
-    let hidden = 0;
-    for (let n = 0; n <= 100; n++) {
-      const x = x1 + ((x2 - x1) * n) / 100, y = y1 + ((y2 - y1) * n) / 100;
-      if (words.some(({ box }) => x > box.left && x < box.right && y > box.top && y < box.bottom)) hidden++;
+    let hidden = 0, all = 0;
+    for (const piece of line.children) {
+      const at = (name: string, size: number) => (parseFloat(piece.getAttribute(name)!) / 100) * size;
+      const [x1, x2, y1, y2] = [svg.left + at("x1", svg.width), svg.left + at("x2", svg.width), svg.top + at("y1", svg.height), svg.top + at("y2", svg.height)];
+      const steps = Math.ceil(Math.hypot(x2 - x1, y2 - y1) / 2);
+      for (let n = 0; n < steps; n++, all++) {
+        const x = x1 + ((x2 - x1) * n) / steps, y = y1 + ((y2 - y1) * n) / steps;
+        if (words.some(({ box }) => x > box.left && x < box.right && y > box.top && y < box.bottom)) hidden++;
+      }
     }
-    if (hidden > 50) out.push(`${line.getAttribute("data-type")} line ${hidden}% under words`);
+    if (hidden > all / 2) out.push(`${line.firstElementChild!.getAttribute("data-type")} line ${Math.round((100 * hidden) / all)}% under words`);
+  }
+  const dots = [...map.querySelectorAll<HTMLElement>(".lk-node")].map((n) => [parseFloat(n.style.left), parseFloat(n.style.top)]);
+  for (const line of new Set([...map.querySelectorAll("line")].map((l) => l.parentElement!))) {
+    const pieces = [...line.children].map((p) => ["x1", "y1", "x2", "y2"].map((name) => parseFloat(p.getAttribute(name)!)));
+    const ends = [pieces[0].slice(0, 2), pieces[pieces.length - 1].slice(2)];
+    for (const [left, top] of dots.filter(([x, y]) => !ends.some(([ex, ey]) => Math.hypot(ex - x, ey - y) < 0.01))) {
+      for (const [x1, y1, x2, y2] of pieces) {
+        const ax = ((x1 - left) * svg.width) / 100, ay = ((y1 - top) * svg.height) / 100, dx = ((x2 - x1) * svg.width) / 100, dy = ((y2 - y1) * svg.height) / 100;
+        const t = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / (dx * dx + dy * dy || 1)));
+        if (Math.hypot(ax + t * dx, ay + t * dy) < 13.9) out.push(`${line.firstElementChild!.getAttribute("data-type")} line passes a dot at ${left}% ${top}%`);
+      }
+    }
   }
   return { out, words: words.length, lines: lines.length };
 });

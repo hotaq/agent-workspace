@@ -223,6 +223,8 @@ again safely (#348).
       Failing it at each step leaves no bot reading more than before the change and no text lost.
 - [ ] L16 A note with an unsaved edit on the Notes page cannot be deleted or rewritten from Links.
 - [ ] L17 Stopped while a file is aside, a mismatch, and a new file under the old name: no note disappears and none is overwritten.
+- [ ] L18 No card deletes an All chats memory while it also shows a bot's, and the two are never merged; the command refuses it too.
+- [ ] L19 A change that asks first writes nothing without the confirmation, and checks both memories again after it.
 
 ## Out of scope
 - Merging a memory with a note. Rewriting links in other notes. Work-folder memory. Automatic or scheduled runs. Keeping results after quit. Search by meaning.
@@ -290,5 +292,3 @@ Each uses the owner's usage limit; the team lead says go before each. Sample dat
 - 2026-12-23: after Security's review, a suggested text is treated as coming from everything sent in the run.
 - 2026-12-23: owner decided the five questions; notes can be deleted and merged, with the rules in "Changing notes".
 - 2026-12-23: four points settled with the design: × replaces "Keep both", keeping one note leaves its access, changed cards, what "Edit…" keeps.
-- [ ] L15 No card deletes an All chats memory while it also shows a bot's, and the two are never merged; the command refuses it too.
-- [ ] L16 A change that asks first writes nothing without the confirmation, and checks both memories again after it.

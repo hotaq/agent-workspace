@@ -1,39 +1,39 @@
-# Links page, three directions
+# Links page, the map
 
-Mock only. Nothing here changes the approved story in `docs/stories/S34-links.md` or the app.
+The owner chose direction A, the map, on 2026-12-24. [`spec.md`](spec.md) says how it works; this folder's mock shows it.
+Directions B (the scale) and C (the fold) are not used. They stay in the history at 0abd798b.
 
-All three use the same made-up Thai data (18 memories and notes, 6 links) and the app's own `tokens.css` and `app.css`.
+Mock only, with made-up Thai data and the app's own `tokens.css` and `app.css`. What a card may change and who may read what is in
+`docs/stories/S34-links.md`; that story wins over the mock.
 
 ## Open it
 
-Serve the repo root, then open `docs/design/S34-links-v2/mock/index.html?d=a` (or `b`, `c`).
-For files that open with a double click: `python3 mock/standalone.py <folder>`.
+Serve the repo root, then open `docs/design/S34-links-v2/mock/index.html`.
+For a file that opens with a double click: `python3 mock/standalone.py <folder>`.
+To check it: `node docs/design/S34-links-v2/mock/check.mjs` from the repo root. It opens 220 pages in WebKit at 1200, 1000, 700 and 420 px
+and fails if words, chips and lines touch, if the same data gives another map, or if the keyboard loses its place.
 
-| Parameter | What it does |
+| File | What it is |
 | --- | --- |
-| `d=a`, `b`, `c` | The direction |
-| `open=exam`, `tone`, `test`, `pack`, `node`, `idea` | Opens one pair |
-| `lean=a3` | Shows what happens if this one is kept |
-| `ask=n7` | The second step before a note is deleted |
-| `n=200` | 200 items |
-| `gold=1` | Direction B with brand colours, see below |
+| `mock/map.js` | Where words and lines go. Pure functions, no dependency, made to be moved to `layout.ts` |
+| `mock/data.js` | The made-up memories, notes and links |
+| `mock/links.js`, `mock/links.css` | The page, its words and its look |
 
-## The directions
+| Parameter | What it shows |
+| --- | --- |
+| `part=1` | PR 3 only: read, run and dismiss, with nothing that changes a memory |
+| `n=3`, `4`, `18`, `200` | How many items |
+| `long=1` | Long Thai text and long bot names |
+| `only=all` | All chats memory only, no bots and no notes |
+| `s=never`, `few`, `fewnow`, `running`, `none`, `review`, `dismissed`, `changed`, `dropped`, `error`, `errorfirst`, `codex`, `unread`, `reread`, `left`, `over` | One state. `fewnow&pressed=1` is after a refused press |
+| `tab=con`, `dup`, `old`, `idea`; `bot=rev`, `tut`, `tri`; `scope=mem`, `note` | Filters |
+| `open=exam`, `tone`, `test`, `pack`, `node`, `plan` | One open suggestion |
+| `open=cross&cross=con`, `dup`, `old`, `new`, `web` | All chats memory against a bot's memory |
+| `open=train&beside=1` | A memory beside a note that some bots can't read. Add `loses=names`, `limited`, `both`, `unknown` |
+| `lean=a3` | What a button would do, while it is pointed at |
+| `step=ask`, `edit`, `lost` | The second press, the edit view, the changed card. `moved=1` changes the list of readers at the press |
+| `after=1`, `edited`, `deleted`, `back`, `full` | The line after a press or an Undo |
 
-- **A, the map.** The map fills the page and every item with a link has its text. Press a thread and both full texts open on that spot, with the thread still between them.
-- **B, the scale.** One pair at a time on Thoth's scale. Point at a side, or move to it with the keyboard, and it sinks: that one stays, the other is struck through.
-- **C, the fold.** Memories and notes are lines on one sheet, with links as arcs in the margin. Press an arc and the sheet folds until the two lines meet. The lines in between stay visible as folded ticks.
+## Where the idea came from
 
-In all three, pointing at or focusing "Keep this one" shows "Will be kept" and "Will be deleted" before anything happens. Notes, and anything marked "from file or web", ask once more. Undo stays until you leave the page.
-
-## One exception to decide
-
-`gold=1` colours the scale with `--brand-stone`. Brand colours belong to the header mark and bot avatars only, so this needs the owner's yes. The default is grey.
-
-## Where the ideas came from
-
-One idea from each, rebuilt for this page. No image, code or layout was copied.
-
-- A: [Music Bild](https://memorabl.es/work/music-bild-ai-music-app) by Slava
-- B: [Vaultline Cards](https://memorabl.es/work/vaultline-cards) by Batuhan Kara. It tilts when pointed at, so here the side you point at sinks.
-- C: [macOS Folder Icon Timeline](https://memorabl.es/work/macos-folder-icon-timeline) by Raul Dronca. Its tick marks became the folded lines.
+[Music Bild](https://memorabl.es/work/music-bild-ai-music-app) by Slava. No image, code or layout was copied.

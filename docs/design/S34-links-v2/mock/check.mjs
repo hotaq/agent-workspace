@@ -1,9 +1,9 @@
-// Checks the map in WebKit, in about 15 seconds. From the repo root: node docs/design/S34-links-v2/mock/check.mjs
+// Checks the map in WebKit, in about 20 seconds. From the repo root: node docs/design/S34-links-v2/mock/check.mjs
 // 1. words, labels and lines never meet, also with 60 made-up sets of links (sizes, long Thai, long names, 4 widths)  2. the same data gives the same map
 // 3. every state draws, nothing scrolls sideways, touch targets  4. one pair lights up; keyboard, focus, Escape, reduced motion
 import { webkit } from "playwright";
 const page0 = new URL("index.html", import.meta.url).href, bad = [];
-const DATA = ["n=4", "n=18", "n=200", "long=1", "n=200&long=1", "only=all", "only=all&long=1", "s=fewnow", "cross=con", "cross=old&long=1", "beside=1", "tab=dup", "bot=tut&scope=note"];
+const DATA = ["n=4", "same=1", "same=2", "n=18", "n=200", "long=1", "n=200&long=1", "only=all", "only=all&long=1", "s=fewnow", "cross=con", "cross=old&long=1", "beside=1", "tab=dup", "bot=tut&scope=note"];
 const STATES = ["never", "few&n=3", "fewnow&pressed=1", "running", "none", "review", "dismissed", "changed", "error", "errorfirst", "codex", "unread", "reread", "left", "over", "dropped"].map((s) => `s=${s}`);
 const PANELS = ["open=exam", "open=pack", "open=plan", "open=exam&part=1", "open=plan&part=1", "open=exam&step=ask&pick=a6", "open=train&beside=1&step=ask", "open=train&beside=1&step=ask&loses=unknown&moved=shown", "open=test&step=edit", "open=node&step=edit", "open=plan&step=edit", "open=node&step=lost", "open=cross&cross=con", "open=cross&cross=dup", "open=cross&cross=old", "open=cross&cross=new", "open=cross&cross=web", "open=exam&long=1", "after=1", "after=edited", "after=full", "after=bot", "after=bot&earlier=1"];
 
@@ -68,6 +68,16 @@ await Promise.all([1200, 1000, 700, 420].map(async (w) => {
     const ids = Object.keys(N), size = pick([2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]); E = [];
     for (let i = 0; i < size; i++) { const a = pick(ids), b = pick(ids), key = [a, b].sort().join(); if (a !== b && !seen.has(key)) { seen.add(key); E.push({ id: `f${i}`, k: pick(["con", "dup", "old", "rel"]), ids: [a, b], why: "" }); } }
     tight.clear(); draw(); return []; }, seed)), ...(await p.evaluate(meet))]); }
+  // suggestions come first: a related link never costs one its line
+  for (const q of ["same=1", "same=2", "n=18", "n=18&long=1", "n=200"]) { await open(p, q); note(`${w} ${q}`, await p.evaluate(() => {
+    const all = E, out = [], ends = () => { tight.clear(); draw(); return new Set([...document.querySelectorAll(".chip.end")].map((c) => c.dataset.id)); };
+    const ids = Object.keys(N).filter((id) => !N[id].draft); let x = 7919; const pick = (list) => list[(x = (x * 48271) % 2147483647) % list.length];
+    for (let set = 0; set < 40; set++) {
+      const some = set ? Array.from({ length: 1 + (set % 9) }, (_, i) => ({ id: `f${i}`, k: pick(["con", "dup", "old"]), ids: [pick(ids), pick(ids)], why: "" })).filter((e) => e.ids[0] !== e.ids[1]) : all.filter((e) => e.k !== "rel");
+      const rel = Array.from({ length: 1 + (set % 6) }, (_, i) => ({ id: `r${i}`, k: "rel", ids: [pick(ids), pick(ids)], why: "" })).filter((e) => e.ids[0] !== e.ids[1]);
+      E = some; const alone = ends(); E = [...rel, ...some]; const lost = [...ends()].filter((id) => !alone.has(id)); if (lost.length) out.push(`related links took the line of ${lost.join(", ")} in set ${set}`);
+    }
+    return out; })); n += 80; }
   // keyboard
   const focus = () => p.evaluate(() => { const a = document.activeElement; return a.className + "|" + (a.textContent || "").slice(0, 24) + "|" + (a.dataset.id ?? ""); });
   const want = (what, got, has) => got.includes(has) || bad.push(`${w} keyboard, ${what}: ${got}, not ${has}`);

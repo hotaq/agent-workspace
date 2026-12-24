@@ -60,7 +60,7 @@ ul:empty + .dust { margin-top: 0; }
 .chip { position: absolute; transform: translate(-50%, -50%); height: 24px; padding: 0 6px; border-radius: var(--r-s); background: var(--bg); --c: var(--ink); color: var(--c); font: 600 12px / 1 var(--font-ui); pointer-events: auto; } .chip.k-con { --c: var(--err); } .chip::after { content: ""; position: absolute; inset: -4px; } .chip:hover { background: var(--soft); }
 .chip.end { transform: translate(-6px, -50%); display: block; width: max-content; height: auto; padding: 3px 6px; text-align: left; color: var(--ink-2); } .chip b { color: var(--c); }
 /* the slot holds the same words, unseen: so the text above it makes room for as many lines as the label has */
-.slot, .chip.end { font: 400 12px / 18px var(--font-ui); white-space: normal; overflow-wrap: anywhere; } .slot b, .chip b { font-weight: 600; margin-right: 3px; white-space: nowrap; }
+.slot, .chip.end { font: 400 12px / 18px var(--font-ui); white-space: normal; overflow-wrap: anywhere; } .said { font-family: var(--font-text); line-height: 1; } .slot b, .chip b { font-weight: 600; margin-right: 3px; white-space: nowrap; }
 .threads .hit { stroke: transparent; stroke-width: 14; pointer-events: stroke; cursor: pointer; }
 /* one lit suggestion: its line and its texts stay, everything else steps back */
 .threads path, .it, .chip { transition: opacity .15s, color .15s; } .threads .hide { opacity: 0; } .threads .on { opacity: 1; }

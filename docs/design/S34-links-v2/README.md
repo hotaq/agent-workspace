@@ -10,8 +10,8 @@ Mock only, with made-up Thai data and the app's own `tokens.css` and `app.css`. 
 
 Serve the repo root, then open `docs/design/S34-links-v2/mock/index.html`.
 For a file that opens with a double click: `python3 mock/standalone.py <folder>`.
-To check it: `node docs/design/S34-links-v2/mock/check.mjs` from the repo root. It takes about 15 seconds, in WebKit at 1200, 1000, 700 and 420 px,
-and opens every state below and 60 made-up sets of links. It fails if words, labels and lines touch, if a label stands on another line,
+To check it: `node docs/design/S34-links-v2/mock/check.mjs` from the repo root. It takes about 20 seconds, in WebKit at 1200, 1000, 700 and 420 px,
+and opens every state below and 60 made-up sets of links. It fails if words, labels and lines touch, if a label stands on another line, if a related link costs a suggestion its line,
 if the same data gives another map, if a pair does not light up by mouse, keyboard or touch, or if the keyboard loses its place.
 
 | File | What it is |
@@ -26,6 +26,7 @@ if the same data gives another map, if a pair does not light up by mouse, keyboa
 | `n=3`, `4`, `18`, `200` | How many items |
 | `long=1` | Long Thai text and long bot names |
 | `only=all` | All chats memory only, no bots and no notes |
+| `same=1`, `2` | 14 items, 6 suggestions. `1`: with 2 related links, and every suggestion has its line. `2`: two links inside All chats need labels at both ends |
 | `s=never`, `few`, `fewnow`, `running`, `none`, `review`, `dismissed`, `changed`, `dropped`, `error`, `errorfirst`, `codex`, `unread`, `reread`, `left`, `over` | One state. `fewnow&pressed=1` is after a refused press |
 | `tab=con`, `dup`, `old`, `idea`; `bot=rev`, `tut`, `tri`; `scope=mem`, `note` | Filters |
 | `open=exam`, `tone`, `test`, `pack`, `node`, `plan` | One open suggestion |

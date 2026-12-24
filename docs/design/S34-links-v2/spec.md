@@ -27,7 +27,7 @@ Same input, same map; no dependency; they can move to `layout.ts` as they are.
 | 3 columns | when the page's content is 760 px or wider. Ask the pane, not the window: the sidebar changes it |
 | 1 column | below that, same order, one group under the other |
 | A kind with nothing in it | its column goes to the longest kind only when that one would hold more than 6 items per column; it goes on there with its heading repeated (the repeat is `aria-hidden`). Otherwise there are fewer columns |
-| Inside a group | items with a link first. Two that a link joins stand next to each other, and each stands as near as it can to the items it is linked to in other groups. Then the rest, in the order they were read. **An item never leaves its group**, and the groups keep their order |
+| Inside a group | items of a suggestion first. Two that a suggestion joins stand next to each other, and each stands as near as it can to the items its suggestions go to in other groups. Then the items that only a related link joins, in the same way. Then the rest, in the order they were read. **An item never leaves its group**, and the groups keep their order |
 | Map width | at most 1080 px, from the left edge of the page |
 
 ### Items
@@ -66,10 +66,27 @@ A **short** line joins two neighbours in one group. Every other line is **long**
 
 - Count each pair of a link once, before any filter. So filtering and dismissing never change what is drawn.
 - Words of a label at an end: "**Conflict** with Study helper", "**Duplicate** with Notes · Work", "**Stale** newer in Notes · Work" on the old one and
-  "**Stale** older in All chats" on the new one, "**Idea** used in a draft" and "**Idea** from 5 items" on the draft. 
-  **Neither the type nor the place is ever cut.** A long one goes on to the next line, 18 px more for each. The "·" stays with the words beside it.
+  "**Stale** older in All chats" on the new one, "**Idea** used in a draft" and "**Idea** from 5 items" on the draft.
+- **Both ends in the same place:** the place says nothing then, so the label says which item. "**Duplicate** with “Keep answers short. Skip the…”", "**Conflict** with “…”",
+  "**Stale** newer: “…”" on the old one and "**Stale** older: “…”" on the new one. The same place means the same **heading**, so also two bots with one name.
+  A memory gives the start of its text, a note its title: the first 28 characters, no space at the end, then "…" when there is more. Count whole characters
+  with `Intl.Segmenter("th", { granularity: "grapheme" })`, so a Thai vowel or tone mark never parts from its letter. The same text always gives the same words.
+  The quoted words are in the font of the item (`--font-text`), the rest of the label in `--font-ui`.
+  Two texts with the same start read alike here; lighting the pair shows which.
+- **Neither the type nor the place is ever cut**, only the text of an item. A long one goes on to the next line, 18 px more for each. The "·" stays with the words beside it.
 - One link whose label finds no free place on its line gets labels at both ends too, also when there are 4 or fewer.
-- Related lines: drawn in 3 columns with no filter on. In 1 column, or with a filter on, not at all. The sentence under the map says "3 related links need no action."
+- Related lines: drawn in 3 columns with no filter on. In 1 column, or with a filter on, not at all. **One that would touch a label is not drawn at rest either**; it shows while one of its items is lit.
+  The sentence under the map says "3 related links need no action." and counts all of them, drawn or not.
+
+**Suggestions first.** A related link asks for nothing, so it never takes a place that a suggestion can use. In this order, and `route` keeps it whatever order the links come in:
+
+1. The order inside a group comes from suggestions alone. A related link orders only the items that no suggestion touches.
+2. Suggestions take their way through a column and their lane first. Their lanes are centred in the gutter as if there were no related line.
+3. Their labels are placed. Only words, other labels and the lines of **other suggestions** are in the way.
+4. Related lines take the lanes that are left, at least 12 px inside the gutter. One that comes within 4 px of a label is hidden at rest.
+
+So a related link never costs a suggestion its line. It can still move one by a few px, because it changes the order of the items below.
+`same=1` is the case from the first real run: 14 items, 6 suggestions, 2 related. `same=2` is three memories of one group that all disagree, so two of its links need labels at their ends.
 
 ### Lines
 
@@ -90,7 +107,7 @@ A **short** line joins two neighbours in one group. Every other line is **long**
 ### Labels
 
 - On a line: one label, at the middle of the longest upright part or as near to it as is free. 24 px high, target 32 px, 44 px for touch.
-- **It never covers words, another label or another line.** It may stand partly out of the gutter, in the free band between two items.
+- **It never covers words, another label or another line.** For the line of another suggestion the label moves; a related line is the one that goes. It may stand partly out of the gutter, in the free band between two items.
 - Labels never touch: 32 px between middles, 46 px when the window is 640 px or less. Labels at an end have a row each: 32 px, 44 px when the window is 640 px or less, and 18 px more for each further line.
 - Pressing a label, at either end, or its line opens the suggestion.
 
@@ -211,6 +228,18 @@ Read from the code and from five gallery pictures, not from the running app. "No
 | 15 | an item can't be used to find its pair | "Lighting one pair" in section 1, for mouse, keyboard and touch | now |
 
 Fine as it is: 3 lines of text, "Your items changed" and its sentence, the current numbers beside Find links, the marks, the line patterns.
+
+### After #375 was merged (d2ff1eda), for PR 4
+
+Seen in the first real run: a Duplicate inside All chats had no line, two related lines stood in its place, and both its labels said "Duplicate with All chats".
+
+| | `layout.ts`, `LinksLook.tsx`, `copy/links.ts` | Wanted |
+| --- | --- | --- |
+| 16 | `route` counts related lines when it looks for a label's place, so the label found none | only the lines of other suggestions (`others`, in `mock/map.js`) |
+| 17 | `arrange` lets a related link order items like a suggestion does; listed first, it parts two items of a suggestion | `tier` in `arrange` |
+| 18 | lanes go by length alone | suggestions first, then length |
+| 19 | a related line is always drawn | `hide` from `route` when it touches a label; `Drawn.paths` has the field already |
+| 20 | the label at an end always names the group | names the item when both headings are the same: `where` and `start` in `mock/links.js`, two more words in `copy/links.ts` (`newer: “…”`, `older: “…”`) |
 
 ---
 

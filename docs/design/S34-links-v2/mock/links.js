@@ -109,11 +109,14 @@ function message() {
 const linkedEver = new Set(E.flatMap(nodes)); // by the run, whatever is filtered or dismissed: words never turn into a dot while you look
 const dust = (n) => (n ? `<div class="dust"><svg viewBox="0 0 170 ${Math.ceil(n / 17) * 10}" width="170" height="${Math.ceil(n / 17) * 10}" aria-hidden="true"><path d="${Array.from({ length: n }, (_, i) => `M${(i % 17) * 10 + 3} ${Math.floor(i / 17) * 10 + 4}h0`).join("")}"/></svg><small>${RUNNING() ? plural(n, "item") : `${n} more with no links`}</small></div>` : "");
 let K = 3, tight = new Set(), far = new Set(); // far: the links that have a label at both ends in place of a line
-/** a label at one end: its type, then where the other end is. A "·" stays with the words beside it when the line breaks */
-const ending = (e, id) => `<b>${KIND[e.k]}</b> <span>${esc(where(e, id)).replaceAll(" · ", "&nbsp;·&nbsp;")}</span>`;
+/** the start of an item's text, for a label that has to say which one. Counted in whole characters: a Thai vowel stays with its letter */
+const start = (id) => { const c = [...new Intl.Segmenter("th", { granularity: "grapheme" }).segment(N[id].note || N[id].t)].map((s) => s.segment); return c.length > 28 ? `${c.slice(0, 28).join("").trimEnd()}…` : c.join(""); };
+/** a label at one end: its type, then where the other end is, or which item it is when both are in the same place. A "·" stays with the words beside it when the line breaks */
+const ending = (e, id) => `<b>${KIND[e.k]}</b> <span>${esc(where(e, id)).replaceAll(" · ", "&nbsp;·&nbsp;").replace(/“.*”$/s, '<span class="said">$&</span>')}</span>`;
 function where(e, id) {
   if (e.k === "idea") return N[id].draft ? `from ${plural(e.ids.length, "item")}` : "used in a draft";
-  return `${e.k !== "old" ? "with" : id === e.ids[0] ? "newer in" : "older in"} ${nm(N[other(e, id)].g)}`;
+  const o = other(e, id), place = nm(N[o].g), old = e.k === "old" && (id === e.ids[0] ? "newer" : "older");
+  return place === nm(N[id].g) ? `${old ? `${old}:` : "with"} “${start(o)}”` : `${old ? `${old} in` : "with"} ${place}`;
 }
 function map() {
   if (S.say === "unread") return "";

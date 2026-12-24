@@ -1,4 +1,4 @@
-// S34 Links mock: made-up data only. ?n=4|18|200  &long=1  &only=all (All chats memories, nothing else)
+// S34 Links mock: made-up data only. ?n=4|18|200  &long=1  &only=all (All chats memories, nothing else)  &same=1|2 (pairs inside All chats)
 const P = new URLSearchParams(location.search || document.documentElement.dataset.q || "");
 const LONG = P.get("long"), COUNT = +P.get("n") || 18;
 const BOTS = { rev: [LONG ? "ผู้ช่วยตรวจโค้ดและเขียนสรุปการเปลี่ยนแปลงประจำสัปดาห์ของทีม" : "Code review", "#8466c9"], tut: [LONG ? "StatisticsAndProbabilityStudyHelperForFinals" : "Study helper", "#3f9e95"], tri: ["Trip planner", "#4f7fd6"] };
@@ -60,6 +60,24 @@ if (P.get("only") === "all") {
   all.forEach((t, i) => { N[`b${i}`] = { g: "all", t }; });
   keepOnly(Object.keys(N).filter((id) => N[id].g === "all"));
   E.push({ id: "meet", k: "old", ids: ["b3", "b4"], why: "ข้อใหม่บอกว่าย้ายวันแล้ว" }, { id: "pnpm", k: "dup", ids: ["b5", "b6"], why: "บอกให้ใช้ pnpm ทั้งคู่" }, { id: "code", k: "rel", ids: ["b0", "b1"] });
+}
+// suggestions between two All chats memories. 1: related links meet them in the gutter. 2: more of them than there is room for lines
+const SAME = P.get("same");
+if (SAME) {
+  const all = ["Keep answers short. Skip the long introduction.", "ตอบสั้น ๆ ไม่ต้องเกริ่นนำยาว", "Write in British English.", "The team meeting is every Monday at 9:00.", "ประชุมทีมทุกวันอังคาร เวลา 10:00 น.", "The office is on Rama 4 Road.", "Version 1.4 is planned for October 2026.", "Invoices must be paid within 30 days."];
+  const notes = [["home", "Backup steps"], ["home", "How I back up"], ["none", "Reading list"], ["work", "Office move"], ["work", "Release log"], ["work", "Invoice rules"]];
+  G.splice(-1, 0, ["none", "Notes · No category", 2]); G.sort((a, b) => a[2] - b[2] || (a[2] === 2 ? a[1].localeCompare(b[1]) : 0));
+  N = Object.fromEntries([...all.map((t, i) => [`a${i + 1}`, { g: "all", t }]), ...notes.map(([g, note], i) => [`n${i + 1}`, { g, note, t: note }])]);
+  E = [
+    { id: "x1", k: "rel", ids: ["a1", "a3"] }, { id: "x2", k: "rel", ids: ["a2", "a3"] }, // first on purpose: they must not take the place of a suggestion
+    { id: "short", k: "dup", ids: ["a1", "a2"], why: "Both ask for short answers." }, { id: "meet", k: "con", ids: ["a4", "a5"], why: "Two times for the same meeting." },
+    { id: "move", k: "old", ids: ["a6", "n4"], why: "The note says the office moved." }, { id: "plan", k: "old", ids: ["a7", "n5"], why: "The note has a newer date." },
+    { id: "pay", k: "con", ids: ["a8", "n6"], why: "The note says 15 days." }, { id: "back", k: "dup", ids: ["n1", "n2"], why: "The same steps twice." },
+  ];
+  if (SAME === "2") {
+    N.a2.t = "ตอบให้ละเอียดทุกครั้ง พร้อมตัวอย่างและที่มาของข้อมูล"; N.a3.t = "Answer in two sentences at most.";
+    E = [{ id: "s1", k: "con", ids: ["a1", "a2"], why: "One asks for short answers, the other for long ones." }, { id: "s2", k: "dup", ids: ["a1", "a3"], why: "Both ask for short answers." }, { id: "s3", k: "con", ids: ["a3", "a2"], why: "One asks for short answers, the other for long ones." }, ...E.filter((e) => ["meet", "move", "back"].includes(e.id))];
+  }
 }
 // 200 items: 30 links, the most one run gives, over every group; the other items have no link
 const MORE = {};

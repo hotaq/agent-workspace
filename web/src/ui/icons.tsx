@@ -20,6 +20,8 @@ const GLYPHS = {
   /** S27: the Settings button in the sidebar's bottom bar, and a server row's edit and remove */
   settings: <><path d="M2 5h6.5M12.5 5H14M2 11h1.5M7.5 11H14" {...line} /><circle cx="10.5" cy="5" r="1.8" {...line} /><circle cx="5.5" cy="11" r="1.8" {...line} /></>,
   edit: <path d="M2.5 13.5l.8-3.2 7.9-7.9 2.4 2.4-7.9 7.9-3.2.8z" {...line} />,
+  /** S34: the Links button and Find links. Drawn on the 18 px grid, scaled to 16 */
+  links: <g transform="scale(.8889)"><circle cx="4.5" cy="5" r="2" {...line} strokeWidth={1.5} /><circle cx="13.5" cy="4.5" r="2" {...line} strokeWidth={1.5} /><circle cx="9" cy="13.5" r="2" {...line} strokeWidth={1.5} /><path d="M6.4 5.6l5.2-.8M5.6 6.7l2.4 5M12.6 6.3l-2.6 5.4" {...line} /></g>,
   trash: <path d="M2.5 4.5h11M6 4.5V2.75h4V4.5M4 4.5l.7 9h6.6l.7-9" {...line} />,
 } satisfies Record<string, ReactNode>;
 export type GlyphName = keyof typeof GLYPHS;

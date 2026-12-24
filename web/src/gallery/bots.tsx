@@ -88,6 +88,7 @@ function Sidebar({ creating }: { creating: boolean }) {
       <div className="chats-bottom">
         <button type="button" className="icon memory-entry" aria-label="Memory" title="Memory"><Glyph name="file" /></button>
         <button type="button" className="icon memory-entry notes-entry" aria-label={T.notes.page} title={T.notes.page}><Glyph name="note" /></button>
+        <button type="button" className="icon memory-entry notes-entry" aria-label={T.links.page} title={T.links.page}><Glyph name="links" /></button>
         <button type="button" className="icon memory-entry notes-entry settings-entry" aria-label="Settings" title="Settings"><Glyph name="settings" /></button>
       </div>
     </nav>

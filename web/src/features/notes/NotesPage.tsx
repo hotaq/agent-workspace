@@ -29,7 +29,7 @@ type Preview = { always: Summary[]; relevant: Summary[] };
 type Links = { linked: Hit[]; mentions: Hit[] };
 type Draft = { id: string | null; rev: string; folder: string; title: string; tags: string[]; text: string; /** its place on the shelf: the note's id; a new note's is "", or the title it started with */ slot: string; /** what the editor held when it opened: a draft that still equals it has nothing to lose */ orig: string };
 /** Unsaved drafts, kept in memory only (never written anywhere) so that leaving the editor does not lose the text: by `Draft.slot`. `open`: the draft that was on screen when the page closed, which opens again with the page. The parent owns it, so it outlives the page */
-export type Shelf = { drafts: Map<string, Draft>; open: string | null };
+export type Shelf = { drafts: Map<string, Draft>; open: string | null; /** a note to open when the page does (S34 "Open note") */ show?: string };
 /** The most drafts the shelf keeps. Each is text the owner typed, so none is dropped to make room: a draft that has no place on a full shelf stays in the editor until it is saved or discarded (#183 I5) */
 export const SHELF_MAX = 20;
 export const newShelf = (): Shelf => ({ drafts: new Map(), open: null });
@@ -273,6 +273,11 @@ export function NotesPage({ api: raw, toolbar, behind, onClose, shelf: given }: 
       void refresh();
     }
   }, [api, refresh]);
+  useEffect(() => {
+    const id = shelf.show;
+    shelf.show = undefined;
+    if (id !== undefined) void openNote(id, false);
+  }, [shelf, openNote]);
 
   const openAccess = (folder: string, ring: boolean) => {
     nav.current++;

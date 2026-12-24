@@ -5,7 +5,10 @@ Status: building; screen pictures approved by the owner 2026-12-24 · Owner: Dev
 The owner can press one button, see which memories and notes say the same thing, disagree or are out of date,
 and fix a memory or a note with changes that can be undone. The model only suggests. The owner decides.
 
-Design: direction B (cards with a small map), `docs/design/S34-graph/spec.md` on `uxui/s34-graph-mocks` @ 485c6054.
+Design: the map, option A of `docs/design/S34-links-v2/` on `uxui/s34-links-v2` @ 0f402a5a (part 1 of its `spec.md` is the screen), chosen by the owner
+2026-12-24. It replaces direction B (cards with a small map, `docs/design/S34-graph/spec.md` on `uxui/s34-graph-mocks`
+@ 485c6054), whose wording and states still hold where the new design says nothing. A "card" below is one suggestion,
+opened from its label on the map.
 Where they differ, this story wins on what is written and who can read it.
 Code references below are to `src-tauri/src/` on main @ 7e38dbc5.
 
@@ -90,8 +93,8 @@ So the promise is "nothing it can call can act", not "no tool is offered".
 - One click saves a `draft` only when everyone who would read the new memory can already read **every item sent in the run**, on
   either engine (a bot can change engine later). A run that sent a note with an engine limit offers no such click.
   Readers of All chats include every chat in `chat_narrow` (`vault/access.rs:124`).
-  Otherwise the card has "Edit…" only: the owner picks the scope, starting at the narrowest, and sees the full text before saving.
-  For two All chats memories nothing is preselected in "Who reads it", and Save is off until the owner picks.
+  Otherwise the card has "Edit…" only: the card's own bot is preselected in "Who reads it", and the owner sees the full text before
+  saving. A card with no bot (two All chats memories, say) has nothing preselected, and Save is off until the owner picks.
 - A `draft` the owner did not change goes to the model store (`add_model`, chat id `links`), also when saved from "Edit…", and gets
   the "from file or web" tag if the run sent any note or tagged memory. It is the owner's only once the owner changes the text, and the
   screen says so.
@@ -112,8 +115,8 @@ So the promise is "nothing it can call can act", not "no tool is offered".
   tagged one of the same card shows both full texts and needs a second press.
 - **A memory beside a note:** "Delete memory" asks first when someone who can read the memory cannot read the note: a bot on
   either engine the note is not shared with, an engine limit on the note, a chat narrowed without it, or access that cannot be
-  read. The confirmation names those bots, or says that a limit is the reason. Worked out again at the click: the click carries
-  what was shown, and if that is no longer what holds, it asks again.
+  read. The confirmation names those bots, or says that a limit is the reason. Worked out again at the click: if nobody loses the
+  text any more, the delete goes ahead; if the list shown has changed and someone still loses it, it asks again.
 - **"Edit…"** asks for no second confirmation, but before Save it shows the full text of every memory that will go, and says so
   when what will be saved is tagged "from file or web", following the owner's typing.
 - Every button's rule is checked again in Rust at the click: a change the card does not offer, or one that asks first and was
@@ -122,7 +125,8 @@ So the promise is "nothing it can call can act", not "no tool is offered".
   limit: only the owner sees it, and it is never written to disk). Its `draft` is then no longer saved in one click: "Edit…"
   remains.
 - A card whose note is moved or re-shared goes until the next run.
-- × dismisses a card and keeps both items. There is no "Keep both" button; the accessible name of × says it ("Dismiss duplicate, keep both").
+- "Dismiss, keep both" dismisses a card and keeps both items (an idea: "Dismiss idea"). "Back to map" closes it and keeps the
+  suggestion. There is no ×.
 - Caps stay: 20 model memories and 10 tagged per scope (`memory/tools.rs:40`), 8 KiB per scope (`memory/mod.rs:34`), 5 pins.
 
 ## Changing notes
@@ -237,8 +241,8 @@ again safely (#348).
 - [ ] L17 Stopped while a file is aside, a mismatch, and a new file under the old name: no note disappears and none is overwritten.
 - [ ] L18 No card deletes an All chats memory while it also shows a bot's, and the two are never merged; the command refuses it too.
 - [ ] L19 A change that asks first writes nothing without the confirmation, and checks both memories again after it.
-- [ ] L20 "Delete memory" beside a note writes nothing without the confirmation when a reader of the memory cannot read the note,
-  or with a confirmation of a list of readers that is no longer true.
+- [ ] L20 "Delete memory" beside a note writes nothing without the confirmation when a reader of the memory cannot read the note
+  at the click, and a confirmation of another list of readers does not count. When nobody loses the text any more, it deletes.
 
 ## Out of scope
 - Merging a memory with a note. Rewriting links in other notes. Work-folder memory. Automatic or scheduled runs. Keeping results after quit. Search by meaning.
@@ -305,4 +309,5 @@ Each uses the owner's usage limit; the team lead says go before each. Sample dat
 - 2026-12-23: created (draft). Tool list checked with a fake model, see question b.
 - 2026-12-23: after Security's review, a suggested text is treated as coming from everything sent in the run.
 - 2026-12-23: owner decided the five questions; notes can be deleted and merged, with the rules in "Changing notes".
-- 2026-12-23: four points settled with the design: × replaces "Keep both", keeping one note leaves its access, changed cards, what "Edit…" keeps.
+- 2026-12-23: four points settled with the design: "Dismiss, keep both" and "Back to map" (no ×), keeping one note leaves its access, changed cards, what "Edit…" keeps.
+- 2026-12-24: the owner chose the map look: every item is on the map in words, a suggestion opens from the label on its thread.

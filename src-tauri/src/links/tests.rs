@@ -778,7 +778,8 @@ fn a_step_that_can_never_be_undone_does_not_block_the_one_before() {
     links.change(since, &lab.stores(), "codex", at, Kind::Conflict, &pair, Act::Keep { item: pair[0].clone(), confirmed: false }).unwrap();
     links.change(since, &lab.stores(), "codex", at, Kind::Duplicate, &cross, Act::Delete { item: cross[1].clone(), confirmed: false, loses: None }).unwrap();
     lab.bots.mark_deleting(&lab.study).unwrap();
-    assert_eq!(links.undo(&lab.stores(), "codex").unwrap_err().kind, "memory_not_allowed");
+    let e = links.undo(&lab.stores(), "codex").unwrap_err();
+    assert_eq!((e.kind, e.message.as_str()), ("links_undo_changed", "bot"));
     let seen = links.undo(&lab.stores(), "codex").unwrap();
     assert!(seen.undo.is_none() && lab.all().0.len() == 4);
 
@@ -789,6 +790,118 @@ fn a_step_that_can_never_be_undone_does_not_block_the_one_before() {
     links.leave();
     let seen = links.change(since, &lab.stores(), "codex", at, Kind::Conflict, &pair, Act::Keep { item: pair[0].clone(), confirmed: false }).unwrap();
     assert!(seen.undo.is_none() && lab.all().0.len() == 3);
+}
+
+/// The bot the way the app deletes it: marked, its two memory files, then its record
+fn delete_bot(lab: &Lab) {
+    lab.bots.mark_deleting(&lab.study).unwrap();
+    lab.owner.forget_bot(&lab.study).unwrap();
+    lab.model.forget_bot(&lab.study).unwrap();
+    lab.bots.remove(&lab.study).unwrap();
+}
+
+/// "Edit…" of one card, saved for `bot` (none: All chats)
+fn saved(lab: &Lab, links: &super::session::Links, kind: &str, refs: &[String], bot: Option<&str>) {
+    use super::session::Act;
+    let reply = json!({ "links": [link(kind, &refs.iter().map(String::as_str).collect::<Vec<_>>(), None)] }).to_string();
+    let at = links.run(&lab.stores(), "codex", |_| Ok(reply)).unwrap().result.unwrap().at;
+    let kind = if kind == "stale" { Kind::Stale } else { Kind::Duplicate };
+    links.change(links.leaves(), &lab.stores(), "codex", at, kind, refs, Act::Save { bot: bot.map(str::to_owned), text: "NEW words".into() }).unwrap();
+}
+
+/// The new memory went with its bot, so it counts as taken out: every old one comes back and so does the card
+#[test]
+fn undo_gives_back_all_chats_memories_after_the_bot_they_were_saved_for_is_deleted() {
+    use super::session::Links;
+    for (kind, being_deleted) in [("stale", false), ("duplicate", false), ("duplicate", true)] {
+        let lab = Lab::new();
+        for text in ["ONE", "TWO", "THREE", "FOUR", "FIVE"] {
+            lab.owner.add(&Scope::All, text).unwrap();
+        }
+        let run = lab.run();
+        let refs = vec![of(&run, "ONE"), of(&run, "TWO")];
+        let before = lab.all();
+        let links = Links::default();
+        saved(&lab, &links, kind, &refs, Some(&lab.study));
+        assert_eq!(lab.all().0.len(), if kind == "stale" { 4 } else { 3 });
+        if being_deleted {
+            lab.bots.mark_deleting(&lab.study).unwrap();
+        } else {
+            delete_bot(&lab);
+        }
+        // no room yet: nothing is written and the step stays
+        let mut fill = vec![];
+        while let Ok(n) = lab.owner.add(&Scope::All, &format!("{} {}", fill.len(), "y".repeat(450))) {
+            fill.push(n.id);
+        }
+        while let Ok(n) = lab.owner.add(&Scope::All, &format!("z{}", fill.len())) {
+            fill.push(n.id);
+        }
+        let full = lab.all();
+        assert_ne!(links.undo(&lab.stores(), "codex").unwrap_err().kind, "links_undo_changed");
+        assert_eq!(lab.all(), full);
+        for id in fill {
+            lab.owner.delete(&Scope::All, &id).unwrap();
+        }
+        let seen = links.undo(&lab.stores(), "codex").unwrap();
+        assert!(seen.undo.is_none() && lab.all() == before, "{kind}");
+        assert_eq!(seen.result.unwrap().cards.len(), 1);
+    }
+}
+
+/// An old memory of a deleted bot can't come back, so what was saved for All chats stays
+#[test]
+fn undo_writes_nothing_after_the_bot_of_an_old_memory_is_deleted() {
+    use super::session::Links;
+    for being_deleted in [false, true] {
+        let lab = Lab::new();
+        for text in ["THREE", "FOUR", "FIVE"] {
+            lab.owner.add(&Scope::All, text).unwrap();
+        }
+        for text in ["ONE", "TWO"] {
+            lab.owner.add(&Scope::Bot(lab.study.clone()), text).unwrap();
+        }
+        let run = lab.run();
+        let links = Links::default();
+        saved(&lab, &links, "duplicate", &[of(&run, "ONE"), of(&run, "TWO")], None);
+        if being_deleted {
+            lab.bots.mark_deleting(&lab.study).unwrap();
+        } else {
+            delete_bot(&lab);
+        }
+        let now = lab.all();
+        let e = links.undo(&lab.stores(), "codex").unwrap_err();
+        assert_eq!((e.kind, e.message.as_str()), ("links_undo_changed", "bot"));
+        assert_eq!(lab.all(), now);
+        assert!(now.0.iter().any(|n| n.text == "NEW words"));
+        assert!(links.view(&lab.stores(), "codex").undo.is_none(), "the step is dropped");
+    }
+}
+
+/// With the bot still there a later edit stops Undo as before, and an unreadable list of bots keeps the step
+#[test]
+fn undo_of_a_save_for_a_bot_waits_for_a_readable_list_and_keeps_a_later_edit() {
+    use super::session::Links;
+    let lab = Lab::new();
+    for text in ["ONE", "TWO", "THREE", "FOUR", "FIVE"] {
+        lab.owner.add(&Scope::All, text).unwrap();
+    }
+    let run = lab.run();
+    let links = Links::default();
+    saved(&lab, &links, "stale", &[of(&run, "ONE"), of(&run, "TWO")], Some(&lab.study));
+    let (file, scope) = (lab.dir.join("bots/bots.json"), Scope::Bot(lab.study.clone()));
+    let good = fs::read(&file).unwrap();
+    fs::write(&file, "no").unwrap();
+    let now = lab.all();
+    assert_eq!(links.undo(&lab.stores(), "codex").unwrap_err().kind, "memory_unavailable");
+    assert_eq!(lab.all(), now);
+    fs::write(&file, good).unwrap();
+    assert!(links.view(&lab.stores(), "codex").undo.is_some(), "the step is kept");
+    let id = lab.owner.list(&scope).unwrap().notes[0].id.clone();
+    lab.owner.edit(&scope, &id, "edited since").unwrap();
+    let e = links.undo(&lab.stores(), "codex").unwrap_err();
+    assert_eq!((e.kind, e.message.as_str()), ("links_undo_changed", "edited"));
+    assert_eq!(lab.all(), now);
 }
 
 /// An old change taken back after a new run puts no old card into the new result

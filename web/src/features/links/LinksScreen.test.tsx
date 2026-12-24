@@ -193,9 +193,14 @@ test("both kinds of Undo that can never be done have their own words", async () 
     shelf = { data: null, running: false, asked: 0, dismissed: new Set() };
     await open();
     await answer("links_view", { ...AFTER, undo: line("edited", "x") });
+    $(".lk-done button")!.focus(); // a key press leaves the focus on the button; a scripted click does not
     await press("Undo");
     await answer("links_undo", { kind: "links_undo_changed", message: why }, true);
     expect($(".lk-done [role=alert]")!.textContent).toBe(L.cantUndo[why]);
+    // the read that follows takes the button away: the focus stays on the line
+    await answer("links_view", AFTER);
+    expect($(".lk-done button")).toBeNull();
+    expect(document.activeElement).toBe($(".lk-done"));
     await act(async () => root.render(<div />));
     asked = [];
   }

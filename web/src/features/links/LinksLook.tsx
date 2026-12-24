@@ -2,7 +2,7 @@
 // comes in as props and every change goes out through a callback. A button shows only when its callback is given, so
 // nothing here does nothing. The few states kept here are about looking: the open tab, the opened pair, what is lit.
 import "./links.css";
-import { type CSSProperties, type ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, type FocusEvent, type ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { L } from "../../copy/links.ts";
 import { focusWithDeferredRing } from "../../ui/focus.ts";
@@ -560,16 +560,34 @@ export function LinksLook(p: LinksLookProps) {
     land.current = false;
     focus(inView(".lk-done button") ?? tab());
   });
-  // Undo could not: its button may be gone, and the focus must not be lost with it
+  // The control with the focus can go with a render: an answer or a read takes it away, or shuts it. The focus then
+  // goes to what is nearest, never to the page. A focus the owner moved away is left alone.
+  const focused = useRef<HTMLElement | null>(null);
+  const lost = (el: HTMLElement) => !el.isConnected || el.matches(":disabled");
+  const keeps = {
+    onFocus: (e: FocusEvent) => { focused.current = e.target as HTMLElement; },
+    onBlur: (e: FocusEvent) => {
+      const el = e.target as HTMLElement;
+      // asked a moment later: a blur can also be the control going away. A window left keeps its focus
+      queueMicrotask(() => { if (focused.current === el && document.activeElement !== el && !lost(el)) focused.current = null; });
+    },
+  };
   useEffect(() => {
-    if (undoError && (!document.activeElement || document.activeElement === document.body)) focus(inView(".lk-done button") ?? inView(".lk-done"));
-  }, [undoError]); // eslint-disable-line react-hooks/exhaustive-deps
+    // a moment later too: what the same press focuses by itself comes first
+    queueMicrotask(() => {
+      const el = focused.current, now = document.activeElement;
+      if (!root.current || !el || !lost(el) || (now && now !== document.body && now !== el)) return;
+      focused.current = null;
+      focus(inView(".lk-slip") ?? inView(".lk-done button") ?? inView(".lk-done") ?? tab()
+        ?? (find.current && !find.current.disabled ? find.current : inView("h2")));
+    });
+  });
 
-  const title = <h2>{L.page}</h2>;
+  const title = <h2 tabIndex={-1}>{L.page}</h2>;
   // the counts could not be read: say so, with a way to try once more
   if (!counts) {
     return (
-      <div className="lk" ref={root}>
+      <div className="lk" ref={root} {...keeps}>
         {title}
         {error && <Say alert title={L.unread} action={p.onRetry && <button type="button" className="act quiet" onClick={p.onRetry}>{L.tryAgain}</button>}>{error.reason}</Say>}
       </div>
@@ -656,7 +674,7 @@ export function LinksLook(p: LinksLookProps) {
   ].filter(Boolean);
 
   return (
-    <div className="lk" ref={root} onKeyDown={(e) => {
+    <div className="lk" ref={root} {...keeps} onKeyDown={(e) => {
       if (e.key !== "Escape" || !card || e.nativeEvent.isComposing) return;
       e.stopPropagation();
       esc();

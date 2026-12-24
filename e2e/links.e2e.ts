@@ -419,6 +419,93 @@ for (const width of [1200, 420]) {
   }
 }
 
+// only a real engine shows where the focus ends when its control goes away or is shut
+for (const width of [1200, 420]) {
+  const d = data(WORDS.english);
+  const oneCard = { ...d, result: { ...d.result, cards: [{ ...d.result.cards[0], keep: ["i1", "i2"], confirm: ["i1"], edit: true }] } };
+  const none = { ...d, result: { ...d.result, cards: [] } };
+  const LINE = { did: "deleted", stale: false, text: "x", pinLeft: false };
+  const tab = "section.links [role=tab][aria-selected=true]";
+
+  const card = async (page: Page) => {
+    await open(page, width);
+    await settle(page, "links_view", true, oneCard);
+    await stops(page).press("Enter");
+    return page.locator("section.links .lk-slip");
+  };
+  /** a delete, then Undo pressed with the keyboard and refused: the read that follows is not here yet */
+  const refusedUndo = async (page: Page, why: string) => {
+    const slip = await card(page);
+    await slip.getByRole("button", { name: /^Keep this one/ }).first().press("Enter");
+    await slip.getByRole("button", { name: /^Delete memory/ }).press("Enter");
+    await settle(page, "links_change", true, { ...none, undo: LINE });
+    const undo = page.locator(".lk-done").getByRole("button", { name: "Undo" });
+    await expect(undo).toBeFocused();
+    await undo.press("Enter");
+    await settle(page, "links_undo", false, { kind: "links_undo_changed", message: why });
+    await expect(page.locator(".lk-done [role=alert]")).toBeVisible();
+  };
+
+  for (const why of ["edited", "deleted", "bot"]) {
+    test(`at ${width} the focus stays on the line when Undo can never be done: ${why}`, async ({ page }) => {
+      await refusedUndo(page, why);
+      await settle(page, "links_view", true, none);
+      await expect(page.locator(".lk-done button")).toHaveCount(0);
+      await expect(page.locator(".lk-done")).toBeFocused();
+    });
+  }
+
+  test(`at ${width} a focus moved elsewhere before the read is left alone`, async ({ page }) => {
+    await refusedUndo(page, "edited");
+    await page.locator(tab).focus();
+    await settle(page, "links_view", true, none);
+    await expect(page.locator(".lk-done button")).toHaveCount(0);
+    await expect(page.locator(tab)).toBeFocused();
+  });
+
+  test(`at ${width} the focus is not lost when the first read is tried again`, async ({ page }) => {
+    await open(page, width);
+    await settle(page, "links_view", false, { kind: "memory_unavailable", message: "x" });
+    await page.locator("section.links .lk-msg button").press("Enter");
+    await expect(page.locator("section.links .lk h2")).toBeFocused();
+    await settle(page, "links_view", true, oneCard);
+    await expect(page.locator(tab)).toBeFocused();
+  });
+
+  test(`at ${width} the focus is not lost when a card that needed a new yes is gone`, async ({ page }) => {
+    const slip = await card(page);
+    await slip.getByRole("button", { name: /^Keep this one/ }).first().press("Enter");
+    await slip.getByRole("button", { name: /^Delete memory/ }).press("Enter");
+    await settle(page, "links_change", false, { kind: "links_confirm", message: "i1" });
+    await settle(page, "links_view", true, none);
+    await expect(slip).toHaveCount(0);
+    await expect(page.locator(tab)).toBeFocused();
+  });
+
+  test(`at ${width} the focus is not lost when a save finds an item gone and shuts Save`, async ({ page }) => {
+    const slip = await card(page);
+    await slip.getByRole("button", { name: "Edit both" }).press("Enter");
+    await slip.locator("textarea").fill("Keep answers short");
+    await slip.locator("select").selectOption("all");
+    await slip.getByRole("button", { name: /^Save and/ }).press("Enter");
+    await settle(page, "links_change", false, { kind: "links_deleted", message: "i1" });
+    await expect(slip.getByRole("button", { name: /^Save and/ })).toBeDisabled();
+    await expect(slip).toBeFocused();
+  });
+
+  test(`at ${width} the focus is not lost when the card of a gone item is closed and the read takes its label`, async ({ page }) => {
+    const slip = await card(page);
+    await slip.getByRole("button", { name: /^Keep this one/ }).nth(1).press("Enter");
+    await settle(page, "links_change", false, { kind: "links_deleted", message: "i2" });
+    await expect(slip).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(stops(page)).toBeFocused();
+    await settle(page, "links_view", true, none);
+    await expect(page.locator("section.links .lk-chip")).toHaveCount(0);
+    await expect(page.locator(tab)).toBeFocused();
+  });
+}
+
 test("the line in an opened pair stays clear of both texts, and the dashed ring of the word beside it", async ({ page }) => {
   await open(page, 1200);
   await settle(page, "links_view", true, CROSS);

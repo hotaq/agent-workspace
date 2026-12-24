@@ -50,16 +50,19 @@ export interface Cell { g: string; ref: string }
 /** A link as the map sees it. `chip`: half its label's width, 0 for a link with no label (related) */
 export interface Way { id: string; pairs: [string, string][]; chip: number }
 
-/** The order inside each group: linked items side by side, and near the items they have a line to in other groups.
- * An item never leaves its group and the groups keep their order */
+/** The order inside each group: items of a suggestion side by side, and near the items they have a line to in other
+ * groups. Then the items that only a related link joins, then the rest: a related link never moves an item of a
+ * suggestion. An item never leaves its group and the groups keep their order */
 function arrange(groups: Group[], links: Way[], k: number): Group[] {
-  const all = links.flatMap((l) => l.pairs);
+  const all = links.filter((l) => l.chip).flatMap((l) => l.pairs), related = links.filter((l) => !l.chip).flatMap((l) => l.pairs);
   const home = new Map(groups.flatMap((g) => g.refs.map((ref) => [ref, g.id])));
   const rank = new Map<string, number>();
-  all.forEach((pair, i) => pair.forEach((ref) => { if (!rank.has(ref)) rank.set(ref, i); }));
-  const of = (ref: string) => rank.get(ref) ?? all.length;
-  const mates = (ref: string, same: boolean) => all.flatMap(([a, b]) => (a === ref ? [b] : b === ref ? [a] : []))
-    .filter((o) => home.has(o) && (home.get(o) === home.get(ref)) === same);
+  [...all, ...related].forEach((pair, i) => pair.forEach((ref) => { if (!rank.has(ref)) rank.set(ref, i); }));
+  const of = (ref: string) => rank.get(ref) ?? all.length + related.length;
+  // 0: in a suggestion, 1: only in related links, 2: in none
+  const tier = (ref: string) => (!rank.has(ref) ? 2 : rank.get(ref)! < all.length ? 0 : 1);
+  const mates = (ref: string, same: boolean) => (tier(ref) ? related : all).flatMap(([a, b]) => (a === ref ? [b] : b === ref ? [a] : []))
+    .filter((o) => home.has(o) && (home.get(o) === home.get(ref) && tier(o) === tier(ref)) === same);
   // units: items of one group that a line joins, in a chain, surest first
   let now = groups.map((g) => {
     const left = [...g.refs].sort((a, b) => of(a) - of(b)), units: string[][] = [];
@@ -92,8 +95,7 @@ function arrange(groups: Group[], links: Way[], k: number): Group[] {
         const far = u.flatMap((ref) => mates(ref, false));
         return [u, mean((far.length ? far : u).map((ref) => at.get(ref)!))];
       }));
-      // items without a link stay last
-      const next = [...now[g]].sort((a, b) => Number(!rank.has(a[0])) - Number(!rank.has(b[0])) || key.get(a)! - key.get(b)!);
+      const next = [...now[g]].sort((a, b) => tier(a[0]) - tier(b[0]) || key.get(a)! - key.get(b)!);
       now = now.map((units, i) => (i === g ? next : units));
     }
     const l = long(now);
@@ -135,8 +137,9 @@ export function apart(cols: Cell[][], links: Way[]): Set<string> {
 export interface Box { c: number; g: string; y: number; l: number; r: number }
 /** A column: its left edge, its words' left and right edge, and what stands in it, top to bottom */
 export interface Col { x: number; l: number; r: number; blocks: [number, number][] }
-/** One path per link, and where its label sits: `g` is the gutter its line is in. `over`: no free place for it */
-export interface Thread { id: string; d: string; chip?: { g: number; x: number; y: number; over: boolean } }
+/** One path per link, and where its label sits: `g` is the gutter its line is in. `over`: no free place for it.
+ * `hide`: a related line that a label is in the way of; it shows only while it is lit */
+export interface Thread { id: string; d: string; chip?: { g: number; x: number; y: number; over: boolean }; hide?: boolean }
 
 interface Run { id: string; g: number; y1: number; y2: number; lane: number; x: number }
 const span = (r: Run) => Math.abs(r.y2 - r.y1), lo = (r: Run) => Math.min(r.y1, r.y2), hi = (r: Run) => Math.max(r.y1, r.y2);
@@ -147,6 +150,10 @@ const px = (n: number) => Math.round(n * 10) / 10;
 export function route(box: Record<string, Box>, links: Way[], cols: Col[], width: number, height: number, gap = APART): Thread[] {
   if (!cols.length) return [];
   const one = cols.length === 1;
+  // suggestions choose their way first: a related link never costs one its line
+  const named = new Set(links.filter((l) => l.chip).map((l) => l.id));
+  const last = (id: string) => Number(!named.has(id));
+  links = [...links].sort((a, b) => last(a.id) - last(b.id));
   const gut: [number, number][] = [...cols.map((c): [number, number] => [c.x, c.l]), [cols[cols.length - 1].r, width]];
   const taken: number[][] = cols.map(() => []);
   // through a column: the free band that makes the shortest way, 7 px from words and from the next line in it
@@ -186,15 +193,17 @@ export function route(box: Record<string, Box>, links: Way[], cols: Col[], width
     return [way];
   }));
 
-  // lanes: the shortest run gets the lane nearest the words, so that loops lie inside each other
+  // lanes: the shortest run gets the lane nearest the words, so that loops lie inside each other. Related ones take what is left
   gut.forEach(([from, to], g) => {
-    const mine = runs.filter((r) => r.g === g).sort((a, b) => span(a) - span(b));
+    const mine = runs.filter((r) => r.g === g).sort((a, b) => last(a.id) - last(b.id) || span(a) - span(b));
+    const first = mine.filter((r) => named.has(r.id));
     mine.forEach((r, i) => {
       const near = new Set(mine.slice(0, i).filter((o) => lo(o) < hi(r) + 8 && hi(o) > lo(r) - 8).map((o) => o.lane));
       while (near.has(r.lane) && r.lane < LANES - 1) r.lane++; // ponytail: from the 9th on they share a lane; the lit line tells them apart
     });
-    const n = Math.max(1, ...mine.map((r) => r.lane + 1)), step = n > 1 ? Math.min(LANE, (to - from - 24) / (n - 1)) : 0;
-    for (const r of mine) r.x = (from + to) / 2 + (one && g === 1 ? -1 : 1) * ((n - 1) / 2 - r.lane) * step;
+    // the suggestions' lanes are centred in the gutter as if there were no related line; that one stays 12 px inside
+    const n = Math.max(1, ...(first.length ? first : mine).map((r) => r.lane + 1)), step = n > 1 ? Math.min(LANE, (to - from - 24) / (n - 1)) : 0;
+    for (const r of mine) r.x = Math.min(to - 12, Math.max(from + 12, (from + to) / 2 + (one && g === 1 ? -1 : 1) * ((n - 1) / 2 - r.lane) * (step || LANE)));
   });
 
   // the paths, and points along them: a label must not sit on another line
@@ -235,20 +244,20 @@ export function route(box: Record<string, Box>, links: Way[], cols: Col[], width
     }
   }
 
-  // labels: on their own line, never on words, on another label or on another line. One may stand out of its gutter,
-  // in the free band between two items
+  // labels: on their own line, never on words, on another label or on another suggestion's line. A related line gives
+  // way instead. One may stand out of its gutter, in the free band between two items
   const chips: { id: string; g: number; x: number; y: number; half: number; cost: number }[] = [];
   const open = (c: number, y: number) => !cols[c] || cols[c].blocks.every(([top, bottom]) => y + HIGH <= top || y - HIGH >= bottom);
-  const named = links.filter((l) => l.chip && drawn.get(l.id)!.dots.length)
+  const labelled = links.filter((l) => l.chip && drawn.get(l.id)!.dots.length)
     .map((l) => ({ l, legs: runs.filter((r) => r.id === l.id).sort((a, b) => span(b) - span(a)) }))
     .sort((a, b) => span(a.legs[0]) - span(b.legs[0]));
-  for (const { l, legs } of named) {
+  for (const { l, legs } of labelled) {
     const half = l.chip;
     let best: (typeof chips)[number] | undefined;
     // the longest upright part first; another one only when that leaves no free place
     for (const run of legs) {
       const [from, to] = gut[run.g], mid = (run.y1 + run.y2) / 2;
-      const others = links.filter((o) => o.id !== l.id).map((o) => drawn.get(o.id)!.dots
+      const others = links.filter((o) => o.chip && o.id !== l.id).map((o) => drawn.get(o.id)!.dots
         .filter(([x, y]) => x > from - 2 * half && x < to + 2 * half && y > lo(run) - 60 && y < hi(run) + 60));
       for (let dy = 0; dy <= span(run) / 2; dy += 4) {
         for (const y of dy ? [mid + dy, mid - dy] : [mid]) {
@@ -268,10 +277,11 @@ export function route(box: Record<string, Box>, links: Way[], cols: Col[], width
     chips.push(best ?? { id: l.id, g: legs[0].g, x: legs[0].x, y: (legs[0].y1 + legs[0].y2) / 2, half, cost: 1000 });
   }
 
+  const met = (dots: [number, number][]) => dots.some(([x, y]) => chips.some((c) => Math.abs(x - c.x) < c.half + 4 && Math.abs(y - c.y) < HIGH + 4));
   return links.flatMap(({ id }) => {
-    const { d } = drawn.get(id)!;
+    const { d, dots } = drawn.get(id)!;
     const chip = chips.find((c) => c.id === id);
-    return d ? [{ id, d, ...(chip && { chip: { g: chip.g, x: chip.x, y: chip.y, over: chip.cost >= 1000 } }) }] : [];
+    return d ? [{ id, d, ...(chip && { chip: { g: chip.g, x: chip.x, y: chip.y, over: chip.cost >= 1000 } }), ...(!named.has(id) && met(dots) && { hide: true }) }] : [];
   });
 }
 

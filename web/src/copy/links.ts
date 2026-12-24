@@ -3,6 +3,9 @@
 import { T } from "./strings.ts";
 
 const n = (count: number, one: string, many = `${one}s`) => `${count.toLocaleString("en-US")} ${count === 1 ? one : many}`;
+const list = (names: string[]) => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
+/** the line after a change, without the memory's text */
+const DID = { added: "Added a memory", edited: "Edited a memory", merged: "Merged two memories" };
 
 export const L = {
   page: T.links.page,
@@ -95,6 +98,8 @@ export const L = {
     with: (place: string) => `with ${place}`,
     newer: (place: string) => `newer in ${place}`,
     older: (place: string) => `older in ${place}`,
+    /** both ends under the same heading: these words, then the start of the other item's text */
+    same: { with: "with", newer: "newer:", older: "older:" },
     inDraft: "used in a draft",
     from: (count: number) => `from ${n(count, "item")}`,
   },
@@ -107,9 +112,87 @@ export const L = {
   nothingToReview: "Nothing to review",
   noneHow: (items: number) => `Nothing in your ${items} memories and notes looks repeated, in conflict or out of date. Run it again after you add more.`,
   changed: "Your items changed",
-  changedHow: "Memories or notes were edited or deleted since the last run, so its suggestions no longer apply. Click Find links again.",
+  changedHow: "Memories or notes were edited, deleted or stopped being shared since the last run, so its suggestions no longer apply. Click Find links again.",
   allDismissed: "No suggestions left",
   allDismissedHow: "You dismissed them all. Your memories and notes did not change. Find links again to look once more.",
   noMatch: "No suggestions match these filters.",
   clearFilters: "Clear filters",
+  allDone: "No suggestions left",
+  allDoneHow: "Find links again to look once more.",
+
+  keepThis: "Keep this one",
+  deleteMemory: "Delete memory",
+  openMemory: "Open memory",
+  addMemory: "Add memory",
+  edit: "Edit…",
+  editBoth: "Edit both into one memory",
+  /** a button's whole name has the text it is about */
+  about: (button: string, text: string) => `${button}: ${text}`,
+  willKeep: "Will be kept",
+  willDelete: "Will be deleted",
+  willSave: "Will be saved",
+  willRead: (bot?: string) => (bot ? `Only ${bot} will read it.` : "All chats will read it."),
+  keepingDeletes: "Keeping one deletes the other.",
+  pinMoves: "The pin moves to the one you keep.",
+  youChoose: "You read the text and choose who reads it before it is saved.",
+  /** why a card of an All chats memory and a bot's offers so little */
+  why: {
+    reads: "Every chat reads the All chats memory, so this card can’t delete it. Change it on the Memory page.",
+    keeps: (bot: string) => `${bot} also reads the All chats memory, so it still has this.`,
+    newer: "Every chat reads the old memory, so this card can’t delete it. Change it on the Memory page.",
+    tagged: "The All chats memory is from a file or the web, so this card deletes neither. Check it on the Memory page.",
+  },
+  ask: {
+    tagged: "Delete this memory and keep the one from a file or web?",
+    taggedWhy: "The one you keep may hold text somebody else wrote. It keeps its “from file or web” tag.",
+    pinStays: "The pin does not move to it.",
+    beside: "Delete this memory? Not everyone who reads it can read the note.",
+    bots: (names: string[]) => `${list(names)} can read this memory but not the note. ${names.length === 1 ? "It loses" : "They lose"} this text.`,
+    limited: "The note is limited to some engines or chats. Others that read this memory lose this text.",
+    unknown: "Thoth couldn’t check who can read the note. Some bots may lose this text.",
+    moved: "Who can read the note changed while you were deciding. Nothing was deleted. Read the new list.",
+  },
+  canUndo: "You can undo this until you leave this page.",
+  heading: { both: "Edit both into one memory", idea: "Edit the new memory", one: "Edit the memory" },
+  whoReads: "Who reads it",
+  choose: "Choose…",
+  effect: {
+    empty: "Write the text to save.",
+    sameTagged: "Same text as the old memory, so it keeps its “from file or web” tag.",
+    draftTagged: (engine: string) => `This is ${engine}’s text. It may hold text from a note, a file or the web, so it is saved with the tag “from file or web”.`,
+    draft: (engine: string) => `This is ${engine}’s text, saved as a suggested memory.`,
+    yours: "You changed the text, so it is saved as yours, without a “from file or web” tag.",
+    chooseWho: "Choose who reads it to save.",
+    more: (bot: string) => `Every chat will read this, not only ${bot}.`,
+    fewer: (bot: string) => `Only ${bot} will read this. All other chats lose it.`,
+    every: "Every chat will read this.",
+    only: (bot: string) => `Only ${bot} will read this.`,
+    pinMoves: "The pin moves to it.",
+    pinStays: "The pin does not move to it.",
+  },
+  save: "Save",
+  saveDeleting: (count: number) => `Save and delete ${n(count, "memory", "memories")}`,
+  discardAsk: "Discard your text?",
+  keepEditing: "Keep editing",
+  discard: "Discard",
+
+  did: (line: { did: "deleted" | "added" | "edited" | "merged"; stale: boolean; text: string; pinLeft: boolean }) =>
+    `${line.did === "deleted" ? (line.stale ? "Deleted a stale memory" : "Deleted a memory") : DID[line.did]}: “${line.text}”${line.pinLeft ? ". It was pinned. The pin did not move." : ""}`,
+  /** `did` of the change before the one that can't be undone */
+  before: (did: string) => `Before that: ${did[0].toLowerCase()}${did.slice(1)}`,
+  cantUndo: {
+    edited: "Can’t undo: that memory was edited since then. Nothing was changed, your edit stays.",
+    deleted: "Can’t undo: that memory was deleted since then. Nothing was changed.",
+    back: "Can’t undo: the deleted memory is back already. Nothing was changed.",
+    bot: "Can’t undo: the bot this memory belonged to was deleted. Nothing was changed.",
+  } as Record<string, string>,
+  /** the step stays: Undo can be pressed again */
+  undoFailed: (kind: string) =>
+    kind === "memory_full" || kind === "memory_store_full" ? "Couldn’t undo: there’s no room for the memory now. Nothing was changed. Make room on the Memory page, then press Undo again."
+      : kind === "memory_pin_limit" ? "Couldn’t undo: too many memories are pinned now. Nothing was changed. Unpin one on the Memory page, then press Undo again."
+      : "Couldn’t undo. Nothing was changed. Press Undo to try again.",
+  /** the card was built on something that is no longer there as read. Without `what` it can't be told which */
+  lost: (how: "edited" | "deleted", what?: "memory" | "note", text?: string) =>
+    `${what ? `This ${what} was ${how} after the run: “${text}”.` : "Something on this card was changed after the run."} Nothing was changed. Find links again to compare the new text.`,
+  pinLimit: "Too many memories are pinned there now. Nothing was changed.",
 };

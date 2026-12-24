@@ -134,7 +134,7 @@ function ReadOnlyPreview({ api, folder, chat, bot }: { api: Api; folder: string 
 }
 
 /** One list of everything the bots remember, grouped by who uses it (docs/design/memory-simple) */
-export function MemoryPage({ api, folder, chat, bot, fromSettings, bots, botsFailed, unsafe, reload, guard, toolbar, behind, onClose, titleOf }: {
+export function MemoryPage({ api, folder, chat, bot, fromSettings, show, bots, botsFailed, unsafe, reload, guard, toolbar, behind, onClose, titleOf }: {
   api: Api;
   /** The folder of the chat it was opened from: listed first, and a choice in Add even with no memory */
   folder: string | null;
@@ -144,6 +144,8 @@ export function MemoryPage({ api, folder, chat, bot, fromSettings, bots, botsFai
   bot?: { id: string; name: string };
   /** Opened by "Open memory" in that bot's settings */
   fromSettings?: boolean;
+  /** Opened by "Open memory" on a Links card: the All chats memory whose row gets the focus */
+  show?: string;
   /** The owner's bots in sidebar order, without the ones being deleted; null until `bot_list` answered */
   bots: Bot[] | null;
   botsFailed?: boolean;
@@ -492,6 +494,15 @@ export function MemoryPage({ api, folder, chat, bot, fromSettings, bots, botsFai
     jumped.current = true;
     heading.scrollIntoView?.({ block: "start" });
     focusWithDeferredRing(heading, { preventScroll: true, showRing: false });
+  });
+  // from a Links card: that memory's row
+  useLayoutEffect(() => {
+    if (show === undefined || jumped.current || !loaded.current) return;
+    const row = el(rowId("all", "own", show)) ?? el(rowId("all", "model", show));
+    if (!row) return;
+    jumped.current = true;
+    row.scrollIntoView?.({ block: "center" });
+    focusWithDeferredRing(row, { showRing: true });
   });
   useLayoutEffect(() => {
     const box = field.current;

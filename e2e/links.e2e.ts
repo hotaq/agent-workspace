@@ -89,6 +89,7 @@ const wrong = (page: Page) => page.evaluate(() => {
   boxes.forEach((a, i) => {
     if (a.box.left < edge.left - 1 || a.box.right > edge.right + 1) out.push(`outside the map: ${a.text}`);
     for (const b of boxes.slice(i + 1)) {
+      if ([a.text, b.text].some((t) => t.startsWith("lk-w ")) && [a.text, b.text].some((t) => t.startsWith("lk-chip "))) continue; // below
       if (Math.min(a.box.right, b.box.right) - Math.max(a.box.left, b.box.left) > 1 && Math.min(a.box.bottom, b.box.bottom) - Math.max(a.box.top, b.box.top) > 1) out.push(`meet: ${a.text} / ${b.text}`);
     }
   });
@@ -99,6 +100,12 @@ const wrong = (page: Page) => page.evaluate(() => {
     const box = el.getBoundingClientRect();
     return [...range.getClientRects()].filter((r) => r.top < box.bottom - 1).map((r) => ({ r, text: el.textContent }));
   });
+  // a label never covers a painted line of words: the words' own box is wider than what it shows
+  for (const chip of map.querySelectorAll<HTMLElement>(".lk-chip")) {
+    const c = chip.getBoundingClientRect();
+    const hit = words.find(({ r }) => Math.min(c.right, r.right) - Math.max(c.left, r.left) > 1 && Math.min(c.bottom, r.bottom) - Math.max(c.top, r.top) > 1);
+    if (hit) out.push(`meet: ${chip.textContent} / ${hit.text}`);
+  }
   // the lines that show only while lit must be clear of words too
   for (const path of map.querySelectorAll<SVGPathElement>(".lk-threads path[data-type]")) {
     const from = path.ownerSVGElement!.getBoundingClientRect(), length = path.getTotalLength();
@@ -254,3 +261,134 @@ test("Open note goes to that note on the Notes page", async ({ page }) => {
   await settle(page, "note_backlinks", true, { linked: [], mentions: [] });
   await expect(page.locator("section.notes-pane .nv h2")).toHaveText(WORDS.english[4]);
 });
+
+/** a run as Rust answers it: the items, and the cards with what each may do (`links/mod.rs` `offers`) */
+const run = (items: unknown[], cards: object[]) => ({ engine: "codex", items, over: 0, otherEngine: 0, result: { at: Date.now(), read: items.length, items, cards, over: 0, otherEngine: 0, gone: [] } });
+const card = (kind: string, refs: string[], why: string, offers: object = {}) => ({ kind, refs, why, draft: null, ...offers });
+
+// suggestions inside All chats: the case from the first real run (1), and three memories that all disagree (2)
+const SAME = ["Keep answers short. Skip the long introduction.", "ตอบสั้น ๆ ไม่ต้องเกริ่นนำยาว", "Write in British English.", "The team meeting is every Monday at 9:00.", "ประชุมทีมทุกวันอังคาร เวลา 10:00 น.", "The office is on Rama 4 Road.", "Version 1.4 is planned for October 2026.", "Invoices must be paid within 30 days."];
+const SAME_NOTES: [string, string][] = [["Home", "Backup steps"], ["Home", "How I back up"], ["", "Reading list"], ["Work", "Office move"], ["Work", "Release log"], ["Work", "Invoice rules"]];
+function same(which: 1 | 2, relatedFirst = true) {
+  const texts = which === 1 ? SAME : SAME.map((t, n) => (n === 1 ? "ตอบให้ละเอียดทุกครั้ง พร้อมตัวอย่างและที่มาของข้อมูล" : n === 2 ? "Answer in two sentences at most." : t));
+  const items = [...texts.map((t, n) => memory(`a${n + 1}`, t)), ...SAME_NOTES.map(([folder, title], n) => note(`n${n + 1}`, folder, title))];
+  const others = [card("conflict", ["a4", "a5"], "Two times for the same meeting."), card("stale", ["a6", "n4"], "The note says the office moved.")];
+  const back = card("duplicate", ["n1", "n2"], "The same steps twice.");
+  if (which === 2) {
+    const long = "One asks for short answers, the other for long ones.";
+    return run(items, [card("conflict", ["a1", "a2"], long), card("duplicate", ["a1", "a3"], "Both ask for short answers."), card("conflict", ["a3", "a2"], long), ...others, back]);
+  }
+  const related = [card("related", ["a1", "a3"], ""), card("related", ["a2", "a3"], "")];
+  const cards = [card("duplicate", ["a1", "a2"], "Both ask for short answers."), ...others, card("stale", ["a7", "n5"], "The note has a newer date."), card("conflict", ["a8", "n6"], "The note says 15 days."), back];
+  return run(items, relatedFirst ? [...related, ...cards] : [...cards, ...related]);
+}
+
+/** related lines on screen that pass under a label */
+const underLabels = (page: Page) => page.evaluate(() => {
+  const chips = [...document.querySelectorAll(".lk-chip")].map((c) => c.getBoundingClientRect());
+  return [...document.querySelectorAll<SVGPathElement>(".lk-threads path[data-type=related]:not([data-hide])")].filter((path) => {
+    const from = path.ownerSVGElement!.getBoundingClientRect();
+    for (let at = 0; at <= path.getTotalLength(); at += 3) {
+      const { x, y } = path.getPointAtLength(at);
+      if (chips.some((r) => x + from.x > r.left && x + from.x < r.right && y + from.y > r.top && y + from.y < r.bottom)) return true;
+    }
+    return false;
+  }).map((path) => path.dataset.link);
+});
+
+for (const width of [1200, 420]) {
+  for (const which of [1, 2] as const) {
+    test(`at ${width} suggestions inside All chats (same=${which}) each have a line, or say which item is at the other end`, async ({ page }) => {
+      await open(page, width);
+      await settle(page, "links_view", true, same(which));
+      await expect(stops(page)).toHaveCount(6);
+      if (SHOTS) await page.screenshot({ path: `${SHOTS}/s34-links-${width}-same${which}.png` });
+      expect(await wrong(page)).toEqual([]);
+      expect(await underLabels(page)).toEqual([]);
+      await noSideScroll(page, width);
+      if (width !== 1200) return;
+      const ends = page.locator("section.links .lk-chip[data-at]");
+      if (which === 1) {
+        await expect(page.locator("section.links .lk-threads path[data-type]:not([data-type=related], [data-hide])")).toHaveCount(6);
+        await expect(ends).toHaveCount(0);
+      } else {
+        await expect(ends).not.toHaveCount(0);
+        for (const label of await ends.allTextContents()) expect(label).toMatch(/^(Conflict|Duplicate) with “.+”$/);
+      }
+    });
+  }
+}
+
+test("a related link costs no suggestion its line, whatever order the links come in", async ({ page }) => {
+  const lines = async (relatedFirst: boolean) => {
+    await open(page, 1200);
+    await settle(page, "links_view", true, same(1, relatedFirst));
+    await expect(stops(page)).toHaveCount(6);
+    return page.evaluate(() => [...document.querySelectorAll<SVGPathElement>(".lk-threads path[data-type]:not([data-type=related])")].map((p) => `${p.dataset.link} ${p.getAttribute("d")} ${p.hasAttribute("data-hide")}`).sort());
+  };
+  const first = await lines(true);
+  expect(await lines(false)).toEqual(first);
+});
+
+// between a bot and All chats, as `offers` answers each: only the bot's memory can be deleted, and only where all read the other
+const CROSS = run(
+  [
+    memory("m1", "Answer in Thai, every time, even when the question is in English."),
+    memory("b1", "Write code review comments in English so the whole team can read them.", { bot: "rev" }),
+    memory("m2", "Use pnpm, never npm, in every project."),
+    memory("b2", "ใช้ pnpm ทุกโปรเจกต์ ห้ามใช้ npm", { bot: "rev" }),
+    memory("m3", "The team meeting is every Monday at 9:00."),
+    memory("b3", "The team meeting moved to Tuesday at 10:00 from this week on.", { bot: "rev" }),
+    memory("m4", "Send the weekly summary on Friday afternoon."),
+    { ref: "m5", kind: "memory", scope: "all", note: { id: "mem-m5", text: "Send the weekly summary on Friday, with the numbers first.", outside: true } },
+    memory("m6", "Invoices must be paid within 30 days."),
+    note("n1", "Work", "Invoice rules: pay within 15 days"),
+  ],
+  [
+    card("conflict", ["m1", "b1"], "One asks for Thai, the other for English.", { delete: ["b1"], open: "m1", note: "reads" }),
+    card("duplicate", ["m2", "b2"], "Both say to use pnpm.", { delete: ["b2"], note: "keeps" }),
+    card("stale", ["m3", "b3"], "The newer one says the meeting moved.", { open: "m3", note: "newer" }),
+    card("duplicate", ["m4", "m5"], "Both are about the weekly summary.", { keep: ["m4", "m5"], edit: true, confirm: ["m5"] }),
+    card("conflict", ["m6", "n1"], "The note says 15 days.", { delete: ["m6"], edit: true, confirm: ["m6"], loses: { bots: ["Default"], limited: false } }),
+  ],
+);
+
+for (const width of [1200, 420]) {
+  test(`at ${width} a bot against All chats: only the bot's memory has Delete, and a question shows both full texts`, async ({ page }) => {
+    await open(page, width);
+    await settle(page, "links_view", true, CROSS);
+    await expect(stops(page)).toHaveCount(5);
+    const slip = page.locator("section.links .lk-slip");
+    const texts = (...refs: string[]) => refs.map((ref) => { const i = CROSS.items.find((x) => (x as { ref: string }).ref === ref) as { title?: string; text?: string; note?: { text: string } }; return i.note?.text ?? i.text!; });
+    const shot = async (name: string) => {
+      await noSideScroll(page, width);
+      if (!SHOTS) return;
+      await page.waitForTimeout(400);
+      await page.screenshot({ path: `${SHOTS}/s34-links-${width}-${name}.png` });
+    };
+    expect(await wrong(page)).toEqual([]);
+    await shot("cross-map");
+    const openCard = (kind: string, text: string) => page.locator(`section.links .lk-chip[data-type="${kind}"]:not([tabindex])[aria-label*="${text.slice(0, 20)}"]`).click();
+
+    for (const [kind, all, own, deletes] of [["conflict", "m1", "b1", 1], ["duplicate", "m2", "b2", 1], ["stale", "m3", "b3", 0]] as const) {
+      await openCard(kind, texts(all)[0]);
+      await expect(slip.locator(".lk-full")).toHaveText(texts(all, own));
+      await expect(slip.locator(`[data-side="${own}"]`).getByRole("button", { name: /^Delete memory/ })).toHaveCount(deletes);
+      await expect(slip.locator(`[data-side="${all}"]`).getByRole("button", { name: /^(Delete memory|Keep this one)/ })).toHaveCount(0);
+      await shot(`cross-${kind}`);
+      await page.keyboard.press("Escape");
+      await expect(slip).toHaveCount(0);
+    }
+
+    for (const [kind, gone, kept, press] of [["duplicate", "m4", "m5", /^Keep this one.*numbers first/], ["conflict", "m6", "n1", /^Delete memory/]] as const) {
+      await openCard(kind, texts(gone)[0]);
+      await slip.getByRole("button", { name: press }).click();
+      await expect(slip.getByRole("button", { name: "Cancel" })).toBeFocused();
+      await expect(slip.locator(".lk-full")).toHaveText(texts(gone, kept));
+      await shot(`ask-${kind === "duplicate" ? "tagged" : "note"}`);
+      await page.keyboard.press("Escape"); // the question
+      await page.keyboard.press("Escape"); // the card
+      await expect(slip).toHaveCount(0);
+    }
+  });
+}

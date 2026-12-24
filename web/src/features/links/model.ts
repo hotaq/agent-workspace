@@ -1,20 +1,21 @@
 // S34: what Rust answers (`links/mod.rs`) turned into what LinksLook shows. Pure: no IPC, no state.
 import { L } from "../../copy/links.ts";
+import { DEFAULT_BOT } from "../bots/listing.ts";
 import type { BotColour } from "../bots/BotAvatar.tsx";
-import type { ItemLink, LinkBot, LinkFilter, LinkItem, LinkKind, LinksLookProps, Where } from "./LinksLook.tsx";
+import type { ItemLink, LinkBot, LinkFilter, LinkItem, LinkKind, LinksLookProps, Offers, UndoLine, Where } from "./LinksLook.tsx";
 
 export type Scope = "all" | { bot: string } | { folder: string };
 export type RunItem =
   | { ref: string; kind: "memory"; scope: Scope; note: { id: string; text: string; outside?: boolean; pinned?: boolean } }
   | { ref: string; kind: "note"; id: string; folder: string; title: string; text: string; chars: number; rev: string };
-export type RunCard = { kind: LinkKind; refs: string[]; why: string; draft: string | null };
+export type RunCard = Offers & { kind: LinkKind; refs: string[]; why: string; draft: string | null; tagged?: boolean };
 /** The last good run. Cards whose items changed since are already left out by Rust. */
 export type LinksResult = { at: number; read: number; items: RunItem[]; cards: RunCard[]; over: number; otherEngine: number;
   /** suggestions (not related links) left out because an item of theirs changed or was deleted since the run */
   gone: Pick<RunCard, "kind" | "refs">[] };
 /** `links_view` and `links_run`. `items`, `over`, `otherEngine`: what a run would read now */
-export type LinksData = { engine: "codex" | "claude"; items: RunItem[]; over: number; otherEngine: number; result: LinksResult | null };
-export type BotName = { id: string; name: string; role: string; color: number };
+export type LinksData = { engine: "codex" | "claude"; items: RunItem[]; over: number; otherEngine: number; result: LinksResult | null; undo?: UndoLine | null };
+export type BotName = { id: string; name: string; role: string; color: number; deleting?: boolean };
 
 /** The characters of a note one run reads (`NOTE_HEAD`) */
 const NOTE_HEAD = 1000;
@@ -32,7 +33,7 @@ function toItem(i: RunItem, bots: Map<string, LinkBot>): LinkItem {
 /** A card's id is its kind and its refs, sorted: the same pair and type is one card */
 const idOf = (c: Pick<RunCard, "kind" | "refs">) => `${c.kind}:${[...c.refs].sort().join(",")}`;
 export const toLinks = (cards: RunCard[]): ItemLink[] =>
-  cards.map((c) => ({ id: idOf(c), kind: c.kind, refs: c.refs, why: c.why || undefined, draft: c.draft }));
+  cards.map((c) => ({ ...c, id: idOf(c), why: c.why || undefined }));
 
 export function when(at: number, now = Date.now()): string {
   const d = new Date(at);
@@ -80,6 +81,10 @@ export function view(data: LinksData, ui: Ui, botList: BotName[]): LinksLookProp
     // one that was dismissed before its item changed is not missed
     gone: ui.running || !result ? 0 : result.gone.filter((c) => !ui.dismissed.has(idOf(c))).length,
     reread: ui.reread,
+    run: result?.at,
+    undo: data.undo,
+    // the default bot has no memory of its own to give: All chats is its
+    readers: botList.filter((b) => b.id !== DEFAULT_BOT && !b.deleting).map((b) => bots.get(b.id)!),
     // only the bots that have a memory here: no choice that shows nothing
     bots: [...bots.values()].filter((b) => Object.values(items).some((i) => typeof i.where === "object" && "bot" in i.where && i.where.bot.id === b.id)),
     filter: ui.filter,

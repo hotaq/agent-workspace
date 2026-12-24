@@ -2,12 +2,13 @@
 // comes in as props and every change goes out through a callback. A button shows only when its callback is given, so
 // nothing here does nothing. The few states kept here are about looking: the open tab, the opened pair, what is lit.
 import "./links.css";
-import { type CSSProperties, type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { type CSSProperties, type ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { L } from "../../copy/links.ts";
 import { focusWithDeferredRing } from "../../ui/focus.ts";
 import { Chevron, Glyph } from "../../ui/icons.tsx";
-import { BotAvatar, type BotColour } from "../bots/BotAvatar.tsx";
+import type { BotColour } from "../bots/BotAvatar.tsx";
+import { Line, Mark, Pair, type Step } from "./LinksPair.tsx";
 import { apart, APART, type Box, type Cell, type Col, columns, ends, type Group, groups, pairs, route, slipAt, type Thread, type Way, WIDE, WORDS } from "./layout.ts";
 
 export type Engine = "Codex" | "Claude";
@@ -26,8 +27,30 @@ export interface LinkItem {
 }
 export type LinkKind = "conflict" | "duplicate" | "stale" | "idea" | "related";
 type CardKind = Exclude<LinkKind, "related">;
-/** `refs`: its two items, a stale one's old memory first; an idea has the 2 to 5 its `draft` came from */
-export interface ItemLink { id: string; kind: LinkKind; refs: string[]; why?: string; draft?: string | null }
+/** Who reads the card's one memory and not the note beside it. Both empty: it could not be checked */
+export interface Loses { bots: string[]; limited: boolean }
+/** What a card's buttons may do, by ref: Rust's answer (`links/mod.rs` `Offers`). The page adds none */
+export interface Offers {
+  keep?: string[]; delete?: string[]; edit?: boolean; add?: boolean; open?: string | null;
+  note?: "reads" | "keeps" | "newer" | "tagged" | null;
+  /** the keeps and deletes that ask first, and why when a note is beside */
+  confirm?: string[]; loses?: Loses | null;
+}
+/** `refs`: its two items, a stale one's old memory first; an idea has the 2 to 5 its `draft` came from. `tagged`: an
+ * unchanged draft is saved "from file or web" */
+export interface ItemLink extends Offers { id: string; kind: LinkKind; refs: string[]; why?: string; draft?: string | null; tagged?: boolean }
+export type LinkAct =
+  | { do: "keep"; item: string; confirmed?: boolean }
+  /** `loses`: what the owner was shown when they said yes */
+  | { do: "delete"; item: string; confirmed?: boolean; loses?: Loses }
+  | { do: "add" }
+  /** `bot`: who reads it; null: All chats */
+  | { do: "save"; bot: string | null; text: string };
+/** The last change, while it can be undone */
+export interface UndoLine { did: "deleted" | "added" | "edited" | "merged"; stale: boolean; text: string; pinLeft: boolean }
+/** Why the last press on a card wrote nothing. `gone`: what it was built on changed, so no button changes anything any
+ * more. `ask`: that delete needs a new yes */
+export interface Refused { card: string; text: string; gone?: boolean; ask?: Extract<LinkAct, { do: "keep" | "delete" }> }
 export interface LinkFilter { bot: string | null; scope: "both" | "memory" | "note" }
 
 export interface LinksLookProps {
@@ -62,6 +85,24 @@ export interface LinksLookProps {
   onDismiss?: (id: string) => void;
   onUndo?: (id: string) => void;
   onOpenNote?: (id: string) => void;
+  onOpenMemory?: (id: string) => void;
+  /** one press on a card's button: it writes, or says why not */
+  onChange?: (link: ItemLink, act: LinkAct) => void;
+  onUndoChange?: () => void;
+  /** the run on screen: a new one starts the map again */
+  run?: number;
+  /** every bot that can be given a memory */
+  readers?: LinkBot[];
+  refused?: Refused;
+  /** the panel of a refused press was closed */
+  onSeen?: () => void;
+  undo?: UndoLine | null;
+  /** why the last Undo wrote nothing. `again`: it can be pressed again */
+  undoError?: { text: string; again: boolean };
+  /** counts the changes and undos written */
+  done?: number;
+  /** a card was acted on since the last run */
+  acted?: boolean;
 }
 
 const MIN_ITEMS = 4;
@@ -78,15 +119,13 @@ const matches = (query: string) => window.matchMedia?.(query).matches ?? false;
 /** the window in which the opened pair is a sheet at the bottom: the same query as in links.css */
 const phone = () => matches("(max-width: 640px)");
 
-const BackIcon = <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M11 4l-5 5 5 5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>;
-const Pin = <svg className="lk-pin" viewBox="0 0 18 18" aria-hidden="true"><path d="M6.5 2.5h5l-.7 4.3 2.7 2.7v1.5H4.5V9.5l2.7-2.7z" fill="currentColor" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" /><path d="M9 11v4.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg>;
-/** A sample of the type's line on the map: types differ by pattern and word, not by colour alone */
-const Line = ({ type }: { type: LinkKind }) => <svg className="lk-line" viewBox="0 0 20 8" aria-hidden="true"><path data-type={type} d="M1 4H19" /></svg>;
-type MarkKind = "memory" | "note" | "draft";
-const Mark = ({ is, outside, label }: { is: MarkKind; outside?: boolean; label?: string }) => (
-  <i className="lk-mk" data-is={is} data-outside={outside || undefined} role={label ? "img" : undefined} aria-label={label} title={label} aria-hidden={label ? undefined : true} />
-);
 const words = (item: LinkItem) => item.title ?? item.text.slice(0, HEAD);
+/** the start of an item's words, for a label that has to say which one. Counted in whole characters: a Thai vowel or
+ * tone mark stays with its letter, and a vowel written before its letter (เ แ โ ใ ไ) is never left at the end */
+const start = (item: LinkItem) => {
+  const all = [...new Intl.Segmenter("th", { granularity: "grapheme" }).segment(words(item))].map((s) => s.segment);
+  return `“${all.length > 28 ? `${all.slice(0, 28).join("").replace(/[เ-ไ]+$/, "").trimEnd()}…` : all.join("")}”`;
+};
 
 function Tabs<K extends string>({ label, tabs, value, panel, onPick }: {
   label: string; tabs: { key: K; label: string; count: number; line?: LinkKind }[]; value: K; panel: string; onPick: (key: K) => void;
@@ -117,64 +156,6 @@ const Menu = ({ label, value, options, onPick }: { label: string; value: string;
   </label>
 );
 
-/** One side of an opened pair: always the full text */
-function Full({ item, engine, onOpen }: { item: LinkItem; engine: Engine; onOpen?: () => void }) {
-  const { where, read } = item;
-  return (
-    <div className="lk-item" data-side={item.ref}>
-      <div className="lk-kind">
-        <Mark is={item.kind} outside={item.outside} />{item.kind === "note" ? L.note : L.memory}<span aria-hidden="true">·</span>
-        {where === "all" ? <span>{L.allChats}</span> : "folder" in where ? <span>{L.inNotes(where.folder)}</span>
-          : <span className="lk-bot"><BotAvatar role={where.bot.role} colour={where.bot.colour} size={16} />{where.bot.name}</span>}
-        {item.pinned && <span className="lk-bot">{Pin}{L.pinned}</span>}
-        {item.outside && <span className="lk-tag">{L.outside}</span>}
-      </div>
-      {item.title && <p className="lk-title">{item.title}</p>}
-      <p className="lk-full">{item.text}</p>
-      {read && <p className="lk-len">{L.readFirst(engine, read.chars, read.of)}</p>}
-      {onOpen && <button type="button" className="act quiet" aria-label={`${L.openNote}: ${item.title}`} onClick={onOpen}>{L.openNote}</button>}
-    </div>
-  );
-}
-
-const draftFrom = (from: LinkItem[]) => {
-  const kind = from.every((i) => i.kind === "note") ? "note" : from.every((i) => i.kind === "memory") ? "memory" : "item";
-  const folders = new Set(from.map((i) => (typeof i.where === "object" && "folder" in i.where ? i.where.folder : "")));
-  return L.draftFrom(from.length, kind, folders.size === 1 ? [...folders][0] : undefined);
-};
-
-/** The opened suggestion: both full texts with the line still between them */
-function Pair({ link, items, engine, onBack, onDismiss, onOpenNote }: {
-  link: ItemLink & { kind: CardKind }; items: LinkItem[]; engine: Engine; onBack: () => void; onDismiss?: () => void; onOpenNote?: (id: string) => void;
-}) {
-  const { kind } = link;
-  const name = useId();
-  const full = (i: LinkItem) => <Full key={i.ref} item={i} engine={engine} onOpen={i.kind === "note" && onOpenNote ? () => onOpenNote(i.ref) : undefined} />;
-  return (
-    <div className="lk-slip" role="group" aria-labelledby={name} tabIndex={-1} data-link={link.id}>
-      <div className="lk-hd"><button type="button" className="act bare" onClick={onBack}>{BackIcon}{L.back}</button></div>
-      <div className="lk-ttl"><h3 id={name} data-type={kind}><Line type={kind} />{L.types[kind]}</h3><span>{L.by(engine)}</span></div>
-      {link.why && <p className="lk-why">{link.why}</p>}
-      <div className="lk-pair">
-        <div className="lk-half">
-          {kind === "idea"
-            ? <div className="lk-item" data-side={link.id}><div className="lk-kind"><Mark is="draft" />{L.newMemory}<span aria-hidden="true">·</span><span>{L.notSaved}</span></div><p className="lk-full">{link.draft}</p></div>
-            : items.slice(0, 1).map(full)}
-        </div>
-        <svg className="lk-tie" viewBox="0 0 60 20" preserveAspectRatio="none" aria-hidden="true"><path data-type={kind} d="M0 10C20 -2 40 22 60 10" /></svg>
-        <div className="lk-half">
-          {kind === "idea" && <p className="lk-from">{draftFrom(items)}</p>}
-          {(kind === "idea" ? items : items.slice(1)).map(full)}
-        </div>
-      </div>
-      <div className="lk-foot">
-        <span>{kind === "stale" ? L.mayBeOld : ""}</span>
-        {onDismiss && <button type="button" className="act quiet" onClick={onDismiss}>{L.dismiss[kind]}</button>}
-      </div>
-    </div>
-  );
-}
-
 /** A dot for each item without a link: one path for them all */
 function Dust({ count, running }: { count: number; running: boolean }) {
   const height = Math.ceil(count / 17) * 10;
@@ -190,7 +171,7 @@ function Dust({ count, running }: { count: number; running: boolean }) {
 
 /** what the browser made of the words: the lines, and where the labels at the ends of the others go. `c`: column */
 interface Drawn {
-  paths: (Thread & { hide?: boolean })[];
+  paths: Thread[];
   tips: { id: string; at: string; c: number; x: number; y: number; w: number }[];
 }
 
@@ -206,10 +187,12 @@ const source = (el: EventTarget) => {
 /** The columns, the lines between them and their labels. The browser lays the words out; after that the lines are drawn
  * between the boxes it made. Every link of the run has its place, so filtering, dismissing, lighting and opening never
  * move an item, a line or a label. */
-function LinkMap({ id, items, every, shown, out, bots, running, open, held, onOpen, children }: {
+function LinkMap({ id, items, every, shown, out, off, bots, running, open, held, onOpen, children }: {
   id: string; items: Record<string, LinkItem>; every: ItemLink[]; shown: ItemLink[];
-  /** dismissed ideas: their drafts leave an empty place */
+  /** dismissed ideas and what a change took away: they leave an empty place */
   out: (ref: string) => boolean;
+  /** a suggestion dismissed or acted on: an item with no other is not a button */
+  off: (link: string) => boolean;
   bots: string[]; running: boolean; open: boolean;
   /** the item pressed last: its links stay lit */
   held: string | null;
@@ -255,6 +238,13 @@ function LinkMap({ id, items, every, shown, out, bots, running, open, held, onOp
   };
   const lit = new Set([hover, focus, held && `r:${held}`].map(linksOf).find((ids) => ids.length) ?? []);
   const litRefs = new Set(shown.filter((l) => lit.has(l.id)).flatMap(ends));
+
+  // a window that changed size moved what was under the pointer: nothing stays lit until the pointer moves again
+  useEffect(() => {
+    const rest = () => setHover(null);
+    window.addEventListener("resize", rest);
+    return () => window.removeEventListener("resize", rest);
+  }, []);
 
   // measure after layout and when the width changes, never while scrolling
   const what = JSON.stringify([k, running, tight.ids]);
@@ -342,30 +332,34 @@ function LinkMap({ id, items, every, shown, out, bots, running, open, held, onOp
   }, [open, drawn]);
 
   const name = (l: ItemLink) => L.named(L.types[l.kind], l.kind === "idea" ? [(l.draft ?? "").slice(0, HEAD)] : l.refs.flatMap((r) => (items[r] ? words(items[r]) : [])));
-  /** the words of a label at one end: its type, then where the other end is. A "·" stays with the words beside it */
+  /** the words of a label at one end: its type, then where the other end is, or which item it is when both ends are
+   * under the same heading. A "·" stays with the words beside it */
   const tip = (l: ItemLink, ref: string) => {
-    const other = home.get(l.refs.find((r) => r !== ref)!) ?? "";
-    const where = l.kind === "idea" ? (ref === l.id ? L.end.from(l.refs.length) : L.end.inDraft)
-      : l.kind !== "stale" ? L.end.with(other) : ref === l.refs[0] ? L.end.newer(other) : L.end.older(other);
-    return <><b>{L.types[l.kind]}</b> <span>{where.replaceAll(" · ", "\u00a0·\u00a0")}</span></>;
+    const end = (where: string, said?: string) => <><b>{L.types[l.kind]}</b> <span>{where.replaceAll(" · ", "\u00a0·\u00a0")}{said && <> <span className="lk-said">{said}</span></>}</span></>;
+    if (l.kind === "idea") return end(ref === l.id ? L.end.from(l.refs.length) : L.end.inDraft);
+    const other = l.refs.find((r) => r !== ref)!, place = home.get(other) ?? "";
+    const way = l.kind !== "stale" ? "with" : ref === l.refs[0] ? "newer" : "older";
+    return place === home.get(ref) && items[other] ? end(L.end.same[way], start(items[other])) : end(L.end[way](place));
   };
 
   const item = ({ g, ref }: Cell, i: number) => {
     const draft = drafts.get(ref), it = items[ref];
     const label = it && [it.kind === "note" ? L.note : L.memory, it.pinned && L.pinned, it.outside && L.outside].filter(Boolean).join(", ");
     const mine = linked.has(ref) ? every.filter((l) => ends(l).includes(ref)) : [];
+    const open = mine.filter((l) => !off(l.id));
     const text = <span className="lk-w">{draft !== undefined ? draft : words(it)}</span>;
+    // keeps the room for the label, which is drawn above it with the others: dismissing moves nothing
+    const slots = mine.filter((l) => isCard(l) && far.has(l.id)).map((l) => <span key={l.id} className="lk-slot" data-e={l.id} aria-hidden="true">{tip(l, ref)}</span>);
     return (
       <li key={ref} className="lk-it" data-ref={ref} data-g={g} data-off={(i % 2 === 1 && k === 3) || undefined}
         data-lone={!on.has(ref) || undefined} data-out={out(ref) || undefined} data-on={litRefs.has(ref) || undefined}>
         {draft !== undefined ? <Mark is="draft" label={L.ideas} /> : <Mark is={it.kind} outside={it.outside} label={label} />}
-        {mine.length ? (
-          <button type="button" className="lk-tx" aria-pressed={held === ref} aria-description={[...new Set(mine.map((l) => L.types[l.kind]))].join(", ")}>
+        {open.length ? (
+          <button type="button" className="lk-tx" aria-pressed={held === ref} aria-description={[...new Set(open.map((l) => L.types[l.kind]))].join(", ")}>
             {text}
-            {/* keeps the room for the label, which is drawn above it with the others */}
-            {mine.filter((l) => isCard(l) && far.has(l.id)).map((l) => <span key={l.id} className="lk-slot" data-e={l.id} aria-hidden="true">{tip(l, ref)}</span>)}
+            {slots}
           </button>
-        ) : <span className="lk-tx">{text}</span>}
+        ) : <span className="lk-tx">{text}{slots}</span>}
       </li>
     );
   };
@@ -477,7 +471,7 @@ function travel(root: HTMLElement, refs: string[], change: () => void) {
 }
 
 export function LinksLook(p: LinksLookProps) {
-  const { engine = "Codex", counts, running = false, last, error, items = NO_ITEMS, links = NO_LINKS, filter = NO_FILTER, onFilter, onDismiss, onUndo } = p;
+  const { engine = "Codex", counts, running = false, last, error, items = NO_ITEMS, links = NO_LINKS, filter = NO_FILTER, onFilter, onDismiss, onUndo, onChange, onUndoChange, refused, undo: change, undoError } = p;
   const every = p.every ?? links;
   const gone = p.gone ?? 0;
   const id = useId();
@@ -492,11 +486,24 @@ export function LinksLook(p: LinksLookProps) {
   const [said, setSaid] = useState("");
   /** the item pressed last */
   const [held, setHeld] = useState<string | null>(null);
+  /** what the panel shows in place of the card */
+  const [step, setStep] = useState<Step>(null);
+  const escape = useRef<(() => void) | null>(null);
+
+  // what a change took off the map keeps its place, unseen, until the page is opened again or there is a new run
+  const kept = useRef<{ run?: number; items: Record<string, LinkItem>; every: ItemLink[] }>({ items: {}, every: [] });
+  const map = useMemo(() => {
+    const old = running || kept.current.run !== p.run ? { items: NO_ITEMS, every: NO_LINKS } : kept.current;
+    const now = new Map(every.map((l) => [l.id, l]));
+    const all = [...old.every.map((l) => now.get(l.id) ?? l), ...every.filter((l) => !old.every.some((o) => o.id === l.id))];
+    kept.current = { run: p.run, items: { ...old.items, ...items }, every: all };
+    return { ...kept.current, live: now };
+  }, [items, p.every ?? p.links, running, p.run]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const cards = links.filter(isCard);
   const card = running ? undefined : cards.find((c) => c.id === open && (type === "all" || c.kind === type));
-  // a pair that went (dismissed, filtered, a new run) does not open again by itself
-  useEffect(() => { if (open !== null && !card) setOpen(null); }, [open, card]);
+  // a pair that went (dismissed, filtered, changed, a new run) does not open again by itself
+  useEffect(() => { if (open !== null && !card) setOpen(null); if (!card && step) setStep(null); }, [open, card, step]);
   // the button that was pressed goes away when a run starts or ends: the focus must not be lost with it
   const was = useRef(running);
   useEffect(() => {
@@ -507,6 +514,49 @@ export function LinksLook(p: LinksLookProps) {
     const next = running ? cancel.current : find.current ?? root.current?.querySelector<HTMLElement>(".lk-msg button");
     if (next) focusWithDeferredRing(next);
   }, [running]);
+
+  const inView = (sel: string) => root.current!.querySelector<HTMLElement>(sel);
+  const focus = (el: HTMLElement | null | undefined) => { if (el) focusWithDeferredRing(el); };
+  const chip = (link: string) => [...root.current!.querySelectorAll<HTMLElement>(".lk-chip:not([tabindex])")].find((c) => c.dataset.chip === link);
+  const tab = () => inView("[role=tab][aria-selected=true]");
+  // also with the focus on nothing (a press beside the panel), where the page's own Escape would hear it
+  const latest = useRef(() => {});
+  const opened = !!card;
+  useEffect(() => {
+    if (!opened) return;
+    const key = (e: KeyboardEvent) => { if (e.key === "Escape" && !e.isComposing && e.target === document.body) { e.stopPropagation(); latest.current(); } };
+    document.addEventListener("keydown", key, true);
+    return () => document.removeEventListener("keydown", key, true);
+  }, [opened]);
+  // a press wrote nothing: a delete that needs a new yes asks, a card that no longer holds keeps the focus
+  useEffect(() => {
+    if (!refused || refused.card !== card?.id) return;
+    if (refused.ask) setStep(card.confirm?.includes(refused.ask.item) ? { ask: refused.ask } : null);
+    else if (refused.gone && (!document.activeElement || document.activeElement === document.body)) focus(inView(".lk-slip"));
+  }, [refused]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /** what was pressed last, and the suggestions there were when Undo was */
+  const pressed = useRef<{ undo?: Set<string> }>({});
+  const press = onChange && ((link: ItemLink, act: LinkAct) => { pressed.current = {}; onChange(link, act); });
+  const undoChange = onUndoChange && (() => { pressed.current = { undo: new Set(every.map((l) => l.id)) }; setLine(null); onUndoChange(); });
+  const done = useRef(p.done);
+  useLayoutEffect(() => {
+    if (done.current === p.done) return;
+    done.current = p.done;
+    const before = pressed.current.undo;
+    if (before) {
+      const back = every.find((l) => !before.has(l.id));
+      setSaid(L.undone);
+      focus((back && chip(back.id)) ?? inView(".lk-done button") ?? tab());
+    } else {
+      flushSync(() => { setOpen(null); setStep(null); setLine(null); setSaid(change ? L.did(change) : ""); });
+      focus(inView(".lk-done button") ?? tab());
+    }
+  }, [p.done]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Undo could not: its button may be gone, and the focus must not be lost with it
+  useEffect(() => {
+    if (undoError && (!document.activeElement || document.activeElement === document.body)) focus(inView(".lk-done button") ?? inView(".lk-done"));
+  }, [undoError]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const title = <h2>{L.page}</h2>;
   // the counts could not be read: say so, with a way to try once more
@@ -529,10 +579,6 @@ export function LinksLook(p: LinksLookProps) {
   const count = shown.filter(isCard).length;
   const retry = !!error && !running && !few && !!p.onRetry;
 
-  const inView = (sel: string) => root.current!.querySelector<HTMLElement>(sel);
-  const focus = (el: HTMLElement | null | undefined) => { if (el) focusWithDeferredRing(el); };
-  const chip = (link: string) => [...root.current!.querySelectorAll<HTMLElement>(".lk-chip:not([tabindex])")].find((c) => c.dataset.chip === link);
-  const tab = () => inView("[role=tab][aria-selected=true]");
   const show = (link: string) => {
     const refs = ends(cards.find((c) => c.id === link)!);
     travel(root.current!, refs, () => {
@@ -545,12 +591,22 @@ export function LinksLook(p: LinksLookProps) {
   const close = () => {
     if (!card) return;
     travel(root.current!, ends(card), () => {
-      flushSync(() => setOpen(null));
+      flushSync(() => { setOpen(null); setStep(null); if (refused) p.onSeen?.(); });
       focus(chip(card.id));
     });
   };
+  /** back to the card, on the button that led away from it */
+  const toStep = (next: Step) => {
+    const from = step === "edit" ? "edit" : step && `${step.ask.do}:${step.ask.item}`;
+    flushSync(() => setStep(next));
+    if (!next && from) focus(inView(`.lk-slip [data-go="${from}"]`) ?? inView(".lk-slip"));
+    inView(".lk-slip")?.scrollIntoView?.({ block: "nearest" });
+  };
+  // Escape closes what is on top, not yet the page
+  const esc = () => (step && !(step !== "edit" && refused?.gone) ? escape.current?.() : close());
+  latest.current = esc;
   const dismiss = onDismiss && ((link: string) => {
-    flushSync(() => { setOpen(null); setLine(link); setSaid(""); onDismiss(link); });
+    flushSync(() => { setOpen(null); setStep(null); setLine(link); setSaid(""); onDismiss(link); });
     focus(inView(".lk-done button") ?? tab());
   });
   const undo = onUndo && ((link: string) => {
@@ -575,6 +631,7 @@ export function LinksLook(p: LinksLookProps) {
   else if (!last) say(L.never, L.neverHow(engine));
   else if (!left) {
     if (gone > 0) say(L.changed, L.changedHow);
+    else if (p.acted) say(L.allDone, L.allDoneHow);
     else if (dismissed.size) say(L.allDismissed, L.allDismissedHow);
     else say(every.length ? L.nothingToReview : L.none, L.noneHow(last.items ?? total));
   } else if (!count) {
@@ -593,19 +650,19 @@ export function LinksLook(p: LinksLookProps) {
 
   return (
     <div className="lk" ref={root} onKeyDown={(e) => {
-      // Escape closes the pair, not yet the page
       if (e.key !== "Escape" || !card || e.nativeEvent.isComposing) return;
       e.stopPropagation();
-      close();
+      esc();
     }} onClick={(e) => {
       const at = e.target as Element;
-      if (card && !at.closest(".lk-slip, .lk-chip, .lk-hit, button, select, label")) close();
+      // a question or a field is not left by a press beside it
+      if (card && !step && at.isConnected && !at.closest(".lk-slip, .lk-chip, .lk-hit, button, select, label")) close();
       // a press on a linked item lights its links and keeps them lit; a second one, or one anywhere else, puts them out
       const item = at.closest<HTMLElement>(".lk-it");
       const ref = item?.querySelector("button") ? item.dataset.ref! : null;
       setHeld((old) => (old === ref ? null : ref));
     }}>
-      <div className="lk-head" inert={(!!card && phone()) || undefined}>
+      <div className="lk-head" inert={(!!card && (phone() || !!step)) || undefined}>
         <div className="lk-top">
           {title}
           {p.onFind && (
@@ -644,18 +701,29 @@ export function LinksLook(p: LinksLookProps) {
         {message}
       </div>
       <p className="sr" role="status">{running ? L.reading(engine, counts.reads) : said || (last && !error ? (count ? L.found(count) : heading) : "")}</p>
-      <LinkMap id={`${id}map`} items={items} every={running ? NO_LINKS : every} shown={shown} out={(ref) => dismissed.has(ref)}
+      <LinkMap id={`${id}map`} items={map.items} every={running ? NO_LINKS : map.every} shown={shown}
+        out={(ref) => dismissed.has(ref) || (!items[ref] && !map.live.has(ref))} off={(link) => dismissed.has(link) || !map.live.has(link)}
         bots={(p.bots ?? []).map((b) => b.id)} running={running} open={!!card} held={held} onOpen={show}>
         {card && (
-          <Pair key={card.id} link={card} items={card.refs.flatMap((r) => items[r] ?? [])} engine={engine} onBack={close}
-            onDismiss={dismiss && (() => dismiss(card.id))} onOpenNote={p.onOpenNote} />
+          <Pair key={card.id} link={card} items={card.refs.flatMap((r) => items[r] ?? [])} engine={engine} step={step} onStep={toStep} escape={escape} onBack={close}
+            onDismiss={dismiss && (() => dismiss(card.id))} onOpenNote={p.onOpenNote} onOpenMemory={p.onOpenMemory} onChange={press} readers={p.readers}
+            refused={refused?.card === card.id ? refused : undefined} />
         )}
       </LinkMap>
       {notes.length > 0 && <div className="lk-notes" inert={!!card || undefined}>{notes.map((n) => <p key={String(n)}>{n}</p>)}</div>}
-      {line && dismissed.has(line) && !running && (
+      {/* one line that stays in view: what was dismissed last, else the last change that can be undone */}
+      {running ? null : line && dismissed.has(line) ? (
         <div className="lk-done" role="status">
           <span>{every.find((l) => l.id === line)?.kind === "idea" ? L.dismissedIdea : L.dismissedBoth}</span>
           {undo && button(L.undo, () => undo(line))}
+        </div>
+      ) : (change || undoError) && (
+        <div className="lk-done" role="status" tabIndex={-1} inert={!!step || undefined}>
+          <div>
+            {undoError && <p role="alert">{undoError.text}</p>}
+            {change && !undoError?.again && <p className="lk-did">{undoError ? L.before(L.did(change)) : L.did(change)}</p>}
+          </div>
+          {change && undoChange && button(L.undo, undoChange)}
         </div>
       )}
     </div>

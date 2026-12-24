@@ -1,11 +1,12 @@
-// S34: the page and its three commands: a run that goes on while the page is closed, cancel, failure, Open note.
+// S34: the page and its commands: a run that goes on while the page is closed, cancel, failure, the changes and Undo.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { click } from "../../lib/test/chat-harness.tsx";
+import { L } from "../../copy/links.ts";
+import { click, key } from "../../lib/test/chat-harness.tsx";
 import type { Api } from "../chat/chat.ts";
 import { LinksScreen, type LinksShelf } from "./LinksScreen.tsx";
-import type { LinksData, RunItem } from "./model.ts";
+import type { LinksData, RunCard, RunItem } from "./model.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -15,29 +16,31 @@ const ITEMS: RunItem[] = [
   { ref: "i3", kind: "note", id: "n-1", folder: "Study", title: "Units", text: "Metric.", chars: 7, rev: "r" },
   { ref: "i4", kind: "note", id: "n-2", folder: "Study", title: "Plan", text: "Read.", chars: 5, rev: "r" },
 ];
+const BOTS = [{ id: "default", name: "Default", role: "General", color: 8 }, { id: "study", name: "Study", role: "Tag", color: 2 }];
 const BEFORE: LinksData = { engine: "codex", items: ITEMS, over: 0, otherEngine: 0, result: null };
 const AFTER: LinksData = { ...BEFORE, result: { at: Date.now(), gone: [], read: 4, items: ITEMS, over: 0, otherEngine: 0, cards: [{ kind: "conflict", refs: ["i1", "i3"], why: "They disagree.", draft: null }] } };
 
 let root: Root;
 let host: HTMLDivElement;
 let shelf: LinksShelf;
-let asked: { cmd: string; yes: (v: unknown) => void; no: (e: unknown) => void }[];
-const api = { invoke: (cmd: string) => new Promise((yes, no) => asked.push({ cmd, yes, no })) } as unknown as Api;
+let asked: { cmd: string; args?: unknown; yes: (v: unknown) => void; no: (e: unknown) => void }[];
+const api = { invoke: (cmd: string, args?: unknown) => new Promise((yes, no) => asked.push({ cmd, args, yes, no })) } as unknown as Api;
 const answer = (cmd: string, value: unknown, fail = false) => act(async () => {
   const at = asked.findIndex((a) => a.cmd === cmd);
   const [a] = asked.splice(at, 1);
   (fail ? a.no : a.yes)(value);
 });
 const onOpenNote = vi.fn();
+const onOpenMemory = vi.fn();
 const onClose = vi.fn();
-const open = () => act(async () => root.render(<LinksScreen api={api} shelf={shelf} bots={[]} onOpenNote={onOpenNote} behind={false} narrow={false} onClose={onClose} />));
+const open = () => act(async () => root.render(<LinksScreen api={api} shelf={shelf} bots={BOTS} onOpenNote={onOpenNote} onOpenMemory={onOpenMemory} behind={false} narrow={false} onClose={onClose} />));
 const $ = (sel: string) => host.querySelector<HTMLElement>(sel);
 beforeEach(() => {
   asked = [];
   shelf = { data: null, running: false, asked: 0, dismissed: new Set() };
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
 });
-afterEach(async () => { await act(async () => root.unmount()); host.remove(); onOpenNote.mockClear(); onClose.mockClear(); });
+afterEach(async () => { await act(async () => root.unmount()); host.remove(); onOpenNote.mockClear(); onClose.mockClear(); onOpenMemory.mockClear(); });
 
 test("a run goes on while the page is closed, and its cards are there on the way back", async () => {
   await open();
@@ -134,4 +137,137 @@ test("after a run that failed or could not start, the focus is kept or Escape st
   await answer("links_view", { ...BEFORE, items: ITEMS.slice(0, 2) });
   await escape();
   expect(onClose).toHaveBeenCalledTimes(3);
+});
+
+const card = (offers: Partial<RunCard>): LinksData =>
+  ({ ...AFTER, result: { ...AFTER.result!, cards: [{ kind: "conflict", refs: ["i1", "i2"], why: "They disagree.", draft: null, ...offers }] } });
+const $$ = (sel: string) => [...host.querySelectorAll<HTMLElement>(sel)];
+const press = (words: string, nth = 0) => click($$("button").filter((b) => b.textContent === words)[nth]!);
+/** the page with its one suggestion opened */
+const opened = async (data: LinksData) => {
+  await open();
+  await answer("links_view", data);
+  await click($(".lk-chip"));
+};
+const sent = () => asked.filter((a) => a.cmd === "links_change").map((a) => a.args);
+const line = (did: "deleted" | "added" | "edited" | "merged", text: string, pinLeft = false) => ({ did, stale: false, text, pinLeft });
+
+test("a delete is sent for the run it was seen in, leaves an Undo line with the focus, and Undo takes it back", async () => {
+  const two = card({ delete: ["i1", "i2"] });
+  await opened(two);
+  await press("Delete memory", 1);
+  expect(sent()).toEqual([{ at: two.result!.at, kind: "conflict", refs: ["i1", "i2"], act: { do: "delete", item: "i2" } }]);
+  await press("Delete memory"); // a second press while the first is out writes nothing
+  expect(sent()).toHaveLength(1);
+  await answer("links_change", { ...two, result: { ...two.result!, cards: [] }, undo: line("deleted", "Use imperial units.", true) });
+  expect($(".lk-did")!.textContent).toBe("Deleted a memory: “Use imperial units.”. It was pinned. The pin did not move.");
+  expect(document.activeElement).toBe($(".lk-done button"));
+  expect($(".lk-msg h3")!.textContent).toBe(L.allDone);
+  await press("Undo");
+  expect(asked.map((a) => a.cmd)).toEqual(["links_undo"]);
+  await answer("links_undo", two);
+  expect($(".lk-done")).toBeNull();
+  expect(document.activeElement).toBe($(".lk-chip"));
+});
+test("a refused press and a refused Undo say why, and nothing on screen is dropped", async () => {
+  await opened({ ...card({ keep: ["i1"] }), undo: line("edited", "x") });
+  await press("Keep this one");
+  await answer("links_change", { kind: "links_deleted", message: "i2" }, true);
+  expect($(".lk-slip [role=alert]")!.textContent).toBe(L.lost("deleted", "memory", "Use imperial units."));
+  // nothing on the card changes anything any more, and the focus did not fall to the page
+  expect($$(".lk-slip button").map((b) => b.textContent)).toEqual([L.back, L.dismiss.conflict]);
+  expect($(".lk-slip")!.contains(document.activeElement)).toBe(true);
+  expect(asked).toEqual([]);
+  await press("Undo");
+  await answer("links_undo", { kind: "links_undo_changed", message: "deleted" }, true);
+  expect($(".lk-done [role=alert]")!.textContent).toBe(L.cantUndo.deleted);
+  await answer("links_view", { ...AFTER, undo: line("merged", "both") });
+  expect($(".lk-did")!.textContent).toBe("Before that: merged two memories: “both”");
+  await press("Undo");
+  await answer("links_undo", { kind: "memory_pin_limit", message: "x" }, true);
+  expect($(".lk-done [role=alert]")!.textContent).toBe(L.undoFailed("memory_pin_limit"));
+  expect($(".lk-did")).toBeNull();
+});
+test("both kinds of Undo that can never be done have their own words", async () => {
+  for (const why of ["bot", "edited"]) {
+    shelf = { data: null, running: false, asked: 0, dismissed: new Set() };
+    await open();
+    await answer("links_view", { ...AFTER, undo: line("edited", "x") });
+    await press("Undo");
+    await answer("links_undo", { kind: "links_undo_changed", message: why }, true);
+    expect($(".lk-done [role=alert]")!.textContent).toBe(L.cantUndo[why]);
+    await act(async () => root.render(<div />));
+    asked = [];
+  }
+});
+test("leaving the page tells Rust and drops the Undo line", async () => {
+  await open();
+  await answer("links_view", { ...AFTER, undo: line("added", "x") });
+  expect($(".lk-done")).not.toBeNull();
+  await act(async () => root.render(<div />));
+  expect(asked.map((a) => a.cmd)).toEqual(["links_leave"]);
+  await open();
+  expect($(".lk-done")).toBeNull();
+});
+test("a press that must ask first shows both texts, and Cancel or Esc writes nothing", async () => {
+  await opened(card({ delete: ["i1"], confirm: ["i1"] }));
+  await press("Delete memory");
+  expect(sent()).toEqual([]);
+  expect($$(".lk-slip .lk-full").map((p) => p.textContent)).toEqual(["Use metric units.", "Use imperial units."]);
+  expect(document.activeElement!.textContent).toBe("Cancel");
+  await key(document.activeElement!, { key: "Escape" });
+  expect($(".lk-will")).toBeNull();
+  expect(onClose).not.toHaveBeenCalled();
+  expect(document.activeElement!.textContent).toBe("Delete memory");
+  await press("Delete memory");
+  await click($(".lk-slip .danger"));
+  expect(sent()).toMatchObject([{ act: { do: "delete", item: "i1", confirmed: true } }]);
+});
+test("the yes carries back exactly the readers that were shown as losing the note", async () => {
+  const loses = { bots: ["Study", "Code"], limited: true };
+  const data = card({ refs: ["i1", "i3"], delete: ["i1"], confirm: ["i1"], loses });
+  await opened(data);
+  await press("Delete memory");
+  expect($(".lk-says")!.textContent).toBe(`${L.ask.bots(loses.bots)} ${L.ask.limited}`);
+  await click($(".lk-slip .danger"));
+  expect(sent()).toStrictEqual([{ at: data.result!.at, kind: "conflict", refs: ["i1", "i3"], act: { do: "delete", item: "i1", confirmed: true, loses } }]);
+});
+test("readers that changed while asking delete nothing: the new list is read and asked again", async () => {
+  const data = card({ refs: ["i1", "i3"], delete: ["i1"], confirm: ["i1"], loses: { bots: ["Study"], limited: false } });
+  await opened(data);
+  await press("Delete memory");
+  await click($(".lk-slip .danger"));
+  await answer("links_change", { kind: "links_confirm", message: "x" }, true);
+  const now = { bots: [], limited: false };
+  await answer("links_view", card({ refs: ["i1", "i3"], delete: ["i1"], confirm: ["i1"], loses: now }));
+  expect($(".lk-slip [role=alert]")!.textContent).toBe(L.ask.moved);
+  expect($(".lk-says")!.textContent).toBe(L.ask.unknown);
+  expect(document.activeElement!.textContent).toBe("Cancel");
+  asked = [];
+  await click($(".lk-slip .danger"));
+  expect(sent()).toMatchObject([{ act: { loses: now } }]);
+});
+test("Edit… never chooses All chats by itself, and keeps typed text until Discard", async () => {
+  await opened(card({ kind: "idea", refs: ["i3", "i4"], draft: "A draft.", edit: true, add: false }));
+  expect(host.textContent).not.toContain(L.addMemory);
+  await press(L.edit);
+  const field = $(".lk-form textarea") as HTMLTextAreaElement;
+  const who = $(".lk-form select") as HTMLSelectElement;
+  expect(field.value).toBe("A draft.");
+  expect(who.value).toBe("");
+  expect([...who.options].map((o) => o.textContent)).toEqual([L.choose, L.allChats, "Study"]);
+  const save = () => $$(".lk-slip button").find((b) => b.textContent === L.save) as HTMLButtonElement;
+  expect(save().disabled).toBe(true);
+  await act(async () => { who.value = "study"; who.dispatchEvent(new Event("change", { bubbles: true })); });
+  await key(field, { key: "Escape" });
+  expect($(".lk-discard")!.textContent).toBe(L.discardAsk);
+  await key(document.activeElement!, { key: "Escape" });
+  expect($(".lk-discard")).toBeNull();
+  await click(save());
+  expect(sent()).toMatchObject([{ act: { do: "save", bot: "study", text: "A draft." } }]);
+});
+test("Open memory goes to that memory", async () => {
+  await opened(card({ open: "i2" }));
+  await press(L.openMemory);
+  expect(onOpenMemory).toHaveBeenCalledWith("b");
 });

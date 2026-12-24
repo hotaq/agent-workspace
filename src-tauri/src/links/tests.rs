@@ -443,7 +443,7 @@ fn between_all_chats_and_a_bot_only_the_bots_memory_can_go() {
         let card = lab.parse(&run, json!([link(kind, &[refs[0], refs[1]], Some("merged"))])).remove(0);
         let offered = offers(&run, &card);
         // none asks first: a bot's memory only goes when it is tagged, or no All chats one is
-        let want = Offers { keep: vec![], delete: delete_offered.into_iter().cloned().collect(), edit, add: false, open: open.cloned(), note, confirm: vec![] };
+        let want = Offers { keep: vec![], delete: delete_offered.into_iter().cloned().collect(), edit, add: false, open: open.cloned(), note, confirm: vec![], loses: None };
         assert_eq!(offered, want, "{kind} {refs:?}");
         for reference in refs {
             not(keep(&run, &card, reference, true));
@@ -501,7 +501,7 @@ fn a_click_uses_the_card_rust_holds_and_undo_takes_it_back() {
     let (at, conflict, pair) = (result.at, vec![one.clone(), two.clone()], vec![three.clone(), note.clone()]);
     assert_eq!((result.cards[0].offers.keep.len(), &result.cards[1].offers.delete), (2, &vec![three.clone()]));
     let before = lab.all();
-    let change = |links: &Links, at, kind, refs: &[String], act| links.change(&lab.stores(), "codex", at, kind, refs, act);
+    let change = |links: &Links, at, kind, refs: &[String], act| links.change(links.leaves(), &lab.stores(), "codex", at, kind, refs, act);
     let nothing = |r: Result<_, ErrorPayload>, kind: &str| {
         assert_eq!(r.map(|_: super::session::View| ()).unwrap_err().kind, kind);
         assert_eq!(lab.all(), before);
@@ -509,7 +509,7 @@ fn a_click_uses_the_card_rust_holds_and_undo_takes_it_back() {
     // another run's card, a card there is not, and a button the card does not have
     nothing(change(&links, at + 1, Kind::Conflict, &conflict, Act::Keep { item: one.clone(), confirmed: false }), "links_changed");
     nothing(change(&links, at, Kind::Duplicate, &conflict, Act::Keep { item: one.clone(), confirmed: false }), "links_changed");
-    nothing(change(&links, at, Kind::Conflict, &conflict, Act::Delete { item: one.clone(), confirmed: false }), "memory_not_allowed");
+    nothing(change(&links, at, Kind::Conflict, &conflict, Act::Delete { item: one.clone(), confirmed: false, loses: None }), "memory_not_allowed");
     nothing(change(&links, at, Kind::Conflict, &conflict, Act::Add), "links_changed");
 
     let seen = change(&links, at, Kind::Conflict, &conflict, Act::Keep { item: one.clone(), confirmed: false }).unwrap();
@@ -535,7 +535,7 @@ fn a_click_uses_the_card_rust_holds_and_undo_takes_it_back() {
         _ => panic!("a note"),
     };
     lab.vault.delete(&id).unwrap();
-    nothing(change(&links, at, Kind::Duplicate, &pair, Act::Delete { item: three.clone(), confirmed: false }), "links_deleted");
+    nothing(change(&links, at, Kind::Duplicate, &pair, Act::Delete { item: three.clone(), confirmed: false, loses: None }), "links_deleted");
 
     // leaving the page drops Undo
     change(&links, at, Kind::Conflict, &conflict, Act::Keep { item: two.clone(), confirmed: false }).unwrap();
@@ -559,7 +559,7 @@ fn add_in_one_click_asks_again_and_a_later_edit_stops_undo() {
     let seen = links.run(&lab.stores(), "codex", |_| Ok(reply.clone())).unwrap().result.unwrap();
     // the note is readable to Default only: no one click for All chats
     assert!(!seen.cards[0].offers.add && seen.cards[0].offers.edit);
-    let act = |act| links.change(&lab.stores(), "codex", seen.at, Kind::Idea, &refs, act).map(|v| v.undo.unwrap());
+    let act = |act| links.change(links.leaves(), &lab.stores(), "codex", seen.at, Kind::Idea, &refs, act).map(|v| v.undo.unwrap());
     assert_eq!(act(Act::Add).unwrap_err().kind, "links_changed");
     // "Edit…" saves what the owner read, for the reader they chose
     let line = act(Act::Save { bot: Some(lab.study.clone()), text: "Study plan".into() }).unwrap();
@@ -631,7 +631,7 @@ fn a_click_that_must_be_confirmed_writes_nothing_without_it() {
     let reply = json!({ "links": [link("conflict", &[&mine, &from_web], None)] }).to_string();
     let seen = links.run(&lab.stores(), "codex", |_| Ok(reply)).unwrap().result.unwrap();
     assert_eq!(seen.cards[0].offers.confirm, [from_web.clone()]);
-    let keep = |confirmed| links.change(&lab.stores(), "codex", seen.at, Kind::Conflict, &refs, Act::Keep { item: from_web.clone(), confirmed }).map(|_| ()).map_err(|e| e.kind);
+    let keep = |confirmed| links.change(links.leaves(), &lab.stores(), "codex", seen.at, Kind::Conflict, &refs, Act::Keep { item: from_web.clone(), confirmed }).map(|_| ()).map_err(|e| e.kind);
     let before = lab.all();
     assert_eq!(keep(false), Err("memory_not_allowed"));
     assert_eq!(lab.all(), before);
@@ -662,7 +662,7 @@ fn a_draft_is_not_added_in_one_click_after_an_item_it_quotes_is_deleted() {
     // "Edit…" is left: the owner reads the text before it is saved
     assert!(!now.cards[0].offers.add && now.cards[0].offers.edit && now.cards[0].card.tagged == seen.cards[0].card.tagged);
     let before = lab.all();
-    assert_eq!(links.change(&lab.stores(), "codex", seen.at, Kind::Idea, &refs, Act::Add).unwrap_err().kind, "links_changed");
+    assert_eq!(links.change(links.leaves(), &lab.stores(), "codex", seen.at, Kind::Idea, &refs, Act::Add).unwrap_err().kind, "links_changed");
     assert_eq!(lab.all(), before);
 }
 
@@ -730,7 +730,7 @@ fn a_refused_click_and_a_blocked_undo_say_what_happened() {
     let links = Links::default();
     let reply = json!({ "links": [link("conflict", &[&one, &two], None)] }).to_string();
     let at = || links.run(&lab.stores(), "codex", |_| Ok(reply.clone())).unwrap().result.unwrap().at;
-    let keep = |at| links.change(&lab.stores(), "codex", at, Kind::Conflict, &refs, Act::Keep { item: one.clone(), confirmed: false });
+    let keep = |at| links.change(links.leaves(), &lab.stores(), "codex", at, Kind::Conflict, &refs, Act::Keep { item: one.clone(), confirmed: false });
     let why = |r: Result<super::session::View, ErrorPayload>| r.map(|_| ()).map_err(|e| (e.kind, e.message)).unwrap_err();
 
     let first = at();
@@ -756,4 +756,380 @@ fn a_refused_click_and_a_blocked_undo_say_what_happened() {
     assert!(restore());
     undo(&|| assert!(restore()), "back");
     undo(&|| drop(lab.owner.delete(&Scope::All, &ids[0]).unwrap()), "deleted");
+}
+
+/// A bot that was deleted takes its step with it, and the step before it can still be undone. A click for a page that
+/// was left keeps no Undo.
+#[test]
+fn a_step_that_can_never_be_undone_does_not_block_the_one_before() {
+    use super::session::{Act, Links};
+    let lab = Lab::new();
+    for text in ["ONE", "TWO", "THREE", "FOUR"] {
+        lab.owner.add(&Scope::All, text).unwrap();
+    }
+    lab.owner.add(&Scope::Bot(lab.study.clone()), "STUDY").unwrap();
+    let run = lab.run();
+    let pair = vec![of(&run, "ONE"), of(&run, "TWO")];
+    let cross = vec![of(&run, "THREE"), of(&run, "STUDY")];
+    let reply = json!({ "links": [link("conflict", &[&pair[0], &pair[1]], None), link("duplicate", &[&cross[0], &cross[1]], None)] }).to_string();
+    let links = Links::default();
+    let at = links.run(&lab.stores(), "codex", |_| Ok(reply.clone())).unwrap().result.unwrap().at;
+    let since = links.leaves();
+    links.change(since, &lab.stores(), "codex", at, Kind::Conflict, &pair, Act::Keep { item: pair[0].clone(), confirmed: false }).unwrap();
+    links.change(since, &lab.stores(), "codex", at, Kind::Duplicate, &cross, Act::Delete { item: cross[1].clone(), confirmed: false, loses: None }).unwrap();
+    lab.bots.mark_deleting(&lab.study).unwrap();
+    assert_eq!(links.undo(&lab.stores(), "codex").unwrap_err().kind, "memory_not_allowed");
+    let seen = links.undo(&lab.stores(), "codex").unwrap();
+    assert!(seen.undo.is_none() && lab.all().0.len() == 4);
+
+    // clicked before the page was left, written after it
+    let at = links.run(&lab.stores(), "codex", |_| Ok(reply.clone())).unwrap().result.unwrap().at;
+    let run = lab.run();
+    let pair = vec![of(&run, "ONE"), of(&run, "TWO")];
+    links.leave();
+    let seen = links.change(since, &lab.stores(), "codex", at, Kind::Conflict, &pair, Act::Keep { item: pair[0].clone(), confirmed: false }).unwrap();
+    assert!(seen.undo.is_none() && lab.all().0.len() == 3);
+}
+
+/// An old change taken back after a new run puts no old card into the new result
+#[test]
+fn an_undo_after_a_new_run_brings_no_old_card() {
+    use super::session::{Act, Links};
+    let mut lab = Lab::new();
+    let run = four(&mut lab);
+    let refs = vec![of(&run, "ONE"), of(&run, "TWO")];
+    let links = Links::default();
+    let reply = json!({ "links": [link("conflict", &[&refs[0], &refs[1]], None)] }).to_string();
+    let at = links.run(&lab.stores(), "codex", |_| Ok(reply.clone())).unwrap().result.unwrap().at;
+    links.change(links.leaves(), &lab.stores(), "codex", at, Kind::Conflict, &refs, Act::Keep { item: refs[0].clone(), confirmed: false }).unwrap();
+    for i in 0..2 {
+        lab.owner.add(&Scope::All, &format!("MORE {i}")).unwrap();
+    }
+    std::thread::sleep(std::time::Duration::from_millis(2)); // a run is named by its time
+    links.run(&lab.stores(), "codex", |_| Ok(json!({ "links": [] }).to_string())).unwrap();
+    let seen = links.undo(&lab.stores(), "codex").unwrap();
+    assert!(seen.undo.is_none() && seen.result.unwrap().cards.is_empty());
+}
+
+/// "Add memory" is for an idea with a suggested text, and nothing else
+#[test]
+fn only_an_idea_with_a_draft_can_be_added() {
+    use super::session::{Act, Links};
+    let mut lab = Lab::new();
+    let run = four(&mut lab);
+    let refs = vec![of(&run, "ONE"), of(&run, "TWO")];
+    for reply in [link("duplicate", &[&refs[0], &refs[1]], Some("Both")), link("idea", &[&refs[0], &refs[1]], None)] {
+        let kind = if reply["type"] == "idea" { Kind::Idea } else { Kind::Duplicate };
+        let reply = json!({ "links": [reply] }).to_string();
+        let links = Links::default();
+        let seen = links.run(&lab.stores(), "codex", |_| Ok(reply.clone())).unwrap().result.unwrap();
+        assert!(!seen.cards[0].offers.add);
+        let before = lab.all();
+        assert_eq!(links.change(links.leaves(), &lab.stores(), "codex", seen.at, kind, &refs, Act::Add).unwrap_err().kind, "links_changed");
+        assert_eq!(lab.all(), before);
+    }
+}
+
+/// A memory beside a note: its delete asks when any reader of the memory, on either engine, can't read the note
+#[test]
+fn deleting_a_memory_asks_when_the_note_does_not_reach_all_its_readers() {
+    use super::Loses;
+    use super::session::{Act, Links};
+    // who the note is shared with, an engine limit, and what the card then says
+    let all = ["default", "study", "other"];
+    let default = Bot::default_bot().name;
+    for (shared, limited, lose) in [
+        (&["default", "study"][..], false, Some(vec!["Otherbot"])), // a Claude bot, on a Codex run
+        (&["default", "other"][..], false, Some(vec!["Studybot"])),
+        (&["study", "other"][..], false, Some(vec![&*default])),
+        (&all[..], true, Some(vec![])),
+        (&all[..], false, None),
+    ] {
+        let mut lab = Lab::new();
+        let agents: Vec<String> = shared.iter().map(|a| match *a { "study" => lab.study.clone(), "other" => lab.other.clone(), a => a.to_owned() }).collect();
+        let note = lab.note("Plan", "NOTE", &agents.iter().map(String::as_str).collect::<Vec<_>>());
+        if limited {
+            lab.access.engines.insert(note, vec!["codex".into()]);
+            lab.access.save(&lab.dir).unwrap();
+        }
+        for text in ["ONE", "TWO", "THREE"] {
+            lab.owner.add(&Scope::All, text).unwrap();
+        }
+        let run = lab.run();
+        let refs = vec![of(&run, "ONE"), of(&run, "NOTE")];
+        let reply = json!({ "links": [link("duplicate", &[&refs[0], &refs[1]], None)] }).to_string();
+        let links = Links::default();
+        let seen = links.run(&lab.stores(), "codex", |_| Ok(reply.clone())).unwrap().result.unwrap();
+        let offers = &seen.cards[0].offers;
+        let want = lose.map(|bots| Loses { bots: bots.into_iter().map(str::to_owned).collect(), limited });
+        assert_eq!(offers.loses, want, "{shared:?} {limited}");
+        assert_eq!(offers.confirm, if want.is_some() { vec![refs[0].clone()] } else { vec![] });
+        let delete = |confirmed| links.change(links.leaves(), &lab.stores(), "codex", seen.at, Kind::Duplicate, &refs, Act::Delete { item: refs[0].clone(), confirmed, loses: want.clone() }).map(|_| ()).map_err(|e| e.kind);
+        let before = lab.all();
+        if want.is_some() {
+            assert_eq!(delete(false), Err("links_confirm"));
+            assert_eq!(lab.all(), before);
+        }
+        assert_eq!(delete(want.is_some()), Ok(()));
+        assert_eq!(lab.all().0.len(), 2);
+    }
+}
+
+/// Who reads the note is asked again at the click: a yes to an older question deletes nothing
+#[test]
+fn a_change_of_readers_after_the_card_was_shown_stops_the_delete() {
+    use super::Loses;
+    use super::session::{Act, Links};
+    let mut lab = Lab::new();
+    let agents = ["default".to_owned(), lab.study.clone(), lab.other.clone()];
+    let note = lab.note("Plan", "NOTE", &agents.iter().map(String::as_str).collect::<Vec<_>>());
+    for text in ["ONE", "TWO", "THREE"] {
+        lab.owner.add(&Scope::All, text).unwrap();
+    }
+    let run = lab.run();
+    let refs = vec![of(&run, "ONE"), of(&run, "NOTE")];
+    let reply = json!({ "links": [link("duplicate", &[&refs[0], &refs[1]], None)] }).to_string();
+    let links = Links::default();
+    let at = links.run(&lab.stores(), "codex", |_| Ok(reply.clone())).unwrap().result.unwrap().at;
+    let delete = |lab: &Lab, loses: Option<Loses>| links.change(links.leaves(), &lab.stores(), "codex", at, Kind::Duplicate, &refs, Act::Delete { item: refs[0].clone(), confirmed: true, loses }).map(|_| ()).map_err(|e| e.kind);
+    let shown = |lab: &Lab| links.view(&lab.stores(), "codex").result.unwrap().cards[0].offers.loses.clone();
+    let bot = |name: &str| lab.bots.add(&Bot { name: name.into(), role: "Tag".into(), color: 3, ..Bot::default_bot() }).unwrap();
+    let before = lab.all();
+    // a bot made after the run can't read the note: nothing on the card changed, the click still asks
+    bot("Newbot");
+    assert_eq!(delete(&lab, None), Err("links_confirm"));
+    let first = shown(&lab);
+    assert_eq!(first.as_ref().unwrap().bots, ["Newbot"]);
+    // one more since the question: its name was never shown
+    bot("Later");
+    assert_eq!(delete(&lab, first), Err("links_confirm"));
+    let second = shown(&lab);
+    // the note's own access changes while the owner is asked: saying yes does not skip the check
+    lab.access.rules.retain(|r| r.target != note || r.subject != format!("agent:{}", agents[2]));
+    lab.access.save(&lab.dir).unwrap();
+    assert_eq!(delete(&lab, second), Err("links_changed"));
+    assert_eq!(lab.all(), before);
+}
+
+/// A bot on its way out is not asked about
+#[test]
+fn a_bot_being_deleted_is_not_a_reader() {
+    let mut lab = Lab::new();
+    let study = lab.study.clone();
+    lab.note("Plan", "NOTE", &["default", &study]);
+    for text in ["ONE", "TWO", "THREE"] {
+        lab.owner.add(&Scope::All, text).unwrap();
+    }
+    let run = lab.run();
+    let refs = [of(&run, "ONE"), of(&run, "NOTE")];
+    let card = lab.parse(&run, json!([link("duplicate", &[&refs[0], &refs[1]], None)])).remove(0);
+    assert_eq!(super::loses(&run, &card, &lab.stores()).unwrap().bots, ["Otherbot"]);
+    lab.bots.mark_deleting(&lab.other).unwrap();
+    assert_eq!(super::loses(&run, &card, &lab.stores()), None);
+}
+
+mod journeys {
+    use super::super::Loses;
+    use super::super::session::{Act, Did, Links};
+    use super::*;
+
+    fn tree(dir: &std::path::Path) -> Vec<(PathBuf, Vec<u8>)> {
+        let (mut out, mut todo) = (vec![], vec![dir.to_path_buf()]);
+        while let Some(d) = todo.pop() {
+            for e in fs::read_dir(d).unwrap().flatten() {
+                if e.path().is_dir() { todo.push(e.path()) } else { out.push((e.path(), fs::read(e.path()).unwrap())) }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn note_edited_past_the_first_thousand_characters() {
+        let mut lab = Lab::new();
+        lab.owner.add(&Scope::All, "ONE").unwrap();
+        lab.owner.add(&Scope::All, "TWO").unwrap();
+        lab.owner.add(&Scope::All, "THREE").unwrap();
+        let body = format!("FOUR {}", "word ".repeat(400));
+        let id = lab.note("Plan", &body, &[DEFAULT_AGENT]);
+        let run = lab.run();
+        let refs = vec![of(&run, "THREE"), of(&run, "FOUR")];
+        let links = Links::default();
+        let reply = json!({ "links": [link("conflict", &[&refs[0], &refs[1]], None)] }).to_string();
+        let at = links.run(&lab.stores(), "codex", |_| Ok(reply)).unwrap().result.unwrap().at;
+        let rev = lab.vault.owner_summary(&id).unwrap().rev;
+        lab.vault.update(&id, &rev, "Plan", &[], &format!("{body}and one more")).unwrap();
+        let before = tree(&lab.dir);
+        let e = links.change(links.leaves(), &lab.stores(), "codex", at, Kind::Conflict, &refs, Act::Delete { item: refs[0].clone(), confirmed: true, loses: None }).unwrap_err();
+        assert_eq!((e.kind, e.message), ("links_changed", refs[1].clone()));
+        assert!(tree(&lab.dir) == before);
+    }
+
+    #[test]
+    fn undo_that_does_not_fit_stays_and_works_later() {
+        let lab = Lab::new();
+        for t in ["ONE", "THREE", "FOUR"] { lab.owner.add(&Scope::All, t).unwrap(); }
+        let long = format!("TWO {}", "x".repeat(400));
+        lab.owner.add(&Scope::All, &long).unwrap();
+        let run = lab.run();
+        let refs = vec![of(&run, "ONE"), of(&run, "TWO")];
+        let links = Links::default();
+        let reply = json!({ "links": [link("conflict", &[&refs[0], &refs[1]], None)] }).to_string();
+        let at = links.run(&lab.stores(), "codex", |_| Ok(reply)).unwrap().result.unwrap().at;
+        links.change(links.leaves(), &lab.stores(), "codex", at, Kind::Conflict, &refs, Act::Keep { item: refs[0].clone(), confirmed: false }).unwrap();
+        let mut fill = vec![];
+        while let Ok(n) = lab.owner.add(&Scope::All, &format!("{} {}", fill.len(), "y".repeat(450))) { fill.push(n.id); }
+        let now = lab.all();
+        let e = links.undo(&lab.stores(), "codex").unwrap_err();
+        assert_ne!(e.kind, "links_undo_changed");
+        assert_eq!(lab.all(), now);
+        assert!(links.view(&lab.stores(), "codex").undo.is_some(), "the step is kept");
+        for id in fill { lab.owner.delete(&Scope::All, &id).unwrap(); }
+        assert!(links.undo(&lab.stores(), "codex").unwrap().undo.is_none());
+        assert!(lab.all().0.iter().any(|n| n.text == long));
+    }
+
+    #[test]
+    fn tag_pin_source_and_place_come_back_and_a_merge_is_whole() {
+        let lab = Lab::new();
+        lab.owner.add(&Scope::All, "ONE").unwrap();
+        let web = lab.model.add_model(&Scope::All, "FROMWEB", "claude", "c9", true).unwrap();
+        lab.model.set_pinned(&Scope::All, &web.id, true, 0).unwrap();
+        lab.model.add_model(&Scope::All, "OWNWORDS", "codex", "c2", false).unwrap();
+        lab.owner.add(&Scope::All, "THREE").unwrap();
+        let start = lab.all();
+        let run = lab.run();
+        let (one, w, o, t) = (of(&run, "ONE"), of(&run, "FROMWEB"), of(&run, "OWNWORDS"), of(&run, "THREE"));
+        let (c, d) = (vec![one.clone(), w.clone()], vec![o.clone(), t.clone()]);
+        let links = Links::default();
+        let reply = json!({ "links": [link("conflict", &[&c[0], &c[1]], None), link("duplicate", &[&d[0], &d[1]], Some("a draft"))] }).to_string();
+        let at = links.run(&lab.stores(), "codex", |_| Ok(reply)).unwrap().result.unwrap().at;
+        let go = |k, r: &[String], act| links.change(links.leaves(), &lab.stores(), "codex", at, k, r, act).map(|v| v.undo.unwrap());
+        let line = go(Kind::Conflict, &c, Act::Delete { item: w.clone(), confirmed: true, loses: None });
+        assert!(line.is_err(), "a conflict of one scope offers no Delete");
+        let line = go(Kind::Conflict, &c, Act::Keep { item: one.clone(), confirmed: false }).unwrap();
+        assert_eq!((line.did, line.pin_left), (Did::Deleted, false));
+        // the draft as it was: the model's, tagged; two memories into one
+        let line = go(Kind::Duplicate, &d, Act::Save { bot: None, text: "  a draft ".into() }).unwrap();
+        assert_eq!(line.did, Did::Merged);
+        let saved = lab.all().1.into_iter().find(|n| n.text == "a draft").unwrap();
+        let by = saved.by.unwrap();
+        assert!(by.outside && by.chat_id == CHAT_ID);
+        assert_eq!((lab.all().0.len(), lab.all().1.len()), (1, 1));
+        // newest first
+        links.undo(&lab.stores(), "codex").unwrap();
+        assert_eq!((lab.all().0.len(), lab.all().1.len()), (2, 1));
+        let last = links.undo(&lab.stores(), "codex").unwrap();
+        assert!(last.undo.is_none());
+        assert_eq!(lab.all(), start);
+        // words the owner changed are the owner's
+        go(Kind::Duplicate, &d, Act::Save { bot: None, text: "a draft, mine".into() }).unwrap();
+        assert!(lab.all().0.iter().any(|n| n.text == "a draft, mine"));
+    }
+
+    #[test]
+    fn two_clicks_at_once_and_what_only_reads_writes_nothing() {
+        let mut lab = Lab::new();
+        let run = four(&mut lab);
+        let refs = vec![of(&run, "ONE"), of(&run, "TWO")];
+        let links = Links::default();
+        let reply = json!({ "links": [link("conflict", &[&refs[0], &refs[1]], None)] }).to_string();
+        let files = tree(&lab.dir);
+        let at = links.run(&lab.stores(), "codex", |_| Ok(reply)).unwrap().result.unwrap().at;
+        links.view(&lab.stores(), "codex");
+        assert!(links.change(links.leaves(), &lab.stores(), "codex", at, Kind::Conflict, &refs, Act::Add).is_err());
+        assert!(tree(&lab.dir) == files);
+        let (l, r, s) = (&links, &refs, lab.stores());
+        let s = &s;
+        let done: Vec<bool> = std::thread::scope(|scope| {
+            let h: Vec<_> = (0..2).map(|i| scope.spawn(move || l.change(l.leaves(), s, "codex", at, Kind::Conflict, r, Act::Keep { item: r[i].clone(), confirmed: false }).is_ok())).collect();
+            h.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        assert_eq!(done.iter().filter(|d| **d).count(), 1);
+        assert_eq!(lab.all().0.len(), 2);
+    }
+
+    fn set(lab: &Lab) { lab.access.save(&lab.dir).unwrap(); }
+
+    #[test]
+    fn own_memory_folder_rule_and_narrowed_chat() {
+        // a bot's own memory: only that bot counts
+        let mut lab = Lab::new();
+        let study = lab.study.clone();
+        let note = lab.note("Plan", "NOTE", &[&study]);
+        lab.owner.add(&Scope::Bot(study.clone()), "MINE").unwrap();
+        for t in ["ONE", "TWO"] { lab.owner.add(&Scope::All, t).unwrap(); }
+        let run = lab.run();
+        let refs = vec![of(&run, "MINE"), of(&run, "NOTE")];
+        let reply = json!({ "links": [link("duplicate", &[&refs[0], &refs[1]], None)] }).to_string();
+        let links = Links::default();
+        let seen = links.run(&lab.stores(), "codex", |_| Ok(reply.clone())).unwrap().result.unwrap();
+        assert!(seen.cards[0].offers.loses.is_none() && seen.cards[0].offers.confirm.is_empty());
+        let del = |lab: &Lab, confirmed| links.change(links.leaves(), &lab.stores(), "codex", seen.at, Kind::Duplicate, &refs, Act::Delete { item: refs[0].clone(), confirmed, loses: None }).map(|_| ()).map_err(|e| e.kind);
+        // a chat narrowed without the note, made after the card was shown
+        lab.access.chat_narrow.insert("some-chat".into(), vec![]);
+        set(&lab);
+        let l = links.view(&lab.stores(), "codex").result.unwrap().cards[0].offers.loses.clone().unwrap();
+        assert!(l.limited && l.bots.is_empty());
+        assert_eq!(del(&lab, false), Err("links_confirm"));
+        // narrowed with the note in it: the note's own access changed since the run, so the click is refused
+        lab.access.chat_narrow.insert("some-chat".into(), vec![note.clone()]);
+        set(&lab);
+        assert_eq!(del(&lab, true), Err("links_changed"));
+    }
+
+    #[test]
+    fn folder_rule_taken_away_while_asked() {
+        let mut lab = Lab::new();
+        let agents = ["default".to_owned(), lab.study.clone(), lab.other.clone()];
+        let id = lab.vault.create("Work", "Plan", &[], "NOTE").unwrap().id;
+        for a in &agents { lab.access.rules.push(Rule { subject: format!("agent:{a}"), kind: RuleKind::Folder, target: "Work".into(), mode: Mode::Read, level: Level::Relevant }); }
+        lab.access.shared.insert(id);
+        set(&lab);
+        for t in ["ONE", "TWO", "THREE"] { lab.owner.add(&Scope::All, t).unwrap(); }
+        let run = lab.run();
+        let refs = vec![of(&run, "ONE"), of(&run, "NOTE")];
+        let reply = json!({ "links": [link("duplicate", &[&refs[0], &refs[1]], None)] }).to_string();
+        let links = Links::default();
+        let seen = links.run(&lab.stores(), "codex", |_| Ok(reply.clone())).unwrap().result.unwrap();
+        assert!(seen.cards[0].offers.loses.is_none());
+        let del = |lab: &Lab, confirmed| links.change(links.leaves(), &lab.stores(), "codex", seen.at, Kind::Duplicate, &refs, Act::Delete { item: refs[0].clone(), confirmed, loses: None }).map(|_| ()).map_err(|e| e.kind);
+        let before = lab.all();
+        lab.access.rules.retain(|r| r.subject != format!("agent:{}", agents[2]));
+        set(&lab);
+        assert_eq!(del(&lab, false), Err("links_confirm"));
+        assert_eq!(lab.all(), before);
+        // access.json that can't be read: nothing goes, confirmed or not
+        fs::write(lab.dir.join("access.json"), "{").unwrap();
+        assert!(del(&lab, false).is_err() && del(&lab, true).is_err());
+        assert_eq!(lab.all(), before);
+        // the question named Otherbot; Studybot loses the note too before the yes
+        lab.access.rules.retain(|r| r.subject != format!("agent:{}", agents[1]));
+        set(&lab);
+        // yes to the question as it was, one bot short
+        let shown = Some(Loses { bots: vec!["Otherbot".into()], limited: false });
+        let yes = links.change(links.leaves(), &lab.stores(), "codex", seen.at, Kind::Duplicate, &refs, Act::Delete { item: refs[0].clone(), confirmed: true, loses: shown });
+        assert_eq!(yes.unwrap_err().kind, "links_confirm");
+        assert_eq!(lab.all(), before);
+    }
+
+    #[test]
+    fn leaving_never_waits_and_leaves_nothing() {
+        let mut lab = Lab::new();
+        let run = four(&mut lab);
+        let refs = vec![of(&run, "ONE"), of(&run, "TWO")];
+        let links = Links::default();
+        let reply = json!({ "links": [link("conflict", &[&refs[0], &refs[1]], None)] }).to_string();
+        let at = links.run(&lab.stores(), "codex", |_| Ok(reply)).unwrap().result.unwrap().at;
+        let since = links.leaves();
+        let (l, s, r) = (&links, lab.stores(), &refs);
+        let s = &s;
+        std::thread::scope(|scope| {
+            let h = scope.spawn(move || l.change(since, s, "codex", at, Kind::Conflict, r, Act::Keep { item: r[0].clone(), confirmed: false }).is_ok());
+            links.leave();
+            assert!(h.join().unwrap());
+        });
+        assert!(links.view(&lab.stores(), "codex").undo.is_none());
+        assert_eq!(lab.all().0.len(), 2);
+    }
 }

@@ -5,7 +5,10 @@ Status: building; screen pictures approved by the owner 2026-12-24 · Owner: Dev
 The owner can press one button, see which memories and notes say the same thing, disagree or are out of date,
 and fix a memory or a note with changes that can be undone. The model only suggests. The owner decides.
 
-Design: direction B (cards with a small map), `docs/design/S34-graph/spec.md` on `uxui/s34-graph-mocks` @ 485c6054.
+Design: the map, option A of `docs/design/S34-links-v2/` on `uxui/s34-links-v2` @ 0abd798b, chosen by the owner
+2026-12-24. It replaces direction B (cards with a small map, `docs/design/S34-graph/spec.md` on `uxui/s34-graph-mocks`
+@ 485c6054), whose wording and states still hold where the new design says nothing. A "card" below is one suggestion,
+opened from its label on the map.
 Where they differ, this story wins on what is written and who can read it.
 Code references below are to `src-tauri/src/` on main @ 7e38dbc5.
 
@@ -290,5 +293,6 @@ Each uses the owner's usage limit; the team lead says go before each. Sample dat
 - 2026-12-23: after Security's review, a suggested text is treated as coming from everything sent in the run.
 - 2026-12-23: owner decided the five questions; notes can be deleted and merged, with the rules in "Changing notes".
 - 2026-12-23: four points settled with the design: × replaces "Keep both", keeping one note leaves its access, changed cards, what "Edit…" keeps.
+- 2026-12-24: the owner chose the map look: every item is on the map in words, a suggestion opens from the label on its thread.
 - [ ] L15 No card deletes an All chats memory while it also shows a bot's, and the two are never merged; the command refuses it too.
 - [ ] L16 A change that asks first writes nothing without the confirmation, and checks both memories again after it.

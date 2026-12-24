@@ -27,7 +27,6 @@ export function LinksScreen({ api, shelf, bots, onOpenNote, ...page }: {
 }) {
   const [, redraw] = useReducer((n: number) => n + 1, 0);
   const [filter, setFilter] = useState<LinkFilter>({ bot: null, scope: "both" });
-  const [group, setGroup] = useState<string | null>(null);
 
   const set = (next: Partial<LinksShelf>) => { Object.assign(shelf, next); shelf.changed?.(); };
   const load = () => {
@@ -44,7 +43,8 @@ export function LinksScreen({ api, shelf, bots, onOpenNote, ...page }: {
     set({ running: true, error: undefined });
     api.invoke<LinksData>("links_run").then(
       (data) => { shelf.asked++; set({ data, running: false, dismissed: new Set() }); },
-      (e) => set({ running: false, error: kindOf(e) === "links_cancelled" ? undefined : { at: Date.now(), kind: kindOf(e) } }),
+      // what is there to read may be why it failed: the numbers beside the button are read again
+      (e) => { set({ running: false, error: kindOf(e) === "links_cancelled" ? undefined : { at: Date.now(), kind: kindOf(e) } }); load(); },
     );
   };
   useEffect(() => {
@@ -54,14 +54,13 @@ export function LinksScreen({ api, shelf, bots, onOpenNote, ...page }: {
   }, [shelf]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const { data, running, error } = shelf;
-  const look = data ? view(data, { running, error, dismissed: shelf.dismissed, filter, group }, bots) : error && { error: { when: "", reason: "" } };
+  const look = data ? view(data, { running, error, dismissed: shelf.dismissed, filter }, bots) : error && { error: { when: "", reason: "" } };
   return (
     <LinksPage {...page} {...look}
       onFind={data ? find : undefined}
       onCancel={() => void api.invoke("links_cancel").catch(() => {})}
       onRetry={data ? find : () => { set({ error: undefined }); load(); }}
       onFilter={setFilter}
-      onGroup={setGroup}
       onDismiss={(id) => set({ dismissed: new Set(shelf.dismissed).add(id) })}
       onOpenNote={(ref) => {
         const item = data && basis(data, running).find((i) => i.ref === ref);

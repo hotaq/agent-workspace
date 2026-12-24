@@ -1,4 +1,5 @@
 // S34 PR 3: the Links page's states, what may be pressed, and where the focus goes. Made-up items; no logic behind it.
+// Where the threads run is layout.test.ts and e2e: this DOM has no sizes.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -21,10 +22,10 @@ const LINKS: ItemLink[] = [
   { id: "con", kind: "conflict", refs: ["i2", "i3"], why: "They disagree." },
   { id: "rel", kind: "related", refs: ["i1", "i3"] },
 ];
-const SPOTS = { i1: [20, 20], i2: [80, 20], i3: [20, 80], i4: [80, 80], idea: [50, 90] } as const;
 const RUN = { engine: "Codex", counts: { memories: 2, notes: 2, reads: 4 }, onFind: () => {} } as const;
 const LAST = { when: "today 9:42" };
-const FULL: LinksLookProps = { ...RUN, items: ITEMS, links: LINKS, spots: SPOTS, last: LAST };
+const FULL: LinksLookProps = { ...RUN, items: ITEMS, links: LINKS, last: LAST };
+const chip = (id: string) => $(`[data-chip="${id}"]`)!;
 
 let root: Root;
 let host: HTMLDivElement;
@@ -42,7 +43,7 @@ describe("states", () => {
   });
   test("under 4 items Find links is off and says why", async () => {
     await show({ ...RUN, counts: { memories: 2, notes: 1, reads: 3 } });
-    expect($<HTMLButtonElement>(".lk-run .act")!.disabled).toBe(true);
+    expect($<HTMLButtonElement>(".lk-run .lk-find")!.disabled).toBe(true);
     expect($(".lk-meta")!.textContent).toBe("Needs at least 4 itemsYou have 2 memories and 1 note.");
     expect($(".lk-say h3")!.textContent).toBe("Too few items to link");
   });
@@ -62,24 +63,24 @@ describe("states", () => {
   test("a run shows the map without links, and Cancel; a second press of Find links does nothing", async () => {
     const onFind = vi.fn(), onCancel = vi.fn();
     await show({ ...FULL, running: true, onFind, onCancel });
-    expect($$(".lk-card, .lk-map line")).toEqual([]);
-    expect($$(".lk-node")).toHaveLength(4);
+    expect($$(".lk-chip, .lk-slip, .lk-threads path")).toEqual([]);
+    expect($$(".lk-it")).toHaveLength(4);
     expect($("[role=status]")!.textContent).toBe("Codex is reading 4 items.");
-    await click($(".lk-run .act"));
+    await click($(".lk-run .lk-find"));
     expect(onFind).not.toHaveBeenCalled();
-    await click($(".lk-run .quiet"));
+    await click($(".lk-run .quiet:not(.lk-find)"));
     expect(onCancel).toHaveBeenCalledOnce();
-    expect(document.activeElement).toBe($(".lk-run .act")); // Cancel goes away with the run
+    expect(document.activeElement).toBe($(".lk-run .lk-find")); // Cancel goes away with the run
   });
   test("a failed run says why and keeps the cards of the last good one", async () => {
     const error = { when: "10:05", reason: "The request timed out." };
     await show({ ...FULL, error });
     expect($("[role=alert]")!.textContent).toContain("Codex didn’t finish. The request timed out.Nothing was changed. The suggestions below are from the last run.");
     expect($(".lk-meta")!.textContent).toContain("Last run failed 10:05 · last good run 9:42");
-    expect($$(".lk-card")).toHaveLength(4);
+    expect($$(".lk-chip")).toHaveLength(4);
     await show({ ...RUN, error });
     expect($("[role=alert] span")!.textContent).toBe("Nothing was changed.");
-    expect($$(".lk-card")).toEqual([]);
+    expect($$(".lk-chip")).toEqual([]);
   });
   test("left out memories name the other engine", async () => {
     await show({ ...FULL, leftOut: 1 });
@@ -87,73 +88,83 @@ describe("states", () => {
     await show({ ...FULL, leftOut: 3, engine: "Claude" });
     expect($(".lk-meta")!.textContent).toContain("3 memories were left out. Their bots use Codex, so Claude doesn’t get them.");
   });
-  test("a big set: one card of each type until Show more, groups on the map, one opens", async () => {
-    const onGroup = vi.fn();
-    const links = [...LINKS, { ...LINKS[1], id: "dup2" }, { ...LINKS[1], id: "dup3" }];
-    const big = { ...FULL, links, groups: [{ id: "g", name: "Study", count: 60, at: [50, 50] as const }], unlinked: 9, onGroup };
-    await show(big);
-    expect($$(".lk-card")).toHaveLength(4);
-    expect($$(".lk-node")).toEqual([]);
-    await click($(".lk-more"));
-    expect($$(".lk-card")).toHaveLength(6);
-    expect(document.activeElement!.id).toBe("link-dup2");
-    $("[data-group]")!.focus();
-    await click($("[data-group]"));
-    expect(onGroup).toHaveBeenCalledWith("g");
-    await show({ ...big, group: "g" });
-    expect($$(".lk-node")).toHaveLength(5);
-    expect(document.activeElement).toBe($(".lk-all"));
-    await click($(".lk-all"));
-    expect(onGroup).toHaveBeenLastCalledWith(null);
+  test("suggestions that went because items changed are not \"nothing found\"", async () => {
+    await show({ ...RUN, items: ITEMS, links: [], last: { ...LAST, items: 6 }, changed: true });
+    expect($(".lk-say h3")!.textContent).toBe("Your items changed");
+    expect($("[role=status]")!.textContent).toBe("Your items changed");
+    expect(host.textContent).not.toContain("No links found");
   });
 });
 
-describe("cards and map", () => {
-  test("conflicts come first; a card says who reads each item, and what was cut", async () => {
+describe("the map", () => {
+  test("three columns by who can read, every item with its words", async () => {
     await show(FULL);
-    expect($$(".lk-card h3").map((h) => h.textContent)).toEqual(["Conflict", "Duplicate", "Stale", "Idea"]);
-    expect($$("#link-dup .lk-kind").map((k) => k.textContent)).toEqual(["Memory·Code reviewPinned", "Memory·All chatsfrom file or web"]);
-    expect($("#link-con .lk-len")!.textContent).toBe("Codex read the first 1,000 of 1,475 characters.");
-    expect($("#link-old .lk-why")!.textContent).toBe("The note is newer. The memory may be out of date.");
-    expect($("#link-idea header span")!.textContent).toBe("Draft from 2 notes in Study");
+    expect($$(".lk-col h3").map((h) => h.textContent)).toEqual(["All chats", "Code review", "Draft", "Notes · Study"]);
+    expect($$(".lk-it").map((i) => i.textContent)).toEqual(["Always run the tests.", "Run the tests first.", "A new memory.", "Plan", "Papers"]);
+    expect($('[data-ref="i2"] [role=img]')!.getAttribute("aria-label")).toBe("Memory, from file or web");
+  });
+  test("every suggestion has a label on its thread that names it and both items; a related link has none", async () => {
+    await show(FULL);
+    expect($$(".lk-chip").map((c) => c.textContent)).toEqual(["Idea", "Duplicate", "Stale", "Conflict"]);
+    expect(chip("dup").getAttribute("aria-label")).toBe("Duplicate: Run the tests first. · Always run the tests.");
+    expect($$('.lk-threads path[data-link="rel"]')).toHaveLength(1);
+    expect($$('.lk-threads path[data-link="idea"]')).toHaveLength(2);
+  });
+  test("a label opens the pair with both full texts; Escape closes it and the focus goes back", async () => {
+    await show(FULL);
+    await click(chip("dup"));
+    expect($$(".lk-slip .lk-full").map((p) => p.textContent)).toEqual(["Run the tests first.", "Always run the tests."]);
+    expect($$(".lk-slip .lk-kind").map((k) => k.textContent)).toEqual(["Memory·Code reviewPinned", "Memory·All chatsfrom file or web"]);
+    expect(document.activeElement).toBe($(".lk-slip"));
+    expect($$(".lk-chip")).toEqual([]);
+    await key($(".lk-slip")!, { key: "Escape" });
+    expect($(".lk-slip")).toBeNull();
+    expect(document.activeElement).toBe(chip("dup"));
+  });
+  test("a pair says what was cut and why; an idea says what its draft came from", async () => {
+    await show(FULL);
+    await click(chip("con"));
+    expect($(".lk-slip .lk-len")!.textContent).toBe("Codex read the first 1,000 of 1,475 characters.");
+    await click($(".lk-map")); // a click outside closes it
+    await click(chip("old"));
+    expect($(".lk-slip .lk-why")!.textContent).toBe("The note is newer. The memory may be out of date.");
+    await click($(".lk-map"));
+    await click(chip("idea"));
+    expect($(".lk-slip .lk-hd span")!.textContent).toBe("Draft from 2 notes in Study");
+    expect($$(".lk-slip .lk-full").at(-1)!.textContent).toBe("A new memory.");
   });
   test("a button is there only when it does something", async () => {
     await show(FULL);
-    expect($$(".lk-card button")).toEqual([]);
+    await click(chip("con"));
+    expect($$(".lk-slip button")).toEqual([]);
     const onOpenNote = vi.fn();
     await show({ ...FULL, onOpenNote, onDismiss: () => {} });
-    expect($$(".lk-card .act").map((b) => b.getAttribute("aria-label"))).toEqual(["Open note: Plan", "Open note: Papers"]);
-    await click($(".lk-card .act"));
+    expect($$(".lk-slip button").map((b) => b.getAttribute("aria-label"))).toEqual(["Dismiss conflict, keep both", "Open note: Plan"]);
+    await click($(".lk-slip .act"));
     expect(onOpenNote).toHaveBeenCalledWith("i3");
   });
-  test("× dismisses one card and the focus goes to the next ×", async () => {
+  test("× dismisses the pair, and the focus goes to the open tab", async () => {
     const onDismiss = vi.fn();
     await show({ ...FULL, onDismiss });
-    await click($("#link-con .lk-x"));
+    await click(chip("con"));
+    await click($(".lk-slip .lk-x"));
     expect(onDismiss).toHaveBeenCalledWith("con");
-    expect(document.activeElement).toBe($("#link-dup .lk-x"));
+    expect($(".lk-slip")).toBeNull();
+    expect(document.activeElement).toBe($("[role=tab][aria-selected=true]"));
   });
-  test("the picked card is lit on the map; a dot picks its card and gives it the focus", async () => {
-    await show(FULL);
-    const lit = () => $$(".lk-node[data-lit]").map((n) => n.title);
-    expect(lit()).toEqual(["Always run the tests.", "Plan"]);
-    await click($("#link-idea"));
-    expect(lit()).toEqual(["Plan", "Papers", "A new memory."]);
-    await click($(".lk-node[title='Run the tests first.']"));
-    expect($(".lk-card[data-picked]")!.id).toBe("link-dup");
-    expect(document.activeElement!.id).toBe("link-dup");
-  });
-  test("type tabs filter, and the arrow keys move between them", async () => {
+  test("type tabs filter the threads, keep every item, and the arrow keys move between them", async () => {
     await show(FULL);
     const tabs = $$("[aria-label=Type] [role=tab]");
     expect(tabs.map((t) => t.textContent)).toEqual(["All4", "Conflict1", "Duplicate1", "Stale1", "Ideas1"]);
     await key(tabs[0], { key: "ArrowLeft" });
     expect(document.activeElement).toBe(tabs[4]);
-    expect($$(".lk-card").map((c) => c.id)).toEqual(["link-idea"]);
+    expect($$(".lk-chip").map((c) => c.textContent)).toEqual(["Idea"]);
+    expect($$(".lk-it")).toHaveLength(5);
   });
   test("text from an item is text, never markup", async () => {
     await show({ ...FULL, items: { ...ITEMS, i1: { ...ITEMS.i1, text: "<img src=x onerror=alert(1)>" } } });
-    expect($("#link-dup p")!.textContent).toBe("<img src=x onerror=alert(1)>");
+    await click(chip("dup"));
+    expect($(".lk-slip .lk-full")!.textContent).toBe("<img src=x onerror=alert(1)>");
     expect($("img")).toBeNull();
   });
 });

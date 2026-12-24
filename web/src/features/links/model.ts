@@ -1,8 +1,7 @@
 // S34: what Rust answers (`links/mod.rs`) turned into what LinksLook shows. Pure: no IPC, no state.
 import { L } from "../../copy/links.ts";
 import type { BotColour } from "../bots/BotAvatar.tsx";
-import { groupLayout, layout } from "./layout.ts";
-import type { ItemLink, LinkBot, LinkFilter, LinkGroup, LinkItem, LinkKind, LinksLookProps, Where } from "./LinksLook.tsx";
+import type { ItemLink, LinkBot, LinkFilter, LinkItem, LinkKind, LinksLookProps, Where } from "./LinksLook.tsx";
 
 export type Scope = "all" | { bot: string } | { folder: string };
 export type RunItem =
@@ -17,8 +16,6 @@ export type BotName = { id: string; name: string; role: string; color: number };
 
 /** The characters of a note one run reads (`NOTE_HEAD`) */
 const NOTE_HEAD = 1000;
-/** A run reads at most this many items: from there the map shows groups */
-export const BIG = 200;
 
 function toItem(i: RunItem, bots: Map<string, LinkBot>): LinkItem {
   if (i.kind === "note") {
@@ -34,19 +31,13 @@ function toItem(i: RunItem, bots: Map<string, LinkBot>): LinkItem {
 export const toLinks = (cards: RunCard[]): ItemLink[] =>
   cards.map((c) => ({ id: `${c.kind}:${[...c.refs].sort().join(",")}`, kind: c.kind, refs: c.refs, why: c.why || undefined, draft: c.draft }));
 
-/** Where an item is: the groups of a big set. Named by Thoth, never by the model. */
-function place(i: LinkItem): { id: string; name: string } {
-  if (i.where === "all") return { id: "all", name: L.allChats };
-  return "bot" in i.where ? { id: `bot:${i.where.bot.id}`, name: i.where.bot.name } : { id: `folder:${i.where.folder}`, name: i.where.folder };
-}
-
 export function when(at: number, now = Date.now()): string {
   const d = new Date(at);
   const day = d.toDateString() === new Date(now).toDateString() ? "today" : d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
   return `${day} ${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
-export type Ui = { running: boolean; error?: { at: number; kind: string }; dismissed: ReadonlySet<string>; filter: LinkFilter; group: string | null };
+export type Ui = { running: boolean; error?: { at: number; kind: string }; dismissed: ReadonlySet<string>; filter: LinkFilter };
 
 /** What is on screen: while a run reads, what it reads; after it, what the last run read */
 export const basis = (data: LinksData, running: boolean) => (running || !data.result ? data.items : data.result.items);
@@ -66,42 +57,12 @@ export function view(data: LinksData, ui: Ui, botList: BotName[]): LinksLookProp
     return !!i && (scope === "both" || i.kind === scope) && (bot === null || (typeof i.where === "object" && "bot" in i.where && i.where.bot.id === bot));
   };
   const filtered = bot !== null || scope !== "both";
-  let links = filtered ? kept.filter((l) => l.refs.some(fits)) : kept;
-
-  const big = shown.length >= BIG;
-  let groups: LinkGroup[] | undefined;
-  let groupLinks: [string, string][] | undefined;
-  let height = 0;
-  const of = (ref: string) => place(items[ref]).id;
-  const group = big && !ui.running ? ui.group : null;
-  if (big) {
-    const counts = new Map<string, { name: string; count: number }>();
-    for (const i of Object.values(items)) {
-      const p = place(i);
-      counts.set(p.id, { name: p.name, count: (counts.get(p.id)?.count ?? 0) + 1 });
-    }
-    const spot = groupLayout(counts.size);
-    groups = [...counts].sort(([a, x], [b, y]) => y.count - x.count || a.localeCompare(b)).map(([id, g], n) => ({ id, ...g, at: spot.at[n] }));
-    height = spot.height;
-    const pairs = new Map<string, [string, string]>();
-    for (const l of links) {
-      const [first, ...rest] = [...new Set(l.refs.map(of))].sort();
-      for (const other of rest) pairs.set(`${first}\n${other}`, [first, other]);
-    }
-    groupLinks = [...pairs.values()];
-  }
-  // an open group keeps every link that touches it, with the other end: a link across two places is not lost
-  if (group !== null) links = links.filter((l) => l.refs.some((r) => of(r) === group));
-
-  const linked = new Set(links.flatMap((l) => l.refs));
-  const unlinked = Object.keys(items).filter((r) => !linked.has(r) && (group === null || of(r) === group)).length;
-  let spots: LinksLookProps["spots"] = {};
-  if (!big || group !== null) {
-    // a run has no lines and no words yet: the dots sit close
-    const map = ui.running ? layout([], Object.keys(items), 8, 40) : layout(links);
-    spots = map.spots;
-    height = map.height;
-  }
+  const links = filtered ? kept.filter((l) => l.refs.some(fits)) : kept;
+  // filtered: what fits, and the other end of its links
+  const ends = new Set(links.flatMap((l) => l.refs));
+  const onMap = filtered ? Object.fromEntries(Object.entries(items).filter(([ref]) => fits(ref) || ends.has(ref))) : items;
+  // the run's suggestions went with the items that changed or were deleted since: that is not "nothing found"
+  const changed = !ui.running && !!result && result.items.length < result.read && !result.cards.some((c) => c.kind !== "related");
 
   const reads = data.items.length;
   const memories = data.items.filter((i) => i.kind === "memory").length;
@@ -114,14 +75,9 @@ export function view(data: LinksData, ui: Ui, botList: BotName[]): LinksLookProp
     running: ui.running,
     last: result ? { when: when(result.at), items: result.read, ...(result.over > 0 && { read: result.read, of: result.read + result.over }) } : undefined,
     error,
-    items,
+    items: onMap,
     links,
-    spots,
-    mapHeight: height,
-    groups,
-    groupLinks,
-    group,
-    unlinked: ui.running ? 0 : unlinked,
+    changed,
     dismissed: all.length - kept.length,
     // only the bots that have a memory here: no choice that shows nothing
     bots: [...bots.values()].filter((b) => Object.values(items).some((i) => typeof i.where === "object" && "bot" in i.where && i.where.bot.id === b.id)),

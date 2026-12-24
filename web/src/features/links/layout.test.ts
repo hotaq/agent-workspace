@@ -1,137 +1,83 @@
-// S34: the map's places, checked against the room a dot and its words take (links.css: 96 px + 4 px a side, 3 lines
-// under the dot) on the two map widths: 340 px beside the cards at 1200, 388 px at 420. e2e/links.e2e.ts checks the
-// same in a real engine with Thai and English words.
+// S34: the map's order and threads. Made-up items.
 import { describe, expect, test } from "vitest";
-import type { ItemLink } from "./LinksLook.tsx";
-import { type At, COLS, GROUP_CLEAR, GROUP_COLS, GROUP_ROW, groupLayout, layout, ROW, route } from "./layout.ts";
+import { type Anchor, columns, slipAt, threads } from "./layout.ts";
+import type { ItemLink, LinkItem } from "./LinksLook.tsx";
 
-/** A deterministic set: 30 links, the most a run may return, over 200 items */
-const LINKS: ItemLink[] = Array.from({ length: 30 }, (_, n) => {
-  const ref = (k: number) => `i${((n * 37 + k * 71) % 200) + 1}`;
-  return n % 7 === 0 ? { id: `idea${n}`, kind: "idea", refs: [ref(0), ref(1), ref(2)] } : { id: `l${n}`, kind: n % 2 ? "conflict" : "duplicate", refs: n % 5 === 0 ? ["i1", ref(1)] : [ref(0), ref(1)] };
-});
-const ALL = Array.from({ length: 200 }, (_, n) => `i${n + 1}`);
+const bot = (id: string, name: string) => ({ bot: { id, name, role: "General", colour: 8 as const } });
+const item = (ref: string, where: LinkItem["where"]): LinkItem => ({ ref, kind: typeof where === "object" && "folder" in where ? "note" : "memory", where, text: ref });
 
-const boxes = (width: number, map: ReturnType<typeof layout>) =>
-  Object.fromEntries(Object.entries(map.spots).map(([id, [x, y]]) => {
-    const cx = (x / 100) * width, cy = (y / 100) * map.height;
-    return [id, { cx, cy, left: cx - 52, right: cx + 52, top: cy + 10, bottom: cy + 58 }];
-  }));
-
-describe.each([340, 388])("a %i px map", (width) => {
-  const map = layout(LINKS);
-  const at = boxes(width, map);
-  const all = Object.values(at);
-
-  test("no two dots' words meet, and all stay inside the map", () => {
-    for (const [n, a] of all.entries()) {
-      expect(a.left >= 0 && a.right <= width && a.bottom <= map.height).toBe(true);
-      for (const b of all.slice(n + 1)) expect(a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top).toBe(true);
-    }
+describe("columns", () => {
+  const items = [
+    item("i1", { folder: "Work" }), item("i2", bot("trip", "Trip planner")), item("i3", "all"), item("i4", bot("gone", "Unknown bot")),
+    item("i5", { folder: "Study" }), item("i6", bot("review", "Code review")), item("i7", "all"), item("i8", { folder: "Work" }),
+  ];
+  test("by who can read: All chats, bots in the bot list's order, folders by name; items in the order they came", () => {
+    const [all, bots, folders] = columns(items, ["review", "trip"]);
+    expect(all).toEqual([{ id: "all", name: "All chats", refs: ["i3", "i7"] }]);
+    expect(bots.map((g) => [g.name, g.refs])).toEqual([["Code review", ["i6"]], ["Trip planner", ["i2"]], ["Unknown bot", ["i4"]]]);
+    expect(folders.map((g) => [g.name, g.refs])).toEqual([["Notes · Study", ["i5"]], ["Notes · Work", ["i1", "i8"]]]);
   });
-  test("words never cover half of a line", () => {
-    for (const l of LINKS) {
-      const ends = l.kind === "idea" ? l.refs.map((r) => [r, l.id]) : [l.refs];
-      for (const [from, to] of ends) {
-        const others = Object.keys(map.spots).filter((i) => i !== from && i !== to).map((i) => map.spots[i]);
-        // the whole line, however many pieces: its first piece is under its own dot's words
-        const line = route(map.spots[from], map.spots[to], others, map.height).map(([x, y]) => [(x / 100) * width, (y / 100) * map.height]);
-        let covered = 0, sampled = 0;
-        for (let n = 1; n < line.length; n++) {
-          const [ax, ay] = line[n - 1], [bx, by] = line[n];
-          const steps = Math.ceil(Math.hypot(bx - ax, by - ay) / 2);
-          for (let k = 0; k < steps; k++, sampled++) {
-            const x = ax + ((bx - ax) * k) / steps, y = ay + ((by - ay) * k) / steps;
-            if (all.some((box) => x > box.left && x < box.right && y > box.top && y < box.bottom)) covered++;
-          }
-        }
-        expect(covered / sampled).toBeLessThan(0.5);
-      }
-    }
+  test("a column with nothing is empty", () => {
+    expect(columns([item("i1", "all")], [])).toEqual([[{ id: "all", name: "All chats", refs: ["i1"] }], [], []]);
   });
 });
 
-test("the same links give the same places; the two ends of a link stay in one row where they fit", () => {
-  expect(layout(LINKS)).toEqual(layout(structuredClone(LINKS)));
-  const { spots } = layout([{ id: "a", kind: "conflict", refs: ["i1", "i2"] }, { id: "b", kind: "conflict", refs: ["i3", "i4"] }]);
-  expect(spots.i1[1]).toBe(spots.i2[1]);
-  expect(spots.i3[1]).toBe(spots.i4[1]);
-  expect(spots.i3[1]).toBeGreaterThan(spots.i1[1]);
+const at = (col: number, y: number): Anchor => ({ l: 100 + col * 300, r: 250 + col * 300, y, col });
+const AT: Record<string, Anchor> = { a: at(0, 40), b: at(0, 120), c: at(0, 60), d: at(0, 140), e: at(1, 40), f: at(2, 40), draft: at(1, 200) };
+const link = (kind: ItemLink["kind"], id: string, ...refs: string[]): ItemLink => ({ id, kind, refs });
+const numbers = (d: string) => d.match(/-?[\d.]+/g)!.map(Number);
+
+describe("threads", () => {
+  test("between columns: from the words of the left one to the mark of the right one, whichever is named first", () => {
+    const [one] = threads([link("conflict", "c", "e", "a")], AT, 900, false);
+    expect(numbers(one.d)).toEqual([250, 40, 332.5, 40, 317.5, 40, 400, 40]);
+    expect(one.chip).toEqual([360, 40]);
+  });
+  test("labels stay out of the words: before the right-hand mark between columns, and a long loop stays in the gutter", () => {
+    const [across] = threads([link("conflict", "c", "a", "far")], { ...AT, far: at(2, 2000) }, 900, false);
+    expect(across.chip![0]).toBe(660);
+    expect(across.chip![1]).toBeGreaterThan(1500);
+    expect(across.chip![1]).toBeLessThan(2000);
+    const [loop] = threads([link("conflict", "c", "e", "low")], { ...AT, low: at(1, 3000) }, 900, false);
+    expect(loop.chip![0]).toBe(346); // 400 - 72 * 3/4
+  });
+  test("in one column: a loop left of the marks; a second one there goes further out, and the labels stay apart", () => {
+    const [one, two] = threads([link("duplicate", "x", "a", "b"), link("duplicate", "y", "c", "d")], AT, 900, false);
+    expect(numbers(one.d)).toEqual([100, 40, 50, 40, 50, 120, 100, 120]);
+    expect(numbers(two.d)[2]).toBe(28);
+    expect(Math.abs(one.chip![0] - two.chip![0]) >= 72 || Math.abs(one.chip![1] - two.chip![1]) >= 26).toBe(true);
+    expect(one.chip![0]).toBeGreaterThanOrEqual(34);
+  });
+  test("no loop leaves the map on the left", () => {
+    const many = Array.from({ length: 8 }, (_, n) => link("duplicate", `d${n}`, "a", "b"));
+    for (const thread of threads(many, AT, 900, false)) expect(Math.min(...numbers(thread.d))).toBeGreaterThanOrEqual(0);
+  });
+  test("an idea: a thread from each item to its draft, one label", () => {
+    const out = threads([link("idea", "draft", "a", "e", "f")], AT, 900, false);
+    expect(out.map((t) => t.key)).toEqual(["draft a", "draft e", "draft f"]);
+    expect(out.filter((t) => t.chip)).toHaveLength(1);
+  });
+  test("a related link has no label, and on a narrow page no thread", () => {
+    const links = [link("related", "r", "a", "e"), link("conflict", "c", "a", "f")];
+    expect(threads(links, AT, 900, false).map((t) => !!t.chip)).toEqual([false, true]);
+    expect(threads(links, AT, 360, true).map((t) => t.id)).toEqual(["c"]);
+  });
+  test("narrow: between columns it goes round the right side, inside the map", () => {
+    const [one] = threads([link("stale", "s", "a", "f")], AT, 360, true);
+    expect(numbers(one.d)).toEqual([250, 40, 360, 40, 360, 40, 850, 40]);
+    expect(one.chip![0]).toBe(326);
+  });
+  test("an end that is not on the map is left out, and the same input gives the same threads", () => {
+    const links = [link("conflict", "c", "a", "nowhere"), link("duplicate", "d", "a", "b")];
+    expect(threads(links, AT, 900, false).map((t) => t.id)).toEqual(["d"]);
+    expect(threads(links, AT, 900, false)).toEqual(threads(links, AT, 900, false));
+  });
 });
 
-test("200 items are placed quickly", () => {
-  const start = performance.now();
-  for (let n = 0; n < 100; n++) layout(LINKS, ALL);
-  const each = (performance.now() - start) / 100;
-  console.log(`layout of 200 items: ${each.toFixed(3)} ms`);
-  expect(Object.keys(layout(LINKS, ALL).spots).length).toBeGreaterThanOrEqual(200);
-  expect(each).toBeLessThan(20);
-});
-
-test("groups sit in 2 columns, the largest circle (144 px) inside its row", () => {
-  const { at, height } = groupLayout(5);
-  expect(height).toBe(3 * 152);
-  expect(new Set(at.map(([x]) => x))).toEqual(new Set([25, 75]));
-  expect((at[2][1] - at[0][1]) * height / 100).toBeCloseTo(152);
-});
-
-/** Sets of 4 to 30 links over pools of 8 to 200 items, the same on every run */
-const sets = () => {
-  let seed = 7;
-  const random = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
-  return [8, 15, 30, 60, 200].flatMap((pool) => Array.from({ length: 300 }, () => Array.from({ length: 4 + Math.floor(random() * 27) }, (_, n): ItemLink => {
-    const kind = random() < 0.15 ? "idea" : "conflict";
-    const refs = new Set<string>();
-    for (const most = kind === "idea" ? 2 + Math.floor(random() * 4) : 2; refs.size < most;) refs.add(`i${Math.floor(random() * pool)}`);
-    return { id: `x${n}`, kind, refs: [...refs] };
-  })));
-};
-/** px from `p` to the piece a-b */
-const from = (p: number[], a: number[], b: number[]) => {
-  const dx = b[0] - a[0], dy = b[1] - a[1];
-  const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy || 1)));
-  return Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy);
-};
-
-test("no line passes a dot that is not its end, on either map width or a wider one", () => {
-  let rounds = 0, nearest = Infinity, level = Infinity;
-  for (const links of [LINKS, ...sets()]) {
-    const { spots, height } = layout(links);
-    for (const l of links) {
-      for (const [a, b] of l.kind === "idea" ? l.refs.map((r) => [r, l.id]) : [l.refs]) {
-        const others = Object.keys(spots).filter((i) => i !== a && i !== b).map((i) => spots[i]);
-        const at = route(spots[a], spots[b], others, height);
-        if (at.length > 2) rounds++;
-        for (const [width, least] of [[340, 360], [388, 640], [700, 640]]) {
-          const px = ([x, y]: At) => [(x * width) / 100, (y * Math.max(least, height)) / 100];
-          for (const other of others) for (let k = 1; k < at.length; k++) nearest = Math.min(nearest, from(px(other), px(at[k - 1]), px(at[k])));
-        }
-        expect(at.every(([x, y]) => x >= 0 && x <= 100 && y >= 0 && y <= 100)).toBe(true);
-        level = Math.min(level, at.length);
-      }
-    }
-  }
-  expect(rounds).toBeGreaterThan(100);
-  expect(level).toBe(2); // most lines stay straight
-  expect(nearest).toBeGreaterThanOrEqual(14 - 1e-9);
-});
-
-test("no line between groups runs under another group", () => {
-  for (const count of [3, 4, 5, 6, 8, 12, 20]) {
-    const { at, height } = groupLayout(count);
-    const px = ([x, y]: At) => [(x * 340) / 100, (y * height) / 100];
-    for (let i = 0; i < count; i++) {
-      for (let j = i + 1; j < count; j++) {
-        const others = at.filter((_, k) => k !== i && k !== j);
-        const line = route(at[i], at[j], others, height, GROUP_COLS, GROUP_ROW, GROUP_CLEAR);
-        for (const other of others) for (let k = 1; k < line.length; k++) expect(from(px(other), px(line[k - 1]), px(line[k]))).toBeGreaterThanOrEqual(GROUP_CLEAR - 1e-9);
-      }
-    }
-  }
-});
-
-test("a line that goes round is the same every time", () => {
-  const { spots, height } = layout(LINKS);
-  const [a, b, ...others] = Object.values(spots);
-  expect(route(a, others[5], [b, ...others.slice(0, 5)], height, COLS, ROW)).toEqual(route(a, others[5], [b, ...others.slice(0, 5)], height));
+test("an opened pair is centred on its thread and stays inside the map", () => {
+  const slip = { width: 600, height: 300 }, map = { width: 900, height: 700 };
+  expect(slipAt([450, 350], slip, map)).toEqual({ left: 150, top: 200 });
+  expect(slipAt([40, 20], slip, map)).toEqual({ left: 0, top: 8 });
+  expect(slipAt([880, 690], slip, map)).toEqual({ left: 300, top: 392 });
+  expect(slipAt([200, 100], slip, { width: 360, height: 200 })).toEqual({ left: 0, top: 8 });
 });

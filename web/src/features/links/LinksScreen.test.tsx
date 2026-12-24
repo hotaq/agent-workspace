@@ -41,32 +41,41 @@ afterEach(async () => { await act(async () => root.unmount()); host.remove(); on
 test("a run goes on while the page is closed, and its cards are there on the way back", async () => {
   await open();
   await answer("links_view", BEFORE);
-  await click($(".lk-run .act"));
+  await click($(".lk-run .lk-find"));
   expect(asked.map((a) => a.cmd)).toEqual(["links_run"]);
   await act(async () => root.render(<div />));
   await answer("links_run", AFTER);
   await open();
-  expect($(".lk-card")!.textContent).toContain("They disagree.");
+  await click($(".lk-chip"));
+  expect($(".lk-slip")!.textContent).toContain("They disagree.");
   // an old view answering after a newer run never takes the result away
   await answer("links_view", AFTER);
-  await click($(".lk-card .lk-x"));
-  expect($(".lk-card")).toBeNull();
+  await click($(".lk-slip .lk-x"));
+  expect($(".lk-chip")).toBeNull();
   expect($(".lk-say h3")!.textContent).toBe("No suggestions left");
 });
 test("cancel is no error; a failure says why and Try again runs once more", async () => {
   await open();
   await answer("links_view", BEFORE);
-  await click($(".lk-run .act"));
-  await click($(".lk-run .quiet"));
+  await click($(".lk-run .lk-find"));
+  await click($(".lk-run .quiet:not(.lk-find)"));
   await answer("links_cancel", null);
   await answer("links_run", { kind: "links_cancelled", message: "cancelled" }, true);
   expect($("[role=alert]")).toBeNull();
-  await click($(".lk-run .act"));
+  await click($(".lk-run .lk-find"));
   await answer("links_run", { kind: "links_timeout", message: "secret words of a log" }, true);
   expect($("[role=alert]")!.textContent).toContain("The request timed out after 2 minutes.");
   expect(host.textContent).not.toContain("secret words");
   await click($("[role=alert] button"));
-  expect(asked.map((a) => a.cmd)).toEqual(["links_run"]);
+  expect(asked.map((a) => a.cmd).filter((c) => c !== "links_view")).toEqual(["links_run"]); // the views are the reads after each run
+});
+test("a run that fails reads again, so the count beside Find links is of now", async () => {
+  await open();
+  await answer("links_view", BEFORE);
+  await click($(".lk-run .lk-find"));
+  await answer("links_run", { kind: "links_few", message: "x" }, true);
+  await answer("links_view", { ...BEFORE, items: ITEMS.slice(0, 3) });
+  expect($(".lk-meta")!.textContent).toBe("Needs at least 4 itemsYou have 2 memories and 1 note.");
 });
 test("when nothing can be read the page says so and reads again on Try again", async () => {
   await open();
@@ -74,7 +83,8 @@ test("when nothing can be read the page says so and reads again on Try again", a
   expect($("[role=alert]")!.textContent).toContain("Couldn’t read your memories and notes.");
   await click($("[role=alert] button"));
   await answer("links_view", AFTER);
-  await click($(".lk-card .lk-acts button"));
+  await click($(".lk-chip"));
+  await click($(".lk-slip .lk-item .act"));
   expect(onOpenNote).toHaveBeenCalledWith("n-1");
 });
 test("a read that works ends the read's error, and a run's failure stays", async () => {
@@ -84,7 +94,7 @@ test("a read that works ends the read's error, and a run's failure stays", async
   await open();
   await answer("links_view", BEFORE);
   expect($("[role=alert]")).toBeNull();
-  await click($(".lk-run .act"));
+  await click($(".lk-run .lk-find"));
   await answer("links_run", { kind: "links_stopped", message: "x" }, true);
   await act(async () => root.render(<div />));
   await open();

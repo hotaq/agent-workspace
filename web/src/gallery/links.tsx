@@ -1,5 +1,5 @@
 // Dev-only page: every S34 PR 3 state on the real tokens.css + app.css. Sample data only (made-up bots, memories and notes).
-// `npx vite` → /links.html#results; states: results, map, few, zero, never, running, none, error, error-first, large, group, left-one,
+// `npx vite` → /links.html#results; states: results, few, zero, never, running, none, changed, error, error-first, large, left-one,
 // left-many, dismissed, nomatch, unread. The build only has index.html, so this never ships.
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -8,8 +8,7 @@ import "../styles/app.css";
 import { B } from "../copy/bots.ts";
 import { T } from "../copy/strings.ts";
 import { BackButton, BotList, type BotRowData, BotsTop } from "../features/bots/BotsLook.tsx";
-import { groupLayout, layout } from "../features/links/layout.ts";
-import type { ItemLink, LinkBot, LinkFilter, LinkGroup, LinkItem, LinksLookProps } from "../features/links/LinksLook.tsx";
+import type { ItemLink, LinkBot, LinkFilter, LinkItem, LinksLookProps } from "../features/links/LinksLook.tsx";
 import { LinksPage } from "../features/links/LinksPage.tsx";
 import { Glyph } from "../ui/icons.tsx";
 
@@ -61,61 +60,60 @@ const LINKS: ItemLink[] = [
   { id: "x1", kind: "idea", refs: ["i9", "i12"], draft: "Chapter 2 sources: Lee 2021 (120 people) and Ortiz 2023 (80) disagree on sample size." },
   ...([["i3", "i13"], ["i5", "i9"], ["i6", "i9"], ["i9", "i12"], ["i7", "i11"]] as const).map((refs, n): ItemLink => ({ id: `r${n}`, kind: "related", refs: [...refs] })),
 ];
-/** 200 read items, grouped by where they are; the numbers count what was read, not the 40 left out */
-const PLACES = ([["all", "All chats", 70], ["review", "Code review", 46], ["study", "Study", 52], ["work", "Work", 32]] as const);
-const GROUP_PLACES = groupLayout(PLACES.length);
-const GROUPS: LinkGroup[] = PLACES.map(([id, name, count], n) => ({ id, name, count, at: GROUP_PLACES.at[n] }));
-const GROUP_LINKS: [string, string][] = [["all", "review"], ["all", "work"], ["all", "study"]];
+/** 200 read items: the fifteen above and notes and memories in the three columns */
+const BIG: Record<string, LinkItem> = { ...ITEMS, ...Object.fromEntries(Array.from({ length: 185 }, (_, n) => {
+  const ref = `i${n + 16}`;
+  return [ref, n % 2 ? note(ref, n % 4 === 1 ? "Study" : "Work", `Note ${n + 16}`, "Sample text.") : memory(ref, n % 4 ? { bot: bot("review") } : "all", `Sample memory ${n + 16}.`)];
+})) };
 /** 200+ items: the same few cards again, as many as a run may return */
 const MANY: ItemLink[] = [
   ...(["conflict", "duplicate", "stale", "idea"] as const).flatMap((kind) => {
     const of = LINKS.filter((l) => l.kind === kind);
     return Array.from({ length: { conflict: 3, duplicate: 14, stale: 9, idea: 4 }[kind] }, (_, n) => ({ ...of[n % of.length], id: `${kind}${n}` }));
   }),
-  ...Array.from({ length: 120 }, (_, n): ItemLink => ({ id: `rel${n}`, kind: "related", refs: ["i5", "i9"] })),
+  ...Array.from({ length: 120 }, (_, n): ItemLink => ({ id: `rel${n}`, kind: "related", refs: [`i${16 + n}`, `i${17 + ((n * 7) % 180)}`] })),
 ];
-const IN_GROUP: Record<string, string[]> = { all: ["i1", "i2", "i6", "i8"], review: ["i3", "i4"], study: ["i9", "i12"], work: ["i10", "i13"] };
 
-const RUN = { engine: "Codex", counts: { memories: 8, notes: 7, reads: 15 }, bots: ROWS } as const;
+const RUN = { engine: "Codex", counts: { memories: 8, notes: 7, reads: 15 }, bots: ROWS, items: ITEMS } as const;
 const LAST = { when: "today 9:42" };
-const DATA = { links: LINKS, unlinked: 2 };
+const DATA = { links: LINKS };
 const STATES: Record<string, LinksLookProps> = {
   results: { ...RUN, ...DATA, last: LAST },
   few: { ...RUN, counts: { memories: 2, notes: 1, reads: 3 } },
-  zero: { ...RUN, counts: { memories: 0, notes: 0, reads: 0 } },
+  zero: { ...RUN, counts: { memories: 0, notes: 0, reads: 0 }, items: {} },
   never: RUN,
   running: { ...RUN, running: true, last: LAST },
   none: { ...RUN, last: { ...LAST, items: 15 } },
+  changed: { ...RUN, last: { ...LAST, items: 17 }, changed: true },
   error: { ...RUN, ...DATA, last: LAST, error: { when: "10:05", reason: "The request timed out after 2 minutes." } },
   "error-first": { ...RUN, error: { when: "10:05", reason: "The request timed out after 2 minutes." } },
-  large: { ...RUN, counts: { memories: 90, notes: 110, reads: 200 }, links: MANY, last: { ...LAST, read: 200, of: 240 }, groups: GROUPS, groupLinks: GROUP_LINKS, mapHeight: GROUP_PLACES.height, unlinked: 93 },
+  large: { ...RUN, items: BIG, counts: { memories: 100, notes: 100, reads: 200 }, links: MANY, last: { ...LAST, read: 200, of: 240 } },
   "left-one": { ...RUN, ...DATA, last: LAST, leftOut: 1 },
   "left-many": { ...RUN, ...DATA, last: LAST, leftOut: 12 },
-  dismissed: { ...RUN, ...DATA, links: LINKS.filter((l) => l.kind === "related"), dismissed: 5, last: LAST },
+  dismissed: { ...RUN, links: LINKS.filter((l) => l.kind === "related"), dismissed: 5, last: LAST },
   nomatch: { ...RUN, ...DATA, last: LAST },
   unread: {}, // before the counts are read
 };
-STATES.map = STATES.results;
-STATES.group = STATES.large;
 
-/** Stands in for the logic of the next PRs: enough to press everything */
+/** Stands in for the logic in LinksScreen and model.ts: enough to press everything */
 function Sample() {
   const start = STATES[state] ?? STATES.results;
   const [gone, setGone] = useState<string[]>([]);
   const [running, setRunning] = useState(!!start.running);
-  const [group, setGroup] = useState<string | null>(state === "group" ? "study" : null);
   const [filter, setFilter] = useState<LinkFilter>({ bot: state === "nomatch" ? "cooking" : null, scope: "both" });
+  const all = start.items ?? {};
   const fits = (ref: string) => {
-    const { kind, where } = ITEMS[ref];
-    return (filter.scope === "both" || filter.scope === kind) && (!filter.bot || where === "all" ? !filter.bot || filter.bot !== "cooking" : "bot" in where && where.bot.id === filter.bot);
+    const { kind, where } = all[ref];
+    return (filter.scope === "both" || filter.scope === kind) && (!filter.bot || (typeof where === "object" && "bot" in where && where.bot.id === filter.bot));
   };
-  const inGroup = (l: ItemLink) => group === null || l.refs.some((r) => IN_GROUP[group].includes(r));
-  const links = start.links?.filter((l) => !gone.includes(l.id) && l.refs.some(fits) && inGroup(l));
-  const map = running ? layout([], Object.keys(ITEMS), 8, 40) : layout(links ?? []);
+  const filtered = !!filter.bot || filter.scope !== "both";
+  const links = running ? [] : start.links?.filter((l) => !gone.includes(l.id) && (!filtered || l.refs.some(fits)));
+  const ends = new Set(links?.flatMap((l) => l.refs));
+  const items = filtered ? Object.fromEntries(Object.entries(all).filter(([ref]) => fits(ref) || ends.has(ref))) : all;
   return (
     <LinksPage behind={false} narrow={narrow} onClose={no} toolbar={narrow ? <BackButton onBack={no} /> : undefined}
-      {...start} items={ITEMS} links={links} {...((start.groups && group === null) ? {} : { spots: map.spots, mapHeight: map.height })} group={group} unlinked={group === null ? start.unlinked : 0} dismissed={(start.dismissed ?? 0) + gone.length} running={running} filter={filter} onFilter={setFilter}
-      onGroup={start.groups && setGroup} onFind={() => setRunning(true)} onCancel={() => setRunning(false)} onRetry={() => setRunning(true)} onDismiss={(id) => setGone([...gone, id])} onOpenNote={no} />
+      {...start} items={items} links={links} dismissed={(start.dismissed ?? 0) + gone.length} running={running} filter={filter} onFilter={setFilter}
+      onFind={() => setRunning(true)} onCancel={() => setRunning(false)} onRetry={() => setRunning(true)} onDismiss={(id) => setGone([...gone, id])} onOpenNote={no} />
   );
 }
 

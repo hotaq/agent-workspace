@@ -1,63 +1,91 @@
-// S34: where the map puts things. Pure, no dependency: the same input always gives the same picture.
-// Every dot has a cell of its own, and its words (96 px wide, 3 lines) hang inside that cell, so words never meet.
-// A line between two rows is at least one row high and the words take less than half of a row, so words never cover
-// most of a line. A line inside one row runs at the dots' height, above the words.
-// No line passes a dot that is not its end, where it would read as a third end: such a line goes round (`route`).
-import type { ItemLink, Spots } from "./LinksLook.tsx";
+// S34: the map (design A). Pure, no dependency: the same input always gives the same picture. The browser wraps the
+// words; these functions set the order of the items and draw the threads between the boxes it measured.
+import { L } from "../../copy/links.ts";
+import type { ItemLink, LinkItem, LinkKind } from "./LinksLook.tsx";
 
-/** px. 3 columns fit the 340 px side map; a row is over twice the height of 3 lines of words */
-export const COLS = 3, ROW = 120, TOP = 32;
-export const GROUP_COLS = 2, GROUP_ROW = 152;
-/** px on a map `WIDTH` wide, the narrowest: how near another dot's middle a straight line may come; a group's largest
- * circle is 72 px in radius. `UP`: how far over the dot between them a line inside one row goes */
-const WIDTH = 340, CLEAR = 14, UP = 18;
-export const GROUP_CLEAR = 73;
-export type At = readonly [number, number];
+export interface MapGroup { id: string; name: string; refs: string[] }
+export type Columns = [MapGroup[], MapGroup[], MapGroup[]];
 
-/** The corners of the line from `a` to `b`, in % like the spots, on a map `height` px high: straight, unless that
- * passes within `clear` of one of `others`. Then it goes round through the gaps between the cells. */
-export function route(a: At, b: At, others: At[], height: number, cols = COLS, row = ROW, clear = CLEAR): At[] {
-  const px = ([x, y]: At) => [(x * WIDTH) / 100, (y * height) / 100];
-  const [ax, ay] = px(a), [bx, by] = px(b);
-  const dx = bx - ax, dy = by - ay;
-  const near = others.some((other) => {
-    const [x, y] = px(other);
-    const t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1)));
-    return Math.hypot(x - ax - t * dx, y - ay - t * dy) < clear;
-  });
-  if (!near) return [a, b];
-  if (Math.abs(dy) < 1) return [a, [(a[0] + b[0]) / 2, a[1] - (UP / height) * 100], b];
-  if (dy < 0) return route(b, a, others, height, cols, row, clear).reverse();
-  // down the gap beside `a`, on the side of `b`; in one column on the right, but not along the map's edge
-  const right = b[0] > a[0] || (b[0] === a[0] && a[0] < 100 - 100 / cols);
-  const x = a[0] + (right ? 50 : -50) / cols;
-  const half = (row / 2 / height) * 100;
-  return [a, [x, a[1] + half], [x, b[1] - half], b];
+/** Three columns by who can read: All chats, one section per bot (in the order of `bots`), one per notes folder.
+ * Items keep the order they came in. A section with nothing in it is not there. */
+export function columns(items: LinkItem[], bots: string[]): Columns {
+  const found = new Map<string, MapGroup & { col: number; at: number }>();
+  for (const { ref, where } of items) {
+    const [id, name, col, at] = where === "all" ? ["all", L.allChats, 0, 0]
+      : "bot" in where ? [`bot:${where.bot.id}`, where.bot.name, 1, (bots.indexOf(where.bot.id) + 1) || bots.length + 1]
+        : [`folder:${where.folder}`, L.inNotes(where.folder), 2, 0];
+    const group = found.get(id);
+    if (group) group.refs.push(ref);
+    else found.set(id, { id, name, col, at, refs: [ref] });
+  }
+  const column = (col: number) => [...found.values()].filter((g) => g.col === col)
+    .sort((a, b) => a.at - b.at || a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
+    .map(({ id, name, refs }) => ({ id, name, refs }));
+  return [column(0), column(1), column(2)];
 }
 
-/** Dots for `links` (surest first) and then for `alone`, the ids without a line. `height` is in px, `spots` in %. */
-export function layout(links: ItemLink[], alone: string[] = [], cols = COLS, row = ROW): { spots: Spots; height: number } {
-  const cells: (string | undefined)[] = [];
-  const seen = new Set<string>();
-  const add = (ids: string[]) => {
-    const fresh = ids.filter((id) => !seen.has(id) && seen.add(id));
-    // the ends of one link stay in one row when they can: a level line has no words on it
-    const left = cols - (cells.length % cols);
-    if (fresh.length > left && fresh.length <= cols) cells.length += left;
-    cells.push(...fresh);
-  };
-  for (const l of links) add(l.kind === "idea" ? [...l.refs, l.id] : l.refs);
-  for (const id of alone) add([id]);
-  const height = Math.ceil(cells.length / cols) * row;
-  const spots: Record<string, [number, number]> = {};
-  cells.forEach((id, i) => {
-    if (id !== undefined) spots[id] = [(((i % cols) + 0.5) / cols) * 100, ((Math.floor(i / cols) * row + Math.min(TOP, row / 2)) / height) * 100];
-  });
-  return { spots, height };
+/** Where an item's threads end, in px from the map's top left: left of its mark, right of its words */
+export interface Anchor { l: number; r: number; y: number; col: number }
+/** `id`: the link's; an idea has one thread from each of its items to its draft, and one label for them all */
+export interface Thread { key: string; id: string; kind: LinkKind; d: string; chip?: [number, number] }
+
+/** px. A label is centred on its point: how far from the left edge it may sit, and how near another label */
+const EDGE = 34, CHIP_W = 72, CHIP_H = 26;
+/** px. The space left of a column's marks has no words: a loop bulges no further than this, and the label of a thread
+ * between columns sits this far before its end, so no label ever covers an item's words */
+const LOOP = 72, GUTTER = 40;
+
+/** The threads for `links` (surest first) between the items measured in `at`, on a map `width` px wide. `narrow`: the
+ * columns are one above the other, and links with nothing to do are left out. */
+export function threads(links: ItemLink[], at: Record<string, Anchor>, width: number, narrow: boolean): Thread[] {
+  const loops: number[] = [], chips: [number, number][] = [], out: Thread[] = [];
+  for (const link of links) {
+    if (narrow && link.kind === "related") continue;
+    let labelled = link.kind === "related";
+    for (const [a, b] of link.kind === "idea" ? link.refs.map((ref) => [ref, link.id]) : [link.refs]) {
+      let p = at[a], q = at[b];
+      if (!p || !q) continue;
+      let d: string, x: number, y = (p.y + q.y) / 2;
+      if (p.col === q.col) {
+        // round the left of the marks; loops with nearly the same middle go further out
+        const lane = narrow || labelled ? 0 : loops.filter((m) => Math.abs(m - y) < 60).length;
+        if (!labelled) loops.push(y);
+        const bulge = Math.min(LOOP, 34 + Math.abs(q.y - p.y) * (narrow ? 0.12 : 0.2) + lane * 22);
+        d = `M${p.l} ${p.y}C${Math.max(0, p.l - bulge)} ${p.y} ${Math.max(0, q.l - bulge)} ${q.y} ${q.l} ${q.y}`;
+        x = (p.l + q.l) / 2 - bulge * 0.75;
+      } else if (narrow) {
+        // one column above the other: round the free right side
+        d = `M${p.r} ${p.y}C${width} ${p.y} ${width} ${q.y} ${q.r} ${q.y}`;
+        x = width - EDGE;
+      } else {
+        if (p.l > q.l) [p, q] = [q, p];
+        const reach = Math.max(40, (q.l - p.r) * 0.55);
+        d = `M${p.r} ${p.y}C${p.r + reach} ${p.y} ${q.l - reach} ${q.y} ${q.l} ${q.y}`;
+        // the point of the curve just before the right-hand mark
+        let from = 0, to = 1;
+        for (let n = 0; n < 20; n++) {
+          const t = (from + to) / 2, u = 1 - t;
+          if (u * u * u * p.r + 3 * u * u * t * (p.r + reach) + 3 * u * t * t * (q.l - reach) + t * t * t * q.l < q.l - GUTTER) from = t;
+          else to = t;
+        }
+        x = q.l - GUTTER;
+        y = p.y + (q.y - p.y) * from * from * (3 - 2 * from);
+      }
+      const thread: Thread = { key: `${link.id} ${a}`, id: link.id, kind: link.kind, d };
+      if (!labelled) {
+        x = Math.max(EDGE, x);
+        while (chips.some(([cx, cy]) => Math.abs(cx - x) < CHIP_W && Math.abs(cy - y) < CHIP_H)) y += CHIP_H;
+        chips.push((thread.chip = [x, y]));
+        labelled = true;
+      }
+      out.push(thread);
+    }
+  }
+  return out;
 }
 
-/** Where the groups of a big set sit, in the order given: the middles of a 2-column grid */
-export function groupLayout(count: number): { at: [number, number][]; height: number } {
-  const height = Math.ceil(count / GROUP_COLS) * GROUP_ROW;
-  return { height, at: Array.from({ length: count }, (_, i) => [(((i % GROUP_COLS) + 0.5) / GROUP_COLS) * 100, ((Math.floor(i / GROUP_COLS) + 0.5) * GROUP_ROW / height) * 100]) };
-}
+/** Where an opened pair sits: centred on its thread's label, kept inside the map */
+export const slipAt = ([x, y]: [number, number], slip: { width: number; height: number }, map: { width: number; height: number }) => ({
+  left: Math.max(0, Math.min(map.width - slip.width, x - slip.width / 2)),
+  top: Math.max(8, Math.min(map.height - slip.height - 8, y - slip.height / 2)),
+});

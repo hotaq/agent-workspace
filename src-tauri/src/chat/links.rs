@@ -13,9 +13,9 @@ fn failed(e: CodexError, cancelled: bool) -> ErrorPayload {
     match e {
         _ if cancelled => claude::error("links_cancelled", "The run was cancelled"),
         CodexError::Timeout => claude::error("links_timeout", "The run took too long"),
-        CodexError::TurnFailed { .. } | CodexError::Rpc { .. } | CodexError::Protocol(_) | CodexError::Unsafe(_) | CodexError::ProcessDied => {
-            claude::error("links_failed", "The run failed, so nothing was kept")
-        }
+        CodexError::TurnFailed { .. } | CodexError::Rpc { .. } | CodexError::ProcessDied => claude::error("links_stopped", "The engine stopped before it answered"),
+        // Thoth dropped the run: no cause to name, and no engine text
+        CodexError::Protocol(_) | CodexError::Unsafe(_) => claude::error("links_error", "The run failed, so nothing was kept"),
         e => ErrorPayload::from(&e),
     }
 }
@@ -107,7 +107,7 @@ mod tests {
     fn s34_a_run_from_the_app_gives_the_answer_or_says_why_not() {
         let reply = ask("once_ok", false).unwrap();
         assert_eq!(reply.input_tokens, 1234);
-        assert_eq!(ask("once_tool", false).unwrap_err().kind, "links_failed");
+        assert_eq!(ask("once_tool", false).unwrap_err().kind, "links_error");
         assert_eq!(ask("once_ok", true).unwrap_err().kind, "links_cancelled");
     }
 
@@ -139,7 +139,9 @@ mod tests {
     #[test]
     fn s34_a_cause_the_owner_can_act_on_keeps_its_own_kind() {
         assert_eq!(failed(CodexError::Timeout, false).kind, "links_timeout");
-        assert_eq!(failed(CodexError::Protocol("x"), false).kind, "links_failed");
+        assert_eq!(failed(CodexError::Protocol("x"), false).kind, "links_error");
+        assert_eq!(failed(CodexError::ProcessDied, false).kind, "links_stopped");
+        assert_eq!(failed(CodexError::TurnFailed { reason: "usageLimitExceeded".into() }, false).kind, "links_stopped");
         assert_eq!(failed(CodexError::NotSignedIn, false).kind, "not_signed_in");
         assert_eq!(failed(CodexError::Stopped, true).kind, "links_cancelled");
     }

@@ -13,7 +13,8 @@ export type LinksShelf = {
   /** counts the answers asked for: an older one never replaces a newer one */
   asked: number;
   dismissed: Set<string>;
-  error?: { at: number; kind: string };
+  /** `read`: a read's failure, ended by the next read that works; a run's failure stays */
+  error?: { at: number; kind: string; read?: boolean };
   /** the page on screen, told of a change */
   changed?: () => void;
 };
@@ -32,9 +33,9 @@ export function LinksScreen({ api, shelf, bots, onOpenNote, ...page }: {
   const load = () => {
     const asked = ++shelf.asked;
     api.invoke<LinksData>("links_view").then(
-      (data) => { if (asked === shelf.asked) set({ data }); },
+      (data) => { if (asked === shelf.asked) set({ data, ...(shelf.error?.read && { error: undefined }) }); },
       // with a result on screen it stays; without one the failure is what there is to show
-      (e) => { if (asked === shelf.asked && !shelf.data) set({ error: { at: Date.now(), kind: kindOf(e) } }); },
+      (e) => { if (asked === shelf.asked && !shelf.data) set({ error: { at: Date.now(), kind: kindOf(e), read: true } }); },
     );
   };
   const find = () => {

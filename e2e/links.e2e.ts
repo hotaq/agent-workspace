@@ -37,7 +37,7 @@ function data(t: string[]) {
   const items = [memory("i1", t[0]), memory("i2", t[1]), memory("i3", t[2], { bot: "rev" }), memory("i4", t[3], { bot: "rev" }), note("i5", "Project", t[4]), note("i6", "Study", t[5]), memory("i7", t[6]), note("i8", "", t[7])];
   const card = (kind: string, refs: string[], draft: string | null = null) => ({ kind, refs, why: t[8], draft });
   const cards = [card("conflict", ["i1", "i2"]), card("duplicate", ["i3", "i4"]), card("idea", ["i5", "i6", "i8"], t[8]), card("stale", ["i7", "i5"]), card("related", ["i4", "i7"])];
-  return { engine: "codex", items, over: 0, otherEngine: 0, result: { at: Date.now(), items, cards, over: 0, otherEngine: 0 } };
+  return { engine: "codex", items, over: 0, otherEngine: 0, result: { at: Date.now(), read: items.length, items, cards, over: 0, otherEngine: 0 } };
 }
 
 /** 200 items over 4 places, 12 of them on cards */
@@ -45,7 +45,7 @@ function big() {
   const items = Array.from({ length: 200 }, (_, n) =>
     n % 2 ? note(`i${n + 1}`, n % 4 === 1 ? "Study" : "Work", `Note ${n + 1}`) : memory(`i${n + 1}`, `Memory ${n + 1}`, n % 4 ? { bot: "rev" } : "all"));
   const cards = Array.from({ length: 6 }, (_, n) => ({ kind: "related", refs: [`i${n + 1}`, `i${n + 7}`], why: "Both are about the same work", draft: null }));
-  return { engine: "codex", items, over: 40, otherEngine: 0, result: { at: Date.now(), items, cards, over: 40, otherEngine: 0 } };
+  return { engine: "codex", items, over: 40, otherEngine: 0, result: { at: Date.now(), read: items.length, items, cards, over: 40, otherEngine: 0 } };
 }
 
 async function open(page: Page, width: number) {
@@ -98,7 +98,7 @@ for (const width of [1200, 420]) {
       if (SHOTS) await page.screenshot({ path: `${SHOTS}/s34-links-${width}-${language}-list.png` });
       const count = await cards.count();
       for (let n = 0; n < count; n++) {
-        if (width === 420) await page.getByRole("tab", { name: "List" }).click();
+        if (width === 420) await page.getByRole("tab", { name: "Suggestions" }).click();
         await cards.nth(n).click({ position: { x: 8, y: 8 } });
         if (width === 420) await page.getByRole("tab", { name: "Map" }).click();
         const seen = await wrong(page);

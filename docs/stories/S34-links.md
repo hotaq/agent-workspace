@@ -12,6 +12,7 @@ Code references below are to `src-tauri/src/` on main @ 7e38dbc5.
 ## What the run reads (question a)
 The run is one request to one engine: the engine and model a new Default chat would use.
 Today that is Codex, because Default has no engine of its own (`Chats::links_engine` is the one place that says it).
+Links v1 runs on Codex only (decided 2026-12-24).
 
 | Source | Sent | Rule kept |
 |---|---|---|

@@ -34,6 +34,8 @@ export const L = {
   unread: "Couldn’t read your memories and notes.",
   /** why a run or a read failed, by the error's kind */
   reasons: { links_timeout: "The request timed out after 2 minutes.", links_failed: "The reply could not be used.", links_busy: "Another run has not ended yet.",
+    links_stopped: "Codex stopped before it answered. Check your connection and usage limit, then click Try again.",
+    links_few: "Needs at least 4 items.",
     not_installed: "Codex isn’t installed. Install the Codex CLI, then click Try again.",
     not_signed_in: "Codex isn’t signed in. Run codex login in Terminal, then click Try again.",
     wrong_version: "This Codex version isn’t supported. Update the app or switch to a supported version, then click Try again.",

@@ -336,7 +336,7 @@ fn the_last_good_run_stays_until_its_items_change() {
     let links = Links::default();
 
     // three items: nothing to compare, no call
-    assert_eq!(links.run(&lab.stores(), "codex", |_| panic!("asked")).unwrap_err().kind, "links_failed");
+    assert_eq!(links.run(&lab.stores(), "codex", |_| panic!("asked")).unwrap_err().kind, "links_few");
     let note = lab.note("Plan", "FOUR in a note", &[DEFAULT_AGENT]);
     let run = lab.run();
     let reply = json!({ "links": [link("conflict", &[&of(&run, "ONE"), &of(&run, "TWO")], None), link("related", &[&of(&run, "THREE"), &of(&run, "FOUR")], None)] }).to_string();
@@ -350,7 +350,27 @@ fn the_last_good_run_stays_until_its_items_change() {
     // the note is deleted: it and its card are gone, the other card stays
     lab.vault.delete(&note).unwrap();
     let shown = links.view(&lab.stores(), "codex").result.unwrap();
-    assert_eq!((shown.items.len(), shown.cards.len()), (3, 1));
+    assert_eq!((shown.read, shown.items.len(), shown.cards.len()), (4, 3, 1));
+}
+
+#[test]
+fn pinning_a_memory_keeps_its_card() {
+    use super::session::Links;
+    let mut lab = Lab::new();
+    let one = lab.owner.add(&Scope::All, "ONE likes short replies").unwrap();
+    lab.owner.add(&Scope::All, "TWO wants long replies").unwrap();
+    lab.note("Plan", "THREE in a note", &[DEFAULT_AGENT]);
+    lab.note("Study", "FOUR in a note", &[DEFAULT_AGENT]);
+    let links = Links::default();
+    let run = lab.run();
+    let reply = json!({ "links": [link("conflict", &[&of(&run, "ONE"), &of(&run, "TWO")], None)] }).to_string();
+    links.run(&lab.stores(), "codex", |_| Ok(reply)).unwrap();
+    for pinned in [true, false] {
+        lab.owner.set_pinned(&Scope::All, &one.id, pinned, 0).unwrap();
+        let shown = links.view(&lab.stores(), "codex").result.unwrap();
+        assert_eq!(shown.cards.len(), 1);
+        assert!(shown.items.iter().any(|i| matches!(&i.source, Source::Memory { note, .. } if note.id == one.id && note.pinned == pinned)));
+    }
 }
 
 #[test]

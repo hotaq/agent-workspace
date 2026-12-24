@@ -7,7 +7,7 @@ const memory = (ref: string, scope: "all" | { bot: string }, text = ref): RunIte
 const note = (ref: string, folder: string, chars = 20): RunItem => ({ ref, kind: "note", id: `n-${ref}`, folder, title: ref, text: "words", chars, rev: "r" });
 const ITEMS: RunItem[] = [memory("i1", "all"), memory("i2", { bot: "review" }), note("i3", "Study", 1475), note("i4", "", 1000), memory("i5", { bot: "gone" })];
 const data = (more?: Partial<LinksData>): LinksData => ({ engine: "codex", items: ITEMS, over: 0, otherEngine: 2, result: null, ...more });
-const result = (more?: Partial<NonNullable<LinksData["result"]>>) => ({ at: Date.now(), items: ITEMS, over: 0, otherEngine: 0, cards: [{ kind: "conflict" as const, refs: ["i2", "i1"], why: "They disagree.", draft: null }, { kind: "related" as const, refs: ["i3", "i4"], why: "", draft: null }], ...more });
+const result = (more?: Partial<NonNullable<LinksData["result"]>>) => ({ at: Date.now(), read: ITEMS.length, items: ITEMS, over: 0, otherEngine: 0, cards: [{ kind: "conflict" as const, refs: ["i2", "i1"], why: "They disagree.", draft: null }, { kind: "related" as const, refs: ["i3", "i4"], why: "", draft: null }], ...more });
 const UI: Ui = { running: false, dismissed: new Set(), filter: { bot: null, scope: "both" }, group: null };
 
 describe("view", () => {
@@ -27,6 +27,8 @@ describe("view", () => {
   });
   test("the last run says how many were read, and of how many when some were left out", () => {
     expect(view(data({ result: result() }), UI, BOTS).last).toMatchObject({ items: 5 });
+    // items gone since are not taken off the number that was read
+    expect(view(data({ result: result({ items: ITEMS.slice(2), cards: [] }) }), UI, BOTS).last).toMatchObject({ items: 5 });
     expect(view(data({ result: result({ over: 30 }) }), UI, BOTS).last).toMatchObject({ read: 5, of: 35 });
   });
   test("a dismissed card is gone, counted, and its items are unlinked", () => {

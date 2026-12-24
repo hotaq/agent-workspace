@@ -16,7 +16,7 @@ const ITEMS: RunItem[] = [
   { ref: "i4", kind: "note", id: "n-2", folder: "Study", title: "Plan", text: "Read.", chars: 5, rev: "r" },
 ];
 const BEFORE: LinksData = { engine: "codex", items: ITEMS, over: 0, otherEngine: 0, result: null };
-const AFTER: LinksData = { ...BEFORE, result: { at: Date.now(), items: ITEMS, over: 0, otherEngine: 0, cards: [{ kind: "conflict", refs: ["i1", "i3"], why: "They disagree.", draft: null }] } };
+const AFTER: LinksData = { ...BEFORE, result: { at: Date.now(), read: 4, items: ITEMS, over: 0, otherEngine: 0, cards: [{ kind: "conflict", refs: ["i1", "i3"], why: "They disagree.", draft: null }] } };
 
 let root: Root;
 let host: HTMLDivElement;
@@ -76,4 +76,18 @@ test("when nothing can be read the page says so and reads again on Try again", a
   await answer("links_view", AFTER);
   await click($(".lk-card .lk-acts button"));
   expect(onOpenNote).toHaveBeenCalledWith("n-1");
+});
+test("a read that works ends the read's error, and a run's failure stays", async () => {
+  await open();
+  await answer("links_view", { kind: "memory_unavailable", message: "x" }, true);
+  await act(async () => root.render(<div />));
+  await open();
+  await answer("links_view", BEFORE);
+  expect($("[role=alert]")).toBeNull();
+  await click($(".lk-run .act"));
+  await answer("links_run", { kind: "links_stopped", message: "x" }, true);
+  await act(async () => root.render(<div />));
+  await open();
+  await answer("links_view", BEFORE);
+  expect($("[role=alert]")!.textContent).toContain("Codex stopped before it answered.");
 });

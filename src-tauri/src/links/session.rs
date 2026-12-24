@@ -1,7 +1,8 @@
 //! S34 PR 3: the commands of the Links page, and the last good run, kept in memory only (gone on quit).
 
-use super::{Card, Item, Run, Stores, gather, parse, prompt};
+use super::{Card, Item, Run, Source, Stores, gather, parse, prompt};
 use crate::chat::{Chats, ErrorPayload};
+use crate::memory;
 use crate::notes::Notes;
 use serde::Serialize;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -38,6 +39,8 @@ pub struct View {
 #[serde(rename_all = "camelCase")]
 pub struct Shown {
     pub at: u64,
+    /// How many items that run read; `items` gets fewer as they change
+    pub read: usize,
     pub items: Vec<Item>,
     pub cards: Vec<Card>,
     pub over: usize,
@@ -48,18 +51,28 @@ fn refused(kind: &'static str, message: &str) -> ErrorPayload {
     ErrorPayload { kind, message: message.into(), turn: None, chat: None, path: None, why: None, note: None }
 }
 
+/// The same item as it was read: pinning it is not a change
+fn same(then: &Source, now: &Source) -> bool {
+    match (then, now) {
+        (Source::Memory { scope, note }, Source::Memory { scope: s, note: n }) => scope == s && note.id == n.id && memory::Note { pinned: n.pinned, ..note.clone() } == *n,
+        _ => then == now,
+    }
+}
+
 /// An item that changed, was deleted or is no longer shared is gone from the result, and so is its card
 fn shown(from: &Stores, engine: &str, now: &Run, last: Last) -> Shown {
     let mut all = None;
+    let read = last.run.items.len();
     let items: Vec<Item> = last
         .run
         .items
         .into_iter()
         .filter_map(|item| {
-            let readers = |run: &Run| run.items.iter().find(|n| n.source == item.source).map(|n| n.readers.clone());
+            let find = |run: &Run| run.items.iter().find(|n| same(&item.source, &n.source)).cloned();
             // pushed past today's limit is not gone: then everything is read, once
-            let readers = readers(now).or_else(|| (now.left.over > 0).then(|| readers(all.get_or_insert_with(|| gather(from, engine, true)))).flatten())?;
-            Some(Item { readers, ..item })
+            let found = find(now).or_else(|| (now.left.over > 0).then(|| find(all.get_or_insert_with(|| gather(from, engine, true)))).flatten())?;
+            // as it is now, under the ref its card knows
+            Some(Item { reference: item.reference, ..found })
         })
         .collect();
     let cards = last
@@ -71,7 +84,7 @@ fn shown(from: &Stores, engine: &str, now: &Run, last: Last) -> Shown {
             found.is_some_and(|found| found[0].readers.iter().any(|a| found.iter().all(|i| i.readers.contains(a))))
         })
         .collect();
-    Shown { at: last.at, items, cards, over: last.run.left.over, other_engine: last.run.left.other_engine }
+    Shown { at: last.at, read, items, cards, over: last.run.left.over, other_engine: last.run.left.other_engine }
 }
 
 impl Links {
@@ -90,11 +103,11 @@ impl Links {
     pub fn run(&self, from: &Stores, engine: &str, ask: impl FnOnce(&str) -> Result<String, ErrorPayload>) -> Result<View, ErrorPayload> {
         let run = gather(from, engine, false);
         if run.items.len() < FEWEST {
-            return Err(refused("links_failed", "There is not enough to compare"));
+            return Err(refused("links_few", "There is not enough to compare"));
         }
         let reply = ask(&prompt(&run.items))?;
         let cards = parse(&reply, &run, from.app_data, from.bots).map_err(|_| refused("links_failed", "The reply could not be used"))?;
-        *self.last() = Some(Last { at: crate::memory::now_ms(), run, cards });
+        *self.last() = Some(Last { at: memory::now_ms(), run, cards });
         Ok(self.view(from, engine))
     }
 }
@@ -106,7 +119,7 @@ async fn with_stores<T: Send + 'static>(chats: Arc<Chats>, notes: Arc<Notes>, f:
         let (model, vault) = (chats.model_memory(), notes.vault());
         f(&chats, &Stores { owner: &owner, model: model.as_deref(), vault: vault.as_deref(), bots: &bots, app_data: notes.data() })
     });
-    work.await.map_err(|_| refused("links_failed", "The run stopped"))?
+    work.await.map_err(|_| refused("links_error", "The run stopped"))?
 }
 
 #[tauri::command]

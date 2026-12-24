@@ -10,7 +10,7 @@ export type RunItem =
   | { ref: string; kind: "note"; id: string; folder: string; title: string; text: string; chars: number; rev: string };
 export type RunCard = { kind: LinkKind; refs: string[]; why: string; draft: string | null };
 /** The last good run. Cards whose items changed since are already left out by Rust. */
-export type LinksResult = { at: number; items: RunItem[]; cards: RunCard[]; over: number; otherEngine: number };
+export type LinksResult = { at: number; read: number; items: RunItem[]; cards: RunCard[]; over: number; otherEngine: number };
 /** `links_view` and `links_run`. `items`, `over`, `otherEngine`: what a run would read now */
 export type LinksData = { engine: "codex" | "claude"; items: RunItem[]; over: number; otherEngine: number; result: LinksResult | null };
 export type BotName = { id: string; name: string; role: string; color: number };
@@ -112,7 +112,7 @@ export function view(data: LinksData, ui: Ui, botList: BotName[]): LinksLookProp
     counts: { memories, notes: reads - memories, reads },
     leftOut: data.otherEngine,
     running: ui.running,
-    last: result ? { when: when(result.at), items: result.items.length, ...(result.over > 0 && { read: result.items.length, of: result.items.length + result.over }) } : undefined,
+    last: result ? { when: when(result.at), items: result.read, ...(result.over > 0 && { read: result.read, of: result.read + result.over }) } : undefined,
     error,
     items,
     links,

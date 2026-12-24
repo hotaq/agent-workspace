@@ -92,6 +92,12 @@ fn homes_from(doc: &Map<String, Value>, parent: &Path) -> Option<BTreeMap<String
         .collect()
 }
 
+/// `folded`, and without the data volume's own spelling of a path (`canonicalize` keeps it)
+fn compared(path: &Path) -> PathBuf {
+    let path = PathBuf::from(folded(path));
+    path.strip_prefix("/system/volumes/data").map(|rest| Path::new("/").join(rest)).unwrap_or(path)
+}
+
 impl Bots {
     /// Bot folders are made under `home` as `Thoth/Bots/<name>`; without it (a debug build with no root) none is made
     pub fn with_home(mut self, home: Option<PathBuf>) -> Self {
@@ -106,6 +112,25 @@ impl Bots {
     /// Whether `folder` is never the "last used folder": a bot folder, one inside, or one above
     pub(crate) fn never_last(&self, folder: &Path) -> bool {
         in_bot_folders(folder) || self.bots_folder().is_some_and(|b| b.ancestors().any(|a| folded(a) == folded(folder)))
+    }
+
+    /// The real `Thoth/Bots`, and where its own link leads
+    fn bot_folders_as_compared(&self) -> Vec<PathBuf> {
+        let Some(bots) = self.bots_folder() else { return Vec::new() };
+        let real = std::fs::canonicalize(&bots).ok();
+        std::iter::once(bots).chain(real).map(|b| compared(&b)).collect()
+    }
+
+    /// Whether `path` is the real `Thoth/Bots` or in it
+    pub(crate) fn in_real_bot_folders(&self, path: &Path) -> bool {
+        let path = compared(path);
+        self.bot_folders_as_compared().iter().any(|b| path.starts_with(b))
+    }
+
+    /// Also a folder above it: what can be read or written there reaches the bots' folders
+    pub(crate) fn reaches_bot_folders(&self, path: &Path) -> bool {
+        let path = compared(path);
+        self.bot_folders_as_compared().iter().any(|b| b.starts_with(&path) || path.starts_with(b))
     }
 
     /// `homes.json`, checked at each read; a missing file is empty

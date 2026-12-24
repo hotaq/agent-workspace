@@ -15,6 +15,7 @@ export const S = {
     why: {
       start: "Couldn’t start: the program closed right away. Check it, then start a new chat.",
       tools: "Its tool list was refused. Check the server, then start a new chat.",
+      bot_folder: "Not used: its program or files are in or too close to a Thoth/Bots folder. Move them to a folder of their own, such as ~/Servers/notes, then set up the server again.",
       other: "Couldn’t start. Check it, then start a new chat.",
     } as Record<string, string>,
     /** The list could not be read (UX/UI, review of #274) */
@@ -62,6 +63,7 @@ export const S = {
       program_missing: "There’s no program at this path.",
       program_unsafe: "Others can change this program. Use one only you can change.",
       program_shell: "Thoth doesn’t run a shell. Use the server’s own program.",
+      program_in_bot_folder: "The program or its files are in or too close to a Thoth/Bots folder. Keep them in a folder of their own, such as ~/Servers/notes.",
       var_not_allowed: "Thoth doesn’t pass this variable to servers. Remove it.",
       too_many: "You can have up to 8 servers. Remove one to add another.",
       declined: "Not saved: you didn’t confirm it on your Mac.",

@@ -115,15 +115,17 @@
 .lk-ttl { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s2); }
 .lk-ttl h3 { display: inline-flex; align-items: center; gap: var(--s2); font: var(--w-bold) 16px / 1.4 var(--font-ui); }
 .lk .lk-why { font: 15px / 1.55 var(--font-text); overflow-wrap: anywhere; }
-.lk-pair { display: grid; grid-template-columns: minmax(0, 1fr) 64px minmax(0, 1fr); margin-top: var(--s2); }
+.lk-pair { display: grid; grid-template-columns: minmax(0, 1fr) 80px minmax(0, 1fr); margin-top: var(--s2); }
 .lk-half { display: flex; flex-direction: column; gap: var(--s4); min-width: 0; }
-.lk-tie { width: 100%; height: 20px; margin-top: 26px; }
+/* short of both texts: at its ends it reads as a mark on the first letter */
+.lk-tie { width: calc(100% - 32px); height: 20px; margin: 26px 16px 0; }
 .lk-tie path { vector-effect: non-scaling-stroke; }
 .lk-item { min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: var(--s2); }
 .lk-item p { overflow-wrap: anywhere; }
 .lk-item .lk-full { white-space: pre-line; font: 17px / 1.6 var(--font-text); }
 .lk-item .lk-title { font-weight: var(--w-bold); }
 .lk-kind { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+.lk-kind .lk-mk { margin-right: 4px; } /* room for the dashed ring, the same with and without it */
 .lk-bot { display: inline-flex; align-items: center; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
 .lk-bot .badge { display: none; } /* 16 px: the frame's shape only, the name is beside it */
 .lk-bot .bot-av .av-eye { animation: none; }

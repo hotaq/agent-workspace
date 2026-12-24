@@ -418,3 +418,44 @@ for (const width of [1200, 420]) {
     });
   }
 }
+
+test("the line in an opened pair stays clear of both texts, and the dashed ring of the word beside it", async ({ page }) => {
+  await open(page, 1200);
+  await settle(page, "links_view", true, CROSS);
+  const slip = page.locator("section.links .lk-slip");
+  const measure = () => slip.evaluate((el) => {
+    const halves = [...el.querySelectorAll(".lk-half")].map((h) => h.getBoundingClientRect());
+    const path = el.querySelector<SVGPathElement>(".lk-tie path")!;
+    const line = path.getBoundingClientRect(), cap = parseFloat(getComputedStyle(path).strokeWidth) / 2;
+    const words = [...el.querySelectorAll(".lk-kind .lk-mk")].map((mark, n) => {
+      const word = document.createRange();
+      word.selectNode(mark.nextSibling!);
+      const left = word.getBoundingClientRect().left;
+      // the ring is 2 px out and 1.5 px thick
+      return { at: left - halves[n].left, ring: mark.hasAttribute("data-outside") ? left - mark.getBoundingClientRect().right - 3.5 : null };
+    });
+    return { clear: Math.min(line.left - cap - halves[0].right, halves[1].left - line.right - cap), words };
+  });
+  const check = async (name: string) => {
+    const { clear, words } = await measure();
+    expect(clear).toBeGreaterThanOrEqual(12);
+    expect(words[0].at).toBeCloseTo(words[1].at, 0);
+    for (const { ring } of words) if (ring !== null) expect(ring).toBeGreaterThanOrEqual(5);
+    if (!SHOTS) return;
+    await page.waitForTimeout(400);
+    await page.screenshot({ path: `${SHOTS}/s34-links-1200-tie-${name}.png` });
+  };
+  for (const [kind, text, name] of [["duplicate", "Send the weekly", "duplicate"], ["conflict", "Answer in Thai", "conflict"], ["stale", "The team meeting", "stale"]]) {
+    await page.locator(`section.links .lk-chip[data-type="${kind}"]:not([tabindex])[aria-label*="${text}"]`).click();
+    await expect(slip.locator(".lk-tie")).toBeVisible();
+    await check(name);
+    if (name === "duplicate") {
+      await slip.getByRole("button", { name: /^Keep this one.*numbers first/ }).click();
+      await expect(slip.getByRole("button", { name: "Cancel" })).toBeFocused();
+      await check("ask");
+      await page.keyboard.press("Escape");
+    }
+    await page.keyboard.press("Escape");
+    await expect(slip).toHaveCount(0);
+  }
+});

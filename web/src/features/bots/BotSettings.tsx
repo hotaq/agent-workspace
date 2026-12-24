@@ -42,7 +42,7 @@ export type Place = {
 /** Asked before the window leaves the page: saves what is typed; false: a field was refused and the page stays */
 export type LeaveGuard = RefObject<(() => Promise<boolean>) | null>;
 
-type Server = { name: string; status: string };
+type Server = { name: string; status: string; why?: string };
 type Access = { rules?: { agent: string; kind: string; target: string; level: Level }[]; accessUnsafe?: boolean };
 type Notes = { held: { folder: string; shared: boolean }[]; rules: Record<string, Level>; unsafe: boolean };
 /** One bot's category rules out of `access_get` or `access_set` */
@@ -416,13 +416,14 @@ export function BotSettings({ api, bot, bots, place, deletion, narrow, toolbar, 
               {allowClaude && servers && <>
                 <h3>{BS.mcp}</h3>
                 <p className="why">{servers.length === 0 ? BS.mcpNone : draft.engine === "claude" ? BS.mcpClaude : BS.mcpCodex}</p>
-                {servers.map((s) => {
+                {servers.map((s, i) => {
                   const on = draft.mcp.includes(s.name);
                   const users = ["Default", ...bots.filter((b) => b.id !== DEFAULT_BOT && !b.deleting && (b.id === bot.id ? on : b.mcp?.includes(s.name))).map((b) => b.name)];
                   return (
                     <div key={s.name} className="bot-line">
-                      <span className="t">{s.name}<small>{s.status === "off" ? BS.mcpOff : BS.usedBy(users)}</small></span>
-                      <button type="button" className="sw" role="switch" aria-checked={on} aria-label={BS.use(s.name)}
+                      {/* the Settings list says why a server can't be used: no rule of our own here */}
+                      <span className="t">{s.name}<small id={`${id}-mcp${i}`}>{s.status === "off" ? BS.mcpOff : s.status === "failed" && s.why === "bot_folder" ? BS.mcpUnusable : BS.usedBy(users)}</small></span>
+                      <button type="button" className="sw" role="switch" aria-checked={on} aria-label={BS.use(s.name)} aria-describedby={`${id}-mcp${i}`}
                         onClick={() => set({ mcp: on ? draft.mcp.filter((n) => n !== s.name) : [...draft.mcp, s.name] }, `mcp:${s.name}`)} />
                       {error(`mcp:${s.name}`)}
                     </div>

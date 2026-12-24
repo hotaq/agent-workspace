@@ -29,14 +29,15 @@ const answer = (cmd: string, value: unknown, fail = false) => act(async () => {
   (fail ? a.no : a.yes)(value);
 });
 const onOpenNote = vi.fn();
-const open = () => act(async () => root.render(<LinksScreen api={api} shelf={shelf} bots={[]} onOpenNote={onOpenNote} behind={false} narrow={false} onClose={() => {}} />));
+const onClose = vi.fn();
+const open = () => act(async () => root.render(<LinksScreen api={api} shelf={shelf} bots={[]} onOpenNote={onOpenNote} behind={false} narrow={false} onClose={onClose} />));
 const $ = (sel: string) => host.querySelector<HTMLElement>(sel);
 beforeEach(() => {
   asked = [];
   shelf = { data: null, running: false, asked: 0, dismissed: new Set() };
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
 });
-afterEach(async () => { await act(async () => root.unmount()); host.remove(); onOpenNote.mockClear(); });
+afterEach(async () => { await act(async () => root.unmount()); host.remove(); onOpenNote.mockClear(); onClose.mockClear(); });
 
 test("a run goes on while the page is closed, and its cards are there on the way back", async () => {
   await open();
@@ -114,4 +115,23 @@ test("a read that works ends the read's error, and a run's failure stays", async
   await open();
   await answer("links_view", BEFORE);
   expect($("[role=alert]")!.textContent).toContain("Codex stopped before it answered.");
+});
+test("after a run that failed or could not start, the focus is kept or Escape still leaves the page", async () => {
+  await open();
+  await answer("links_view", BEFORE);
+  const escape = () => act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+  // as with the keyboard: the focus is on the button that goes away
+  await act(async () => $(".lk-run .lk-find")!.focus());
+  await click($(".lk-run .lk-find"));
+  await answer("links_run", { kind: "links_failed", message: "x" }, true);
+  expect(document.activeElement).toBe($(".lk-msg button"));
+  await escape();
+  expect(onClose).toHaveBeenCalledTimes(1);
+  await act(async () => (document.activeElement as HTMLElement).blur());
+  await escape();
+  expect(onClose).toHaveBeenCalledTimes(2);
+  // under 4 items: Find links is off and takes no focus
+  await answer("links_view", { ...BEFORE, items: ITEMS.slice(0, 2) });
+  await escape();
+  expect(onClose).toHaveBeenCalledTimes(3);
 });

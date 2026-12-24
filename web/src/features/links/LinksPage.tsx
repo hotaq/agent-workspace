@@ -17,6 +17,13 @@ export function LinksPage({ toolbar, behind, narrow, onClose, ...look }: LinksLo
     const first = root.current?.querySelector<HTMLElement>("header button");
     if (first) return focusWithDeferredRing(first);
   }, []);
+  // the focus can end on nothing (a button that was pressed goes away or goes off, a click on blank space): Escape still leaves
+  useEffect(() => {
+    if (behind) return;
+    const esc = (e: KeyboardEvent) => { if (e.key === "Escape" && !e.isComposing && e.target === document.body) onClose(true); };
+    document.addEventListener("keydown", esc);
+    return () => document.removeEventListener("keydown", esc);
+  }, [behind, onClose]);
   return (
     <section ref={root} className="pane links" inert={behind || undefined} aria-label={L.page} onKeyDown={(e) => {
       if (e.key !== "Escape" || e.nativeEvent.isComposing) return;

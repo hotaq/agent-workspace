@@ -503,7 +503,8 @@ export function LinksLook(p: LinksLookProps) {
     if (was.current === running) return;
     was.current = running;
     if (document.activeElement && document.activeElement !== document.body) return;
-    const next = running ? cancel.current : find.current;
+    // after a failed run "Try again" stands where Find links was
+    const next = running ? cancel.current : find.current ?? root.current?.querySelector<HTMLElement>(".lk-msg button");
     if (next) focusWithDeferredRing(next);
   }, [running]);
 

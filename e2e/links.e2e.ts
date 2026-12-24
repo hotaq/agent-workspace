@@ -227,6 +227,20 @@ for (const width of [1200, 420]) {
   });
 }
 
+for (const [kind, left] of [["links_failed", 8], ["links_few", 2]] as const) {
+  test(`Escape leaves the page after a run ends in ${kind}`, async ({ page }) => {
+    await open(page, 1200);
+    const all = data(WORDS.english);
+    await settle(page, "links_view", true, all);
+    await page.locator("section.links .lk-find").press("Enter");
+    await settle(page, "links_run", false, { kind, message: "x" });
+    await settle(page, "links_view", true, { ...all, items: all.items.slice(0, left) });
+    await expect(page.getByRole("alert")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.locator("section.links")).toHaveCount(0);
+  });
+}
+
 test("Open note goes to that note on the Notes page", async ({ page }) => {
   await open(page, 1200);
   await settle(page, "links_view", true, data(WORDS.english));

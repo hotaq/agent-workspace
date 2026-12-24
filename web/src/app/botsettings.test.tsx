@@ -145,6 +145,23 @@ describe("Bot settings (S33 PR 8c)", () => {
     expect(w.page()!.textContent).not.toContain(BS.failed);
   });
 
+  test("a server that Settings says can't be used names no bot, and its switch still works", async () => {
+    const w = await open("rev", { ...REV, mcp: ["alpha"] });
+    await w.hub.resolve("mcp_servers_list", undefined, [
+      { name: "alpha", status: "failed", why: "bot_folder" },
+      { name: "beta", status: "on" },
+      { name: "gamma", status: "failed", why: "start" },
+      { name: "delta", status: "off" },
+    ]);
+    const sw = (name: string) => w.$<HTMLButtonElement>(`.sw[aria-label="${BS.use(name)}"]`)!;
+    const line = (name: string) => document.getElementById(sw(name).getAttribute("aria-describedby")!)!.textContent;
+    expect(["alpha", "beta", "gamma", "delta"].map(line)).toEqual([BS.mcpUnusable, BS.usedBy(["Default"]), BS.usedBy(["Default"]), BS.mcpOff]);
+    expect([sw("alpha").getAttribute("aria-checked"), sw("alpha").disabled]).toEqual(["true", false]);
+    await click(sw("alpha"));
+    expect(w.hub.calls.at(-1)![1]).toMatchObject({ mcp: [] });
+    expect(line("alpha")).toBe(BS.mcpUnusable);
+  });
+
   test("switches end on what was saved, also when an earlier save failed (I76)", async () => {
     const w = await open();
     await w.hub.resolve("mcp_servers_list", undefined, [{ name: "alpha" }, { name: "beta" }]);

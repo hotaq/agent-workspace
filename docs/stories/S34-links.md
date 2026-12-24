@@ -5,7 +5,7 @@ Status: building; screen pictures approved by the owner 2026-12-24 · Owner: Dev
 The owner can press one button, see which memories and notes say the same thing, disagree or are out of date,
 and fix a memory or a note with changes that can be undone. The model only suggests. The owner decides.
 
-Design: the map, option A of `docs/design/S34-links-v2/` on `uxui/s34-links-v2` @ 0abd798b, chosen by the owner
+Design: the map, option A of `docs/design/S34-links-v2/` on `uxui/s34-links-v2` @ a06192cd (part 1 of its `spec.md` is the screen), chosen by the owner
 2026-12-24. It replaces direction B (cards with a small map, `docs/design/S34-graph/spec.md` on `uxui/s34-graph-mocks`
 @ 485c6054), whose wording and states still hold where the new design says nothing. A "card" below is one suggestion,
 opened from its label on the map.

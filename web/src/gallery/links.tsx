@@ -1,6 +1,6 @@
 // Dev-only page: every S34 PR 3 state on the real tokens.css + app.css. Sample data only (made-up bots, memories and notes).
-// `npx vite` → /links.html#results; states: results, few, zero, never, running, none, changed, error, error-first, large, left-one,
-// left-many, dismissed, nomatch, unread. The build only has index.html, so this never ships.
+// `npx vite` → /links.html#results; states: results, few, zero, never, running, none, changed, dropped, reread, error, error-first,
+// large, left-one, left-many, dismissed, nomatch, unread. The build only has index.html, so this never ships.
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import "../styles/tokens.css";
@@ -84,13 +84,15 @@ const STATES: Record<string, LinksLookProps> = {
   never: RUN,
   running: { ...RUN, running: true, last: LAST },
   none: { ...RUN, last: { ...LAST, items: 15 } },
-  changed: { ...RUN, last: { ...LAST, items: 17 }, changed: true },
+  changed: { ...RUN, links: LINKS.filter((l) => l.kind === "related"), last: { ...LAST, items: 17 }, gone: 2 },
+  dropped: { ...RUN, ...DATA, last: LAST, gone: 2 },
+  reread: { ...RUN, ...DATA, last: LAST, reread: true },
   error: { ...RUN, ...DATA, last: LAST, error: { when: "10:05", reason: "The request timed out after 2 minutes." } },
   "error-first": { ...RUN, error: { when: "10:05", reason: "The request timed out after 2 minutes." } },
   large: { ...RUN, items: BIG, counts: { memories: 100, notes: 100, reads: 200 }, links: MANY, last: { ...LAST, read: 200, of: 240 } },
   "left-one": { ...RUN, ...DATA, last: LAST, leftOut: 1 },
   "left-many": { ...RUN, ...DATA, last: LAST, leftOut: 12 },
-  dismissed: { ...RUN, links: LINKS.filter((l) => l.kind === "related"), dismissed: 5, last: LAST },
+  dismissed: { ...RUN, ...DATA, dismissed: LINKS.filter((l) => l.kind !== "related").map((l) => l.id), last: LAST },
   nomatch: { ...RUN, ...DATA, last: LAST },
   unread: {}, // before the counts are read
 };
@@ -98,22 +100,20 @@ const STATES: Record<string, LinksLookProps> = {
 /** Stands in for the logic in LinksScreen and model.ts: enough to press everything */
 function Sample() {
   const start = STATES[state] ?? STATES.results;
-  const [gone, setGone] = useState<string[]>([]);
+  const [dismissed, setDismissed] = useState<string[]>(start.dismissed ?? []);
   const [running, setRunning] = useState(!!start.running);
   const [filter, setFilter] = useState<LinkFilter>({ bot: state === "nomatch" ? "cooking" : null, scope: "both" });
-  const all = start.items ?? {};
   const fits = (ref: string) => {
-    const { kind, where } = all[ref];
-    return (filter.scope === "both" || filter.scope === kind) && (!filter.bot || (typeof where === "object" && "bot" in where && where.bot.id === filter.bot));
+    const item = start.items?.[ref];
+    return !!item && (filter.scope === "both" || filter.scope === item.kind) && (!filter.bot || (typeof item.where === "object" && "bot" in item.where && item.where.bot.id === filter.bot));
   };
   const filtered = !!filter.bot || filter.scope !== "both";
-  const links = running ? [] : start.links?.filter((l) => !gone.includes(l.id) && (!filtered || l.refs.some(fits)));
-  const ends = new Set(links?.flatMap((l) => l.refs));
-  const items = filtered ? Object.fromEntries(Object.entries(all).filter(([ref]) => fits(ref) || ends.has(ref))) : all;
+  const links = running ? [] : start.links?.filter((l) => !dismissed.includes(l.id) && (!filtered || l.refs.some(fits)));
   return (
     <LinksPage behind={false} narrow={narrow} onClose={no} toolbar={narrow ? <BackButton onBack={no} /> : undefined}
-      {...start} items={items} links={links} dismissed={(start.dismissed ?? 0) + gone.length} running={running} filter={filter} onFilter={setFilter}
-      onFind={() => setRunning(true)} onCancel={() => setRunning(false)} onRetry={() => setRunning(true)} onDismiss={(id) => setGone([...gone, id])} onOpenNote={no} />
+      {...start} links={links} every={start.links} dismissed={dismissed} running={running} filter={filter} onFilter={setFilter}
+      onFind={() => setRunning(true)} onCancel={() => setRunning(false)} onRetry={() => setRunning(true)} onReread={no}
+      onDismiss={(id) => setDismissed([...dismissed, id])} onUndo={(id) => setDismissed(dismissed.filter((d) => d !== id))} onOpenNote={no} />
   );
 }
 

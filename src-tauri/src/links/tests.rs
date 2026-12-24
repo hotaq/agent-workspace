@@ -342,7 +342,7 @@ fn the_buttons_change_only_what_they_offer() {
 fn the_last_good_run_stays_until_its_items_change() {
     use super::session::Links;
     let mut lab = Lab::new();
-    lab.owner.add(&Scope::All, "ONE likes short replies").unwrap();
+    let one = lab.owner.add(&Scope::All, "ONE likes short replies").unwrap();
     lab.owner.add(&Scope::All, "TWO wants long replies").unwrap();
     lab.owner.add(&Scope::All, "THREE").unwrap();
     let links = Links::default();
@@ -362,7 +362,12 @@ fn the_last_good_run_stays_until_its_items_change() {
     // the note is deleted: it and its card are gone, the other card stays
     lab.vault.delete(&note).unwrap();
     let shown = links.view(&lab.stores(), "codex").result.unwrap();
-    assert_eq!((shown.read, shown.items.len(), shown.cards.len()), (4, 3, 1));
+    assert_eq!((shown.read, shown.items.len(), shown.cards.len(), shown.gone), (4, 3, 1, 0)); // a related link is no suggestion
+
+    // a memory of the conflict is edited: that suggestion is gone, and counted
+    lab.owner.edit(&Scope::All, &one.id, "ONE, edited").unwrap();
+    let shown = links.view(&lab.stores(), "codex").result.unwrap();
+    assert_eq!((shown.cards.len(), shown.gone), (0, 1));
 }
 
 #[test]

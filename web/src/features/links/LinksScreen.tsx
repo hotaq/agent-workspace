@@ -13,6 +13,8 @@ export type LinksShelf = {
   /** counts the answers asked for: an older one never replaces a newer one */
   asked: number;
   dismissed: Set<string>;
+  /** the last read failed: the map on screen may be out of date */
+  stale?: boolean;
   /** `read`: a read's failure, ended by the next read that works; a run's failure stays */
   error?: { at: number; kind: string; read?: boolean };
   /** the page on screen, told of a change */
@@ -32,9 +34,9 @@ export function LinksScreen({ api, shelf, bots, onOpenNote, ...page }: {
   const load = () => {
     const asked = ++shelf.asked;
     api.invoke<LinksData>("links_view").then(
-      (data) => { if (asked === shelf.asked) set({ data, ...(shelf.error?.read && { error: undefined }) }); },
-      // with a result on screen it stays; without one the failure is what there is to show
-      (e) => { if (asked === shelf.asked && !shelf.data) set({ error: { at: Date.now(), kind: kindOf(e), read: true } }); },
+      (data) => { if (asked === shelf.asked) set({ data, stale: false, ...(shelf.error?.read && { error: undefined }) }); },
+      // what is on screen stays, and says it may be out of date; with nothing on screen the failure is all there is
+      (e) => { if (asked === shelf.asked) set(shelf.data ? { stale: true } : { error: { at: Date.now(), kind: kindOf(e), read: true } }); },
     );
   };
   const find = () => {
@@ -42,7 +44,7 @@ export function LinksScreen({ api, shelf, bots, onOpenNote, ...page }: {
     shelf.asked++;
     set({ running: true, error: undefined });
     api.invoke<LinksData>("links_run").then(
-      (data) => { shelf.asked++; set({ data, running: false, dismissed: new Set() }); },
+      (data) => { shelf.asked++; set({ data, running: false, stale: false, dismissed: new Set() }); },
       // what is there to read may be why it failed: the numbers beside the button are read again
       (e) => { set({ running: false, error: kindOf(e) === "links_cancelled" ? undefined : { at: Date.now(), kind: kindOf(e) } }); load(); },
     );
@@ -54,14 +56,16 @@ export function LinksScreen({ api, shelf, bots, onOpenNote, ...page }: {
   }, [shelf]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const { data, running, error } = shelf;
-  const look = data ? view(data, { running, error, dismissed: shelf.dismissed, filter }, bots) : error && { error: { when: "", reason: "" } };
+  const look = data ? view(data, { running, error, reread: shelf.stale, dismissed: shelf.dismissed, filter }, bots) : error && { error: { when: "", reason: "" } };
   return (
     <LinksPage {...page} {...look}
       onFind={data ? find : undefined}
       onCancel={() => void api.invoke("links_cancel").catch(() => {})}
       onRetry={data ? find : () => { set({ error: undefined }); load(); }}
       onFilter={setFilter}
+      onReread={load}
       onDismiss={(id) => set({ dismissed: new Set(shelf.dismissed).add(id) })}
+      onUndo={(id) => set({ dismissed: new Set([...shelf.dismissed].filter((d) => d !== id)) })}
       onOpenNote={(ref) => {
         const item = data && basis(data, running).find((i) => i.ref === ref);
         if (item && item.kind === "note") onOpenNote(item.id);

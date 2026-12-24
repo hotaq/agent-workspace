@@ -1,83 +1,116 @@
-// S34: the map's order and threads. Made-up items.
+// S34: the map's groups, columns and lines. Made-up items.
 import { describe, expect, test } from "vitest";
-import { type Anchor, columns, slipAt, threads } from "./layout.ts";
+import { type Box, type Col, columns, ends, groups, pairs, route, slipAt, type Way } from "./layout.ts";
 import type { ItemLink, LinkItem } from "./LinksLook.tsx";
 
 const bot = (id: string, name: string) => ({ bot: { id, name, role: "General", colour: 8 as const } });
 const item = (ref: string, where: LinkItem["where"]): LinkItem => ({ ref, kind: typeof where === "object" && "folder" in where ? "note" : "memory", where, text: ref });
+const link = (kind: ItemLink["kind"], id: string, ...refs: string[]): ItemLink => ({ id, kind, refs });
 
-describe("columns", () => {
+test("an idea has a line from each item to its draft", () => {
+  expect(pairs(link("idea", "x", "a", "b"))).toEqual([["a", "x"], ["b", "x"]]);
+  expect(ends(link("idea", "x", "a", "b"))).toEqual(["x", "a", "b"]);
+  expect(pairs(link("stale", "s", "a", "b"))).toEqual([["a", "b"]]);
+});
+
+describe("groups and columns", () => {
   const items = [
     item("i1", { folder: "Work" }), item("i2", bot("trip", "Trip planner")), item("i3", "all"), item("i4", bot("gone", "Unknown bot")),
     item("i5", { folder: "Study" }), item("i6", bot("review", "Code review")), item("i7", "all"), item("i8", { folder: "Work" }),
   ];
-  test("by who can read: All chats, bots in the bot list's order, folders by name; items in the order they came", () => {
-    const [all, bots, folders] = columns(items, ["review", "trip"]);
-    expect(all).toEqual([{ id: "all", name: "All chats", refs: ["i3", "i7"] }]);
-    expect(bots.map((g) => [g.name, g.refs])).toEqual([["Code review", ["i6"]], ["Trip planner", ["i2"]], ["Unknown bot", ["i4"]]]);
-    expect(folders.map((g) => [g.name, g.refs])).toEqual([["Notes · Study", ["i5"]], ["Notes · Work", ["i1", "i8"]]]);
+  const all = groups(items, ["review", "trip"], ["idea"]);
+  const refs = (cols: ReturnType<typeof columns>) => cols.map((col) => col.map((c) => c.ref));
+
+  test("by who can read: All chats, bots in the bot list's order, the drafts, folders by name", () => {
+    expect(all.map((g) => [g.name, g.kind, g.refs])).toEqual([
+      ["All chats", 0, ["i3", "i7"]],
+      ["Code review", 1, ["i6"]], ["Trip planner", 1, ["i2"]], ["Unknown bot", 1, ["i4"]], ["Ideas, not saved", 1, ["idea"]],
+      ["Notes · Study", 2, ["i5"]], ["Notes · Work", 2, ["i1", "i8"]],
+    ]);
   });
-  test("a column with nothing is empty", () => {
-    expect(columns([item("i1", "all")], [])).toEqual([[{ id: "all", name: "All chats", refs: ["i1"] }], [], []]);
+  test("three columns, one per kind; inside a group the surest link's items come first", () => {
+    const links = [link("conflict", "c", "i8", "i7")];
+    expect(refs(columns(all, links, 3))).toEqual([["i7", "i3"], ["i6", "i2", "i4", "idea"], ["i5", "i8", "i1"]]);
+    expect(refs(columns(all, links, 1))).toEqual([["i7", "i3", "i6", "i2", "i4", "idea", "i5", "i8", "i1"]]);
+  });
+  test("a kind that is missing gives its column to a long one, and a short one stays whole", () => {
+    const of = (chats: number) => groups([...Array.from({ length: chats }, (_, n) => item(`m${n}`, "all")), item("n1", { folder: "A" })], [], []);
+    expect(refs(columns(of(14), [], 3)).map((col) => col.length)).toEqual([7, 7, 1]);
+    expect(refs(columns(of(4), [], 3)).map((col) => col.length)).toEqual([4, 1]);
   });
 });
 
-const at = (col: number, y: number): Anchor => ({ l: 100 + col * 300, r: 250 + col * 300, y, col });
-const AT: Record<string, Anchor> = { a: at(0, 40), b: at(0, 120), c: at(0, 60), d: at(0, 140), e: at(1, 40), f: at(2, 40), draft: at(1, 200) };
-const link = (kind: ItemLink["kind"], id: string, ...refs: string[]): ItemLink => ({ id, kind, refs });
-const numbers = (d: string) => d.match(/-?[\d.]+/g)!.map(Number);
+/** three columns of 300 px: words from 80 to 220 in each, three things in each */
+const COLS: Col[] = [0, 1, 2].map((c) => ({ x: c * 300, l: c * 300 + 80, r: c * 300 + 220, blocks: [[0, 20], [30, 90], [110, 170]] }));
+const box = (c: number, y: number): Box => ({ c, g: "g", y, l: c * 300 + 74, r: c * 300 + 226 });
+const AT: Record<string, Box> = { a: box(0, 50), b: box(0, 130), c: box(1, 50), d: box(1, 130), e: box(2, 130), x: box(1, 210) };
+const way = (l: ItemLink): Way => ({ id: l.id, pairs: pairs(l), chip: l.kind !== "related" });
 
-describe("threads", () => {
-  test("between columns: from the words of the left one to the mark of the right one, whichever is named first", () => {
-    const [one] = threads([link("conflict", "c", "e", "a")], AT, 900, false);
-    expect(numbers(one.d)).toEqual([250, 40, 332.5, 40, 317.5, 40, 400, 40]);
-    expect(one.chip).toEqual([360, 40]);
+/** points along a path of M, H, V and C */
+function points(d: string) {
+  const out: [number, number][] = [];
+  let x = 0, y = 0;
+  for (const [, cmd, args] of d.matchAll(/([MHVC])([^MHVC]*)/g)) {
+    const n = args.trim().split(/\s+/).map(Number);
+    const [x0, y0] = [x, y];
+    const [x1, y1] = cmd === "H" ? [n[0], y] : cmd === "V" ? [x, n[0]] : [n.at(-2)!, n.at(-1)!];
+    if (cmd !== "M") {
+      for (let i = 0; i <= 40; i++) {
+        const t = i / 40, u = 1 - t;
+        const at = (p0: number, p1: number, p2: number, p3: number) => u * u * u * p0 + 3 * u * u * t * p1 + 3 * u * t * t * p2 + t * t * t * p3;
+        out.push(cmd === "C" ? [at(x0, n[0], n[2], x1), at(y0, n[1], n[3], y1)] : [x0 + (x1 - x0) * t, y0 + (y1 - y0) * t]);
+      }
+    }
+    [x, y] = [x1, y1];
+  }
+  return out;
+}
+const onWords = (d: string, cols = COLS) => points(d).filter(([x, y]) => cols.some((c) => x > c.l && x < c.r && c.blocks.some(([top, bottom]) => y > top && y < bottom)));
+
+describe("lines", () => {
+  const all = [link("conflict", "con", "a", "e"), link("duplicate", "dup", "a", "b"), link("stale", "old", "b", "c"), link("idea", "x", "a", "d"), link("related", "rel", "c", "d")];
+  const drawn = () => route(AT, all.map(way), COLS, 900, 260);
+
+  test("one path per link, the same for the same input, and none over words", () => {
+    const out = drawn();
+    expect(out.map((t) => t.id)).toEqual(["con", "dup", "old", "x", "rel"]);
+    expect(out).toEqual(drawn());
+    expect(out.find((t) => t.id === "x")!.d.match(/M/g)).toHaveLength(2);
+    for (const thread of out) {
+      expect(onWords(thread.d)).toEqual([]);
+      expect(Math.min(...points(thread.d).map(([x]) => x))).toBeGreaterThanOrEqual(0);
+    }
   });
-  test("labels stay out of the words: before the right-hand mark between columns, and a long loop stays in the gutter", () => {
-    const [across] = threads([link("conflict", "c", "a", "far")], { ...AT, far: at(2, 2000) }, 900, false);
-    expect(across.chip![0]).toBe(660);
-    expect(across.chip![1]).toBeGreaterThan(1500);
-    expect(across.chip![1]).toBeLessThan(2000);
-    const [loop] = threads([link("conflict", "c", "e", "low")], { ...AT, low: at(1, 3000) }, 900, false);
-    expect(loop.chip![0]).toBe(346); // 400 - 72 * 3/4
+  test("a label for each suggestion, none for a related link, and two in one gutter stay apart", () => {
+    const chips = drawn().flatMap((t) => (t.chip ? [{ id: t.id, ...t.chip }] : []));
+    expect(chips.map((c) => c.id)).toEqual(["con", "dup", "old", "x"]);
+    for (const a of chips) {
+      for (const b of chips) if (a !== b && a.g === b.g) expect(Math.abs(a.y - b.y)).toBeGreaterThanOrEqual(32);
+    }
   });
-  test("in one column: a loop left of the marks; a second one there goes further out, and the labels stay apart", () => {
-    const [one, two] = threads([link("duplicate", "x", "a", "b"), link("duplicate", "y", "c", "d")], AT, 900, false);
-    expect(numbers(one.d)).toEqual([100, 40, 50, 40, 50, 120, 100, 120]);
-    expect(numbers(two.d)[2]).toBe(28);
-    expect(Math.abs(one.chip![0] - two.chip![0]) >= 72 || Math.abs(one.chip![1] - two.chip![1]) >= 26).toBe(true);
-    expect(one.chip![0]).toBeGreaterThanOrEqual(34);
+  test("two lines side by side in a gutter take two lanes", () => {
+    const [one, two] = route(AT, [way(link("duplicate", "1", "a", "b")), way(link("duplicate", "2", "a", "b"))], COLS, 900, 260);
+    expect(one.d).not.toBe(two.d);
   });
-  test("no loop leaves the map on the left", () => {
-    const many = Array.from({ length: 8 }, (_, n) => link("duplicate", `d${n}`, "a", "b"));
-    for (const thread of threads(many, AT, 900, false)) expect(Math.min(...numbers(thread.d))).toBeGreaterThanOrEqual(0);
+  test("one column: inside a group round the left, between groups round the free right side", () => {
+    const cols: Col[] = [{ x: 0, l: 80, r: 280, blocks: [[0, 20], [30, 90], [110, 170]] }];
+    const at = { a: { ...box(0, 50), r: 286 }, b: { ...box(0, 130), r: 286 }, z: { ...box(0, 150), r: 286, g: "h" } };
+    const [inside, across] = route(at, [way(link("stale", "s", "a", "b")), way(link("conflict", "c", "a", "z"))], cols, 360, 200);
+    expect(Math.min(...points(inside.d).map(([x]) => x))).toBeLessThan(74);
+    expect(Math.max(...points(across.d).map(([x]) => x))).toBeGreaterThan(286);
+    expect(onWords(inside.d, cols)).toEqual([]);
+    expect(onWords(across.d, cols)).toEqual([]);
   });
-  test("an idea: a thread from each item to its draft, one label", () => {
-    const out = threads([link("idea", "draft", "a", "e", "f")], AT, 900, false);
-    expect(out.map((t) => t.key)).toEqual(["draft a", "draft e", "draft f"]);
-    expect(out.filter((t) => t.chip)).toHaveLength(1);
-  });
-  test("a related link has no label, and on a narrow page no thread", () => {
-    const links = [link("related", "r", "a", "e"), link("conflict", "c", "a", "f")];
-    expect(threads(links, AT, 900, false).map((t) => !!t.chip)).toEqual([false, true]);
-    expect(threads(links, AT, 360, true).map((t) => t.id)).toEqual(["c"]);
-  });
-  test("narrow: between columns it goes round the right side, inside the map", () => {
-    const [one] = threads([link("stale", "s", "a", "f")], AT, 360, true);
-    expect(numbers(one.d)).toEqual([250, 40, 360, 40, 360, 40, 850, 40]);
-    expect(one.chip![0]).toBe(326);
-  });
-  test("an end that is not on the map is left out, and the same input gives the same threads", () => {
-    const links = [link("conflict", "c", "a", "nowhere"), link("duplicate", "d", "a", "b")];
-    expect(threads(links, AT, 900, false).map((t) => t.id)).toEqual(["d"]);
-    expect(threads(links, AT, 900, false)).toEqual(threads(links, AT, 900, false));
+  test("an end that is not on the map is left out", () => {
+    expect(route(AT, [way(link("conflict", "c", "a", "nowhere")), way(link("duplicate", "d", "a", "b"))], COLS, 900, 260).map((t) => t.id)).toEqual(["d"]);
+    expect(route({}, [], [], 0, 0)).toEqual([]);
   });
 });
 
-test("an opened pair is centred on its thread and stays inside the map", () => {
-  const slip = { width: 600, height: 300 }, map = { width: 900, height: 700 };
-  expect(slipAt([450, 350], slip, map)).toEqual({ left: 150, top: 200 });
-  expect(slipAt([40, 20], slip, map)).toEqual({ left: 0, top: 8 });
-  expect(slipAt([880, 690], slip, map)).toEqual({ left: 300, top: 392 });
-  expect(slipAt([200, 100], slip, { width: 360, height: 200 })).toEqual({ left: 0, top: 8 });
+test("an opened pair is centred on its line, inside the width and the part of the map on screen", () => {
+  const slip = { width: 600, height: 300 }, view = { width: 900, from: 100, to: 700 };
+  expect(slipAt({ x: 450, y: 350 }, slip, view)).toEqual({ left: 150, top: 200 });
+  expect(slipAt({ x: 40, y: 20 }, slip, view)).toEqual({ left: 0, top: 100 });
+  expect(slipAt({ x: 880, y: 690 }, slip, view)).toEqual({ left: 300, top: 400 });
+  expect(slipAt({ x: 200, y: 300 }, slip, { width: 360, from: 100, to: 200 })).toEqual({ left: 0, top: 100 });
 });

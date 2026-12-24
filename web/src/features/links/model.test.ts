@@ -7,7 +7,7 @@ const memory = (ref: string, scope: "all" | { bot: string }, text = ref): RunIte
 const note = (ref: string, folder: string, chars = 20): RunItem => ({ ref, kind: "note", id: `n-${ref}`, folder, title: ref, text: "words", chars, rev: "r" });
 const ITEMS: RunItem[] = [memory("i1", "all"), memory("i2", { bot: "review" }), note("i3", "Study", 1475), note("i4", "", 1000), memory("i5", { bot: "gone" })];
 const data = (more?: Partial<LinksData>): LinksData => ({ engine: "codex", items: ITEMS, over: 0, otherEngine: 2, result: null, ...more });
-const result = (more?: Partial<NonNullable<LinksData["result"]>>) => ({ at: Date.now(), read: ITEMS.length, items: ITEMS, over: 0, otherEngine: 0, cards: [{ kind: "conflict" as const, refs: ["i2", "i1"], why: "They disagree.", draft: null }, { kind: "related" as const, refs: ["i3", "i4"], why: "", draft: null }], ...more });
+const result = (more?: Partial<NonNullable<LinksData["result"]>>) => ({ at: Date.now(), gone: 0, read: ITEMS.length, items: ITEMS, over: 0, otherEngine: 0, cards: [{ kind: "conflict" as const, refs: ["i2", "i1"], why: "They disagree.", draft: null }, { kind: "related" as const, refs: ["i3", "i4"], why: "", draft: null }], ...more });
 const UI: Ui = { running: false, dismissed: new Set(), filter: { bot: null, scope: "both" } };
 
 describe("view", () => {
@@ -34,25 +34,22 @@ describe("view", () => {
   test("a dismissed card is gone and counted; its items stay on the map", () => {
     const v = view(data({ result: result() }), { ...UI, dismissed: new Set(["conflict:i1,i2"]) }, BOTS);
     expect(v.links!.map((l) => l.kind)).toEqual(["related"]);
-    expect(v.dismissed).toBe(1);
+    expect(v.dismissed).toEqual(["conflict:i1,i2"]);
+    expect(v.every!.map((l) => l.kind)).toEqual(["conflict", "related"]); // so that nothing on the map moves
     expect(Object.keys(v.items!)).toHaveLength(5);
-    expect(v.changed).toBe(false); // dismissed is not changed
+    expect(v.gone).toBe(0); // dismissed is not gone
   });
-  test("suggestions that went with their items are said as changed, never as nothing found", () => {
-    const changed = (items: RunItem[], cards = result().cards) => view(data({ result: result({ items, cards }) }), UI, BOTS).changed;
-    expect(changed(ITEMS.slice(2), [])).toBe(true);
-    expect(changed(ITEMS.slice(2), result().cards.slice(1))).toBe(true); // only a related link is left
-    expect(changed(ITEMS, [])).toBe(false); // nothing gone: the run found nothing
-    expect(changed(ITEMS.slice(0, 2), result().cards.slice(0, 1))).toBe(false); // a suggestion is still there
-    expect(view(data({ result: result({ items: ITEMS.slice(2), cards: [] }) }), { ...UI, running: true }, BOTS).changed).toBe(false);
+  test("how many suggestions went with their items is Rust's count, and none while a run reads", () => {
+    expect(view(data({ result: result({ gone: 2 }) }), UI, BOTS).gone).toBe(2);
+    expect(view(data({ result: result({ gone: 2 }) }), { ...UI, running: true }, BOTS).gone).toBe(0);
   });
-  test("filters keep the cards with such an item, and the map what fits plus the other end; only bots with a memory are offered", () => {
+  test("filters keep the links with such an item and every item on the map; only bots with a memory are offered", () => {
     const of = (filter: Ui["filter"]) => view(data({ result: result() }), { ...UI, filter }, BOTS);
     expect(of({ bot: "review", scope: "both" }).links!.map((l) => l.kind)).toEqual(["conflict"]);
-    // i1 does not fit, but the conflict of i2 ends there; what has no link and does not fit is not drawn
-    expect(Object.keys(of({ bot: "review", scope: "both" }).items!)).toEqual(["i1", "i2"]);
+    expect(Object.keys(of({ bot: "review", scope: "both" }).items!)).toHaveLength(5);
     expect(of({ bot: null, scope: "note" }).links!.map((l) => l.kind)).toEqual(["related"]);
     expect(of({ bot: null, scope: "both" }).bots!.map((b) => b.id)).toEqual(["review"]);
+    expect(view(data(), { ...UI, reread: true }, BOTS).reread).toBe(true);
   });
   test("a run shows all that it reads, with no line", () => {
     const v = view(data({ result: result() }), { ...UI, running: true }, BOTS);

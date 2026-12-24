@@ -1,5 +1,6 @@
 // S34: the Links map in the real built page (WebKit) with a fake Tauri, at 1200 and 420 px, with Thai and with English
-// text: words and labels never meet, a label opens both full texts, and 200 items draw and scroll. Sample data only.
+// text: words, labels and lines never meet, a label opens both full texts, nothing moves on a filter or a dismiss, and 200
+// items draw and scroll. Sample data only.
 import { expect, test, type Page } from "@playwright/test";
 import { fakeTauri, settle } from "./fake-tauri.ts";
 
@@ -37,10 +38,10 @@ function data(t: string[]) {
   const items = [memory("i1", t[0]), memory("i2", t[1]), memory("i3", t[2], { bot: "rev" }), memory("i4", t[3], { bot: "rev" }), note("i5", "Project", t[4]), note("i6", "Study", t[5]), memory("i7", t[6]), note("i8", "", t[7])];
   const card = (kind: string, refs: string[], draft: string | null = null) => ({ kind, refs, why: t[8], draft });
   const cards = [card("conflict", ["i1", "i2"]), card("duplicate", ["i3", "i4"]), card("idea", ["i5", "i6", "i8"], t[8]), card("stale", ["i7", "i5"]), card("related", ["i4", "i7"])];
-  return { engine: "codex", items, over: 0, otherEngine: 0, result: { at: Date.now(), read: items.length, items, cards, over: 0, otherEngine: 0 } };
+  return { engine: "codex", items, over: 0, otherEngine: 0, result: { at: Date.now(), read: items.length, items, cards, over: 0, otherEngine: 0, gone: 0 } };
 }
 
-/** 200 items over 4 places, with as many links as a run may return: 30 to decide and 120 related */
+/** 200 items over 4 places, with as many cards as a run may return: 30, all to decide */
 function big(t: string[]) {
   const long = (n: number) => `${n} ${t[n % t.length]}`;
   const items = Array.from({ length: 200 }, (_, n) =>
@@ -48,9 +49,8 @@ function big(t: string[]) {
   const ref = (n: number) => `i${(n % 200) + 1}`;
   const cards = [
     ...Array.from({ length: 30 }, (_, n) => ({ kind: n < 3 ? "conflict" : n < 17 ? "duplicate" : n < 26 ? "stale" : "idea", refs: [ref(n * 13), ref(n * 13 + 5)], why: "Both are about the same work", draft: n < 26 ? null : `Draft ${n}` })),
-    ...Array.from({ length: 120 }, (_, n) => ({ kind: "related", refs: [ref(n), ref(n * 7 + 3)], why: "", draft: null })),
   ];
-  return { engine: "codex", items, over: 40, otherEngine: 0, result: { at: Date.now(), read: items.length, items, cards, over: 40, otherEngine: 0 } };
+  return { engine: "codex", items, over: 40, otherEngine: 0, result: { at: Date.now(), read: items.length, items, cards, over: 40, otherEngine: 0, gone: 0 } };
 }
 
 async function open(page: Page, width: number) {
@@ -64,10 +64,10 @@ async function open(page: Page, width: number) {
   await page.getByRole("button", { name: "Links", exact: true }).click();
 }
 
-/** What is wrong with the map as drawn: words or labels that meet, or that stick out of the map */
+/** What is wrong with the map as drawn: words or labels that meet or stick out of the map, and lines over words */
 const wrong = (page: Page) => page.evaluate(() => {
   const map = document.querySelector(".lk-map")!;
-  const boxes = [...map.querySelectorAll<HTMLElement>(".lk-it > span, .lk-col h3, .lk-chip")]
+  const boxes = [...map.querySelectorAll<HTMLElement>(".lk-it > span, .lk-col h3 > span, .lk-dust small, .lk-chip")]
     .map((el) => ({ text: `${el.className || el.tagName} ${el.textContent}`, box: el.getBoundingClientRect() }));
   const edge = map.getBoundingClientRect();
   const out: string[] = [];
@@ -77,6 +77,21 @@ const wrong = (page: Page) => page.evaluate(() => {
       if (Math.min(a.box.right, b.box.right) - Math.max(a.box.left, b.box.left) > 1 && Math.min(a.box.bottom, b.box.bottom) - Math.max(a.box.top, b.box.top) > 1) out.push(`meet: ${a.text} / ${b.text}`);
     }
   });
+  // the words as painted, line by line, cut to what their box shows
+  const words = [...map.querySelectorAll<HTMLElement>(".lk-it > span, .lk-col h3 > span, .lk-dust small")].flatMap((el) => {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const box = el.getBoundingClientRect();
+    return [...range.getClientRects()].filter((r) => r.top < box.bottom - 1).map((r) => ({ r, text: el.textContent }));
+  });
+  for (const path of map.querySelectorAll<SVGPathElement>(".lk-threads path")) {
+    const from = path.ownerSVGElement!.getBoundingClientRect(), length = path.getTotalLength();
+    for (let at = 0; at <= length; at += 3) {
+      const point = path.getPointAtLength(at), x = point.x + from.x, y = point.y + from.y;
+      const hit = words.find(({ r }) => x > r.left + 1 && x < r.right - 1 && y > r.top + 1 && y < r.bottom - 1);
+      if (hit) { out.push(`line ${path.dataset.link} over: ${hit.text}`); break; }
+    }
+  }
   return out;
 });
 
@@ -98,13 +113,16 @@ for (const width of [1200, 420]) {
         await chip.click(); // fails if something lies over the label
         await expect(slip).toBeFocused();
         const full = await slip.locator(".lk-full").allTextContents();
-        for (const words of name.slice(name.indexOf(": ") + 2).split(" · ")) expect(full, name).toContain(words);
+        expect(name.slice(name.indexOf(": ") + 2)).toBe(name.startsWith("Idea") ? full[0] : full.join(" and "));
         const box = (await slip.boundingBox())!;
         expect(box.x).toBeGreaterThanOrEqual(0);
         expect(box.x + box.width).toBeLessThanOrEqual(width);
         await expect(slip.locator("h3")).toBeInViewport();
         await noSideScroll(page, width);
-        if (SHOTS) await page.screenshot({ path: `${SHOTS}/s34-links-${width}-${language}-open-${n + 1}.png` });
+        if (SHOTS) {
+          await page.waitForTimeout(400); // the two texts travel for 0.3 s: taken before that, both pages show at once
+          await page.screenshot({ path: `${SHOTS}/s34-links-${width}-${language}-open-${n + 1}.png` });
+        }
         await page.keyboard.press("Escape");
         await expect(slip).toHaveCount(0);
         await expect(chip).toBeFocused();
@@ -119,7 +137,11 @@ for (const width of [1200, 420]) {
     await settle(page, "links_view", true, set);
     await expect(page.locator("section.links .lk-chip")).toHaveCount(30);
     console.log(`links: 200 items on screen at ${width} px in ${Date.now() - start} ms`);
-    await expect(page.locator("section.links .lk-it")).toHaveCount(204); // with the four drafts
+    // an item with a link shows its words, the rest are dots; four drafts besides
+    const linked = new Set(set.result.cards.flatMap((c) => c.refs)).size;
+    await expect(page.locator("section.links .lk-it")).toHaveCount(linked + 4);
+    const dots = await page.locator("section.links .lk-dust small").allTextContents();
+    expect(dots.reduce((sum, d) => sum + parseInt(d, 10), 0)).toBe(200 - linked);
     expect(await wrong(page)).toEqual([]);
     await noSideScroll(page, width);
     if (SHOTS) await page.screenshot({ path: `${SHOTS}/s34-links-${width}-200.png` });
@@ -140,6 +162,27 @@ for (const width of [1200, 420]) {
     const sorted = [...frames.gaps].sort((a, b) => a - b), at = (share: number) => Math.round(sorted[Math.floor((sorted.length - 1) * share)]);
     console.log(`links: scroll at ${width} px, ${frames.height} px high, ${sorted.length} frames: median ${at(0.5)} ms, 95% ${at(0.95)} ms, worst ${at(1)} ms`);
     expect(sorted.length).toBeGreaterThan(10);
+  });
+}
+
+for (const width of [1200, 420]) {
+  test(`at ${width} a filter, Dismiss and Undo move no item`, async ({ page }) => {
+    await open(page, width);
+    await settle(page, "links_view", true, data(WORDS.english));
+    await expect(page.locator("section.links .lk-chip")).toHaveCount(4);
+    const places = () => page.evaluate(() => [...document.querySelectorAll<HTMLElement>(".lk-it")].map((el) => `${el.dataset.ref} ${el.offsetLeft},${el.offsetTop}`));
+    const before = await places();
+    await page.locator("section.links [role=tab]", { hasText: "Conflict" }).click();
+    await expect(page.locator("section.links .lk-chip")).toHaveCount(1);
+    expect(await places()).toEqual(before);
+    await page.locator("section.links .lk-chip").click();
+    await page.getByRole("button", { name: "Dismiss, keep both" }).click();
+    await expect(page.getByRole("button", { name: "Undo" })).toBeFocused();
+    expect(await places()).toEqual(before);
+    if (SHOTS) await page.screenshot({ path: `${SHOTS}/s34-links-${width}-dismissed.png` });
+    await page.getByRole("button", { name: "Undo" }).click();
+    await expect(page.locator("section.links .lk-chip")).toBeFocused();
+    expect(await places()).toEqual(before);
   });
 }
 

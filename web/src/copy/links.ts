@@ -7,8 +7,6 @@ const n = (count: number, one: string, many = `${one}s`) => `${count.toLocaleStr
 export const L = {
   page: T.links.page,
   close: "Close Links",
-  lead: (engine: string) => `${engine} suggests which memories and notes belong together, which repeat or disagree, and what might be out of date. Nothing changes until you choose.`,
-
   find: "Find links",
   finding: "Finding links…",
   cancel: "Cancel",
@@ -32,6 +30,8 @@ export const L = {
   unchanged: "Nothing was changed.",
   tryAgain: "Try again",
   unread: "Couldn’t read your memories and notes.",
+  reread: "Couldn’t read your memories and notes again.",
+  rereadHow: "This map may be out of date. Nothing was changed.",
   /** why a run or a read failed, by the error's kind */
   reasons: { links_timeout: "The request timed out after 2 minutes.", links_failed: "Its reply couldn’t be used.", links_busy: "Another run has not ended yet.",
     links_stopped: "Codex stopped before it answered. Check your connection and usage limit, then click Try again.",
@@ -47,7 +47,6 @@ export const L = {
   reason: "Something went wrong.",
   noCategory: "No category",
   unknownBot: "Unknown bot",
-  fromLast: (when: string) => `From the last run, ${when}`,
 
   bot: "Bot",
   allBots: "All bots",
@@ -60,7 +59,13 @@ export const L = {
   by: (engine: string) => `Suggested by ${engine}`,
   draftFrom: (count: number, kind: "memory" | "note" | "item", folder?: string) =>
     `Draft from ${n(count, kind, kind === "memory" ? "memories" : undefined)}${folder ? ` in ${folder}` : ""}`,
-  dismiss: { conflict: "Dismiss conflict, keep both", duplicate: "Dismiss duplicate, keep both", stale: "Dismiss stale suggestion, keep both", idea: "Dismiss idea" },
+  back: "Back to map",
+  dismiss: { conflict: "Dismiss, keep both", duplicate: "Dismiss, keep both", stale: "Dismiss, keep both", idea: "Dismiss idea" },
+  dismissedBoth: "Dismissed. Both are kept.",
+  dismissedIdea: "Dismissed the idea. Nothing was saved.",
+  undo: "Undo",
+  undone: "Undone.",
+  stopped: "Stopped. Nothing was changed.",
   memory: "Memory",
   note: "Note",
   newMemory: "New memory",
@@ -75,14 +80,20 @@ export const L = {
   found: (count: number) => n(count, "suggestion"),
 
   mapName: "Map of suggested links",
-  draft: "Draft",
+  suggestions: "Suggestions",
+  /** how a screen reader names a suggestion's label */
+  named: (type: string, texts: string[]) => `${type}: ${texts.join(" and ")}`,
+  ideas: "Ideas, not saved",
+  dots: (count: number) => `${count.toLocaleString("en-US")} more with no links`,
+  items: (count: number) => n(count, "item"),
+  relatedNote: (count: number) => (count === 1 ? "1 related link needs no action." : `${count} related links need no action.`),
+  dropped: (count: number) =>
+    count === 1 ? "1 suggestion is gone because its text changed after the last run." : `${count} suggestions are gone because their text changed after the last run.`,
 
   few: "Too few items to link",
   fewHow: "Links need at least 4 memories or notes. Add memories from a chat or on the Memory page, or write a note, then come back.",
   never: "No suggestions yet",
   neverHow: (engine: string) => `Find links asks ${engine} to compare your memories and notes. It runs only when you press the button.`,
-  looking: "Looking for links",
-  lookingHow: (engine: string) => `Your memories and notes are on the map. Suggestions appear here when ${engine} is done; nothing is changed.`,
   none: "No links found",
   nothingToReview: "Nothing to review",
   noneHow: (items: number) => `Nothing in your ${items} memories and notes looks repeated, in conflict or out of date. Run it again after you add more.`,
@@ -91,4 +102,5 @@ export const L = {
   allDismissed: "No suggestions left",
   allDismissedHow: "You dismissed them all. Your memories and notes did not change. Find links again to look once more.",
   noMatch: "No suggestions match these filters.",
+  clearFilters: "Clear filters",
 };

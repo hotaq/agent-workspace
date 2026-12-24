@@ -121,6 +121,8 @@ pub struct Shown {
     pub read: usize,
     pub items: Vec<Item>,
     pub cards: Vec<ShownCard>,
+    /// Suggestions (not related links) that are no longer among `cards`: an item of theirs changed or was deleted
+    pub gone: usize,
     pub over: usize,
     pub other_engine: usize,
 }
@@ -167,7 +169,10 @@ fn current(from: &Stores, engine: &str, now: &Run, last: Last) -> (Vec<Item>, Ve
 
 fn shown(from: &Stores, engine: &str, now: &Run, last: Last) -> Shown {
     let (at, ran) = (last.at, last.run.clone());
+    let suggestions = |cards: &[Card]| cards.iter().filter(|c| c.kind != Kind::Related).count();
+    let had = suggestions(&last.cards);
     let (items, cards) = current(from, engine, now, last);
+    let gone = had - suggestions(&cards);
     let run = Run { items, ..ran.clone() };
     let cards = cards
         .into_iter()
@@ -184,7 +189,7 @@ fn shown(from: &Stores, engine: &str, now: &Run, last: Last) -> Shown {
             ShownCard { card, offers }
         })
         .collect();
-    Shown { at, read: ran.items.len(), items: run.items, cards, over: ran.left.over, other_engine: ran.left.other_engine }
+    Shown { at, read: ran.items.len(), items: run.items, cards, gone, over: ran.left.over, other_engine: ran.left.other_engine }
 }
 
 /// The card or the items it was built on are not what the screen showed. The message is the ref of the item to name,

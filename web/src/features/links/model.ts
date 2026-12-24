@@ -9,7 +9,9 @@ export type RunItem =
   | { ref: string; kind: "note"; id: string; folder: string; title: string; text: string; chars: number; rev: string };
 export type RunCard = { kind: LinkKind; refs: string[]; why: string; draft: string | null };
 /** The last good run. Cards whose items changed since are already left out by Rust. */
-export type LinksResult = { at: number; read: number; items: RunItem[]; cards: RunCard[]; over: number; otherEngine: number };
+export type LinksResult = { at: number; read: number; items: RunItem[]; cards: RunCard[]; over: number; otherEngine: number;
+  /** suggestions (not related links) left out because an item of theirs changed or was deleted since the run */
+  gone: number };
 /** `links_view` and `links_run`. `items`, `over`, `otherEngine`: what a run would read now */
 export type LinksData = { engine: "codex" | "claude"; items: RunItem[]; over: number; otherEngine: number; result: LinksResult | null };
 export type BotName = { id: string; name: string; role: string; color: number };
@@ -37,7 +39,7 @@ export function when(at: number, now = Date.now()): string {
   return `${day} ${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
-export type Ui = { running: boolean; error?: { at: number; kind: string }; dismissed: ReadonlySet<string>; filter: LinkFilter };
+export type Ui = { running: boolean; error?: { at: number; kind: string }; reread?: boolean; dismissed: ReadonlySet<string>; filter: LinkFilter };
 
 /** What is on screen: while a run reads, what it reads; after it, what the last run read */
 export const basis = (data: LinksData, running: boolean) => (running || !data.result ? data.items : data.result.items);
@@ -56,13 +58,7 @@ export function view(data: LinksData, ui: Ui, botList: BotName[]): LinksLookProp
     const i = items[ref];
     return !!i && (scope === "both" || i.kind === scope) && (bot === null || (typeof i.where === "object" && "bot" in i.where && i.where.bot.id === bot));
   };
-  const filtered = bot !== null || scope !== "both";
-  const links = filtered ? kept.filter((l) => l.refs.some(fits)) : kept;
-  // filtered: what fits, and the other end of its links
-  const ends = new Set(links.flatMap((l) => l.refs));
-  const onMap = filtered ? Object.fromEntries(Object.entries(items).filter(([ref]) => fits(ref) || ends.has(ref))) : items;
-  // the run's suggestions went with the items that changed or were deleted since: that is not "nothing found"
-  const changed = !ui.running && !!result && result.items.length < result.read && !result.cards.some((c) => c.kind !== "related");
+  const links = bot !== null || scope !== "both" ? kept.filter((l) => l.refs.some(fits)) : kept;
 
   const reads = data.items.length;
   const memories = data.items.filter((i) => i.kind === "memory").length;
@@ -75,10 +71,13 @@ export function view(data: LinksData, ui: Ui, botList: BotName[]): LinksLookProp
     running: ui.running,
     last: result ? { when: when(result.at), items: result.read, ...(result.over > 0 && { read: result.read, of: result.read + result.over }) } : undefined,
     error,
-    items: onMap,
+    // every item and every link of the run stays on the map: filtering and dismissing never move an item
+    items,
     links,
-    changed,
-    dismissed: all.length - kept.length,
+    every: all,
+    dismissed: all.filter((l) => ui.dismissed.has(l.id)).map((l) => l.id),
+    gone: ui.running ? 0 : result?.gone ?? 0,
+    reread: ui.reread,
     // only the bots that have a memory here: no choice that shows nothing
     bots: [...bots.values()].filter((b) => Object.values(items).some((i) => typeof i.where === "object" && "bot" in i.where && i.where.bot.id === b.id)),
     filter: ui.filter,

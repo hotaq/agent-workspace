@@ -16,7 +16,7 @@ const ITEMS: RunItem[] = [
   { ref: "i4", kind: "note", id: "n-2", folder: "Study", title: "Plan", text: "Read.", chars: 5, rev: "r" },
 ];
 const BEFORE: LinksData = { engine: "codex", items: ITEMS, over: 0, otherEngine: 0, result: null };
-const AFTER: LinksData = { ...BEFORE, result: { at: Date.now(), read: 4, items: ITEMS, over: 0, otherEngine: 0, cards: [{ kind: "conflict", refs: ["i1", "i3"], why: "They disagree.", draft: null }] } };
+const AFTER: LinksData = { ...BEFORE, result: { at: Date.now(), gone: 0, read: 4, items: ITEMS, over: 0, otherEngine: 0, cards: [{ kind: "conflict", refs: ["i1", "i3"], why: "They disagree.", draft: null }] } };
 
 let root: Root;
 let host: HTMLDivElement;
@@ -50,9 +50,23 @@ test("a run goes on while the page is closed, and its cards are there on the way
   expect($(".lk-slip")!.textContent).toContain("They disagree.");
   // an old view answering after a newer run never takes the result away
   await answer("links_view", AFTER);
-  await click($(".lk-slip .lk-x"));
+  await click($(".lk-slip .lk-foot button"));
   expect($(".lk-chip")).toBeNull();
-  expect($(".lk-say h3")!.textContent).toBe("No suggestions left");
+  expect($(".lk-msg h3")!.textContent).toBe("No suggestions left");
+  await click($(".lk-done button"));
+  expect($(".lk-chip")).not.toBeNull();
+});
+test("a read that fails over a map says so, and Try again reads again", async () => {
+  await open();
+  await answer("links_view", AFTER);
+  await act(async () => root.render(<div />));
+  await open();
+  await answer("links_view", { kind: "memory_unavailable", message: "x" }, true);
+  expect($("[role=alert]")!.textContent).toContain("Couldn’t read your memories and notes again.");
+  expect($(".lk-chip")).not.toBeNull();
+  await click($("[role=alert] button"));
+  await answer("links_view", AFTER);
+  expect($("[role=alert]")).toBeNull();
 });
 test("cancel is no error; a failure says why and Try again runs once more", async () => {
   await open();

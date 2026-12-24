@@ -120,7 +120,7 @@ describe("states", () => {
     expect($("p.sr")!.textContent).toBe("Your items changed");
     expect(host.textContent).not.toContain("No links found");
     await show({ ...FULL, gone: 2 });
-    expect($(".lk-notes")!.textContent).toContain("2 suggestions are gone because their items changed or were deleted after the last run.");
+    expect($(".lk-notes")!.textContent).toContain("2 suggestions are gone because their items changed, were deleted or stopped being shared after the last run.");
     // no suggestion and nothing gone: another item being edited or deleted says nothing
     await show({ ...RUN, items: ITEMS, links: [], last: { ...LAST, items: 6 }, gone: 0 });
     expect($(".lk-msg h3")!.textContent).toBe("No links found");

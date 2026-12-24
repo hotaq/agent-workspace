@@ -88,8 +88,8 @@ export const L = {
   items: (count: number) => n(count, "item"),
   relatedNote: (count: number) => (count === 1 ? "1 related link needs no action." : `${count} related links need no action.`),
   dropped: (count: number) =>
-    count === 1 ? "1 suggestion is gone because its items changed or were deleted after the last run."
-      : `${count} suggestions are gone because their items changed or were deleted after the last run.`,
+    count === 1 ? "1 suggestion is gone because its items changed, were deleted or stopped being shared after the last run."
+      : `${count} suggestions are gone because their items changed, were deleted or stopped being shared after the last run.`,
   /** a label at one end of a link whose line is not drawn: where the other end is */
   end: {
     with: (place: string) => `with ${place}`,

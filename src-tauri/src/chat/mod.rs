@@ -117,6 +117,8 @@ pub struct Chats {
     /// How many times the hub was closed. Changed only with `hub` locked. A command notes it when it comes in
     /// ([`Chats::epoch`]); if a close came since, the command never starts Codex (it would outlive the close).
     closes: AtomicU64,
+    /// S34: the one Links run going on ([`Chats::links_start`])
+    links_run: Mutex<Option<Arc<crate::engine::once::RunHandle>>>,
     /// Held while a hub starts, so two commands never start two
     opening: Mutex<()>,
     chats: Mutex<HashMap<String, Arc<Entry>>>,
@@ -332,6 +334,7 @@ impl Chats {
             hub: Mutex::new(Slot::Empty),
             claude: claude::Claude::default(),
             closes: AtomicU64::new(0),
+            links_run: Mutex::default(),
             opening: Mutex::new(()),
             chats: Mutex::default(),
             opens: Mutex::default(),
@@ -815,6 +818,7 @@ impl Chats {
             self.closes.fetch_add(1, Ordering::SeqCst);
             std::mem::replace(&mut *slot, Slot::Empty)
         };
+        self.links_cancel(); // S34: after `closes` went up, so a run that takes the slot later sees that
         self.claude.close();
         for start in self.folder_starts.lock().unwrap().drain(..) {
             if let Some(start) = start.upgrade() {
@@ -1026,6 +1030,7 @@ impl Chats {
     /// The page loaded again (also after its process died), so it holds no chat's turns: every idle chat is let go, and its
     /// next open reads the saved turns. A chat that is answering is left alone and marked for [`Chats::reclaim`].
     pub fn page_loaded(&self) {
+        self.links_cancel(); // S34: the page that asked for it is gone
         let keys: Vec<String> = self.chats.lock().unwrap().keys().cloned().collect();
         for key in keys {
             if !self.let_go(&key) {

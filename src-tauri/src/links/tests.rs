@@ -1,4 +1,5 @@
 use super::*;
+use crate::chat::ErrorPayload;
 use crate::memory::swap::swap;
 use crate::vault::access::{Kind as RuleKind, Level, Mode, Rule};
 use std::fs;
@@ -49,12 +50,16 @@ impl Lab {
         id
     }
 
+    fn stores(&self) -> Stores<'_> {
+        Stores { owner: &self.owner, model: Some(&self.model), vault: Some(&self.vault), bots: &self.bots, app_data: &self.dir }
+    }
+
     fn run(&self) -> Run {
-        collect(&Stores { owner: &self.owner, model: Some(&self.model), vault: Some(&self.vault), bots: &self.bots, app_data: &self.dir }, "codex")
+        collect(&self.stores(), "codex")
     }
 
     fn parse(&self, run: &Run, links: Value) -> Vec<Card> {
-        parse(&json!({ "links": links }).to_string(), run, &self.dir, &self.bots).unwrap()
+        parse(&json!({ "links": links }).to_string(), run).unwrap()
     }
 
     fn all(&self) -> (Vec<memory::Note>, Vec<memory::Note>) {
@@ -159,7 +164,7 @@ fn a_reply_is_checked_link_by_link() {
     let run = lab.run();
     let (one, two, bot_a, bot_b, note, note_b) = (of(&run, "ONE"), of(&run, "TWO"), of(&run, "STUDY"), of(&run, "SECOND"), of(&run, "NOTE-A"), of(&run, "NOTE-B"));
 
-    let refused = |reply: &str| parse(reply, &run, &lab.dir, &lab.bots);
+    let refused = |reply: &str| parse(reply, &run);
     for reply in ["not json", "[]", r#"{"links":{}}"#, r#"{"links":[],"more":1}"#, "{\"links\":[]} {}", r#"[[]]"#] {
         assert_eq!(refused(reply), Err(ReplyError::Shape), "{reply}");
     }
@@ -203,7 +208,8 @@ fn one_click_only_when_every_reader_can_read_everything_sent() {
     let add = |lab: &Lab, a: &str, b: &str| {
         let run = lab.run();
         let cards = lab.parse(&run, json!([link("idea", &[&of(&run, a), &of(&run, b)], Some("RESTRICTED-MARKER"))]));
-        cards[0].add.clone()
+        let scope = add_scope(&run, &cards[0]);
+        may_add(&run, &scope, &lab.stores()).then_some(scope)
     };
     assert_eq!(add(&lab, "ONE", "TWO"), Some(Scope::All));
 
@@ -232,11 +238,11 @@ fn one_click_only_when_every_reader_can_read_everything_sent() {
     assert_eq!(add(&lab, "ONE", "TWO"), None);
     assert_eq!(add(&lab, "ONE", "STUDY"), Some(Scope::Bot(study.clone())));
     let run = lab.run();
-    assert!(may_add(&run, &Scope::Bot(study.clone()), &lab.dir, &lab.bots));
+    assert!(may_add(&run, &Scope::Bot(study.clone()), &lab.stores()));
     // asked again at the click: the bot lost the note meanwhile
     lab.access.rules.retain(|r| r.subject != format!("agent:{study}"));
     lab.access.save(&lab.dir).unwrap();
-    assert!(!may_add(&run, &Scope::Bot(study), &lab.dir, &lab.bots));
+    assert!(!may_add(&run, &Scope::Bot(study), &lab.stores()));
 }
 
 #[test]
@@ -292,32 +298,462 @@ fn the_buttons_change_only_what_they_offer() {
         link("related", &[&plain, &tagged_ref], None),
     ]));
     let not = |r: Result<Vec<Step>, MemoryError>| assert_eq!(r, Err(MemoryError::NotAllowed));
-    not(keep(&run, &cards[2], &plain)); // two scopes
-    not(keep(&run, &cards[3], &plain));
-    not(keep(&run, &cards[0], &bot));
-    not(delete(&run, &cards[3], &pinned_ref)); // only the old one
-    not(delete(&run, &cards[0], &plain));
+    not(keep(&run, &cards[2], &plain, false)); // two scopes
+    not(keep(&run, &cards[3], &plain, false));
+    not(keep(&run, &cards[0], &bot, false));
+    not(delete(&run, &cards[3], &pinned_ref, false)); // only the old one
+    not(delete(&run, &cards[0], &plain, false));
     not(save(&run, &cards[0], &Scope::All, "x"));
     not(save(&run, &cards[4], &Scope::All, "x"));
 
     // the pin moves to an untagged memory, never to a tagged one
-    let back = swap(&lab.owner, &lab.model, &keep(&run, &cards[0], &plain).unwrap()).unwrap();
+    let back = swap(&lab.owner, &lab.model, &keep(&run, &cards[0], &plain, false).unwrap()).unwrap();
     assert!(lab.all().0.iter().any(|n| n.text == "PLAIN" && n.pinned) && lab.all().0.len() == 1);
     swap(&lab.owner, &lab.model, &back).unwrap();
-    let back = swap(&lab.owner, &lab.model, &keep(&run, &cards[1], &tagged_ref).unwrap()).unwrap();
+    // keeping the tagged one deletes the owner's words: it is asked first, and nothing else is
+    assert_eq!((offers(&run, &cards[0]).confirm, offers(&run, &cards[1]).confirm), (vec![], vec![tagged_ref.clone()]));
+    not(keep(&run, &cards[1], &tagged_ref, false));
+    assert!(keep(&run, &cards[1], &pinned_ref, false).is_ok());
+    let stale = lab.parse(&run, json!([link("stale", &[&plain, &tagged_ref], None)])).remove(0);
+    assert_eq!(offers(&run, &stale).confirm, [plain.clone()]);
+    not(delete(&run, &stale, &plain, false));
+    assert!(delete(&run, &stale, &plain, true).is_ok());
+    let stale = lab.parse(&run, json!([link("stale", &[&tagged_ref, &plain], None)])).remove(0);
+    assert!(offers(&run, &stale).confirm.is_empty() && delete(&run, &stale, &tagged_ref, false).is_ok());
+    let back = swap(&lab.owner, &lab.model, &keep(&run, &cards[1], &tagged_ref, true).unwrap()).unwrap();
     assert!(!lab.all().1[0].pinned && lab.all().1[0].id == tagged.id);
     swap(&lab.owner, &lab.model, &back).unwrap();
 
     // the old memory goes, the other on the card stays
-    let back = swap(&lab.owner, &lab.model, &delete(&run, &cards[3], &plain).unwrap()).unwrap();
+    let back = swap(&lab.owner, &lab.model, &delete(&run, &cards[3], &plain, false).unwrap()).unwrap();
     assert!(lab.all().0.len() == 1 && lab.all().0[0].text == "PINNED");
     swap(&lab.owner, &lab.model, &back).unwrap();
 
     // a source that changed since the run: nothing is written, not even to the card's other memory
     lab.owner.edit(&Scope::All, &pinned.id, "PINNED, edited").unwrap();
     let now = lab.all();
-    for change in [delete(&run, &cards[3], &plain), keep(&run, &cards[1], &tagged_ref)] {
+    for change in [delete(&run, &cards[3], &plain, false), keep(&run, &cards[1], &tagged_ref, true)] {
         assert_eq!(swap(&lab.owner, &lab.model, &change.unwrap()), Err(crate::memory::swap::ChangeError::Changed));
     }
     assert_eq!(lab.all(), now);
+}
+
+#[test]
+fn the_last_good_run_stays_until_its_items_change() {
+    use super::session::Links;
+    let mut lab = Lab::new();
+    lab.owner.add(&Scope::All, "ONE likes short replies").unwrap();
+    lab.owner.add(&Scope::All, "TWO wants long replies").unwrap();
+    lab.owner.add(&Scope::All, "THREE").unwrap();
+    let links = Links::default();
+
+    // three items: nothing to compare, no call
+    assert_eq!(links.run(&lab.stores(), "codex", |_| panic!("asked")).unwrap_err().kind, "links_few");
+    let note = lab.note("Plan", "FOUR in a note", &[DEFAULT_AGENT]);
+    let run = lab.run();
+    let reply = json!({ "links": [link("conflict", &[&of(&run, "ONE"), &of(&run, "TWO")], None), link("related", &[&of(&run, "THREE"), &of(&run, "FOUR")], None)] }).to_string();
+    let seen = links.run(&lab.stores(), "codex", |_| Ok(reply.clone()));
+    assert_eq!(seen.unwrap().result.unwrap().cards.len(), 2);
+
+    // a run that fails keeps the result before it
+    assert_eq!(links.run(&lab.stores(), "codex", |_| Ok("no".into())).unwrap_err().kind, "links_failed");
+    assert_eq!(links.view(&lab.stores(), "codex").result.unwrap().cards.len(), 2);
+
+    // the note is deleted: it and its card are gone, the other card stays
+    lab.vault.delete(&note).unwrap();
+    let shown = links.view(&lab.stores(), "codex").result.unwrap();
+    assert_eq!((shown.read, shown.items.len(), shown.cards.len()), (4, 3, 1));
+}
+
+#[test]
+fn pinning_a_memory_keeps_its_card() {
+    use super::session::Links;
+    let mut lab = Lab::new();
+    let one = lab.owner.add(&Scope::All, "ONE likes short replies").unwrap();
+    lab.owner.add(&Scope::All, "TWO wants long replies").unwrap();
+    lab.note("Plan", "THREE in a note", &[DEFAULT_AGENT]);
+    lab.note("Study", "FOUR in a note", &[DEFAULT_AGENT]);
+    let links = Links::default();
+    let run = lab.run();
+    let reply = json!({ "links": [link("conflict", &[&of(&run, "ONE"), &of(&run, "TWO")], None)] }).to_string();
+    links.run(&lab.stores(), "codex", |_| Ok(reply)).unwrap();
+    for pinned in [true, false] {
+        lab.owner.set_pinned(&Scope::All, &one.id, pinned, 0).unwrap();
+        let shown = links.view(&lab.stores(), "codex").result.unwrap();
+        assert_eq!(shown.cards.len(), 1);
+        assert!(shown.items.iter().any(|i| matches!(&i.source, Source::Memory { note, .. } if note.id == one.id && note.pinned == pinned)));
+    }
+}
+
+#[test]
+fn a_card_pushed_past_the_limit_stays() {
+    use super::session::Links;
+    let mut lab = Lab::new();
+    for n in 0..4 {
+        lab.note(&format!("Plan {n}"), &format!("KEPT{n} in a note"), &[DEFAULT_AGENT]);
+    }
+    let links = Links::default();
+    let run = lab.run();
+    let reply = json!({ "links": [link("related", &[&of(&run, "KEPT0"), &of(&run, "KEPT1")], None)] }).to_string();
+    links.run(&lab.stores(), "codex", |_| Ok(reply)).unwrap();
+
+    // newer memories fill the whole limit: the notes are no longer read, but they are still there
+    for n in 0..MAX_ITEMS {
+        lab.owner.add(&Scope::All, &format!("g{n}")).unwrap();
+    }
+    assert!(lab.run().items.iter().all(|i| matches!(i.source, Source::Memory { .. })));
+    let view = links.view(&lab.stores(), "codex");
+    assert!(view.over > 0);
+    assert_eq!(view.result.unwrap().cards.len(), 1);
+}
+
+#[test]
+fn two_hundred_items_of_newlines_and_quotes_still_fit_the_message() {
+    let mut pile = Pile::default();
+    for n in 0..MAX_ITEMS + 50 {
+        let by = Prov { engine: "codex".into(), chat_id: CHAT_ID.into(), created_at: 1, outside: true };
+        let note = memory::Note { id: format!("{n:016x}"), text: "\"\n".repeat(60), updated_at: 1, by: Some(by), pinned: false };
+        pile.add(Source::Memory { scope: Scope::Bot(format!("bot{n}")), note }, BTreeSet::new());
+    }
+    assert!(pile.items.len() > 190 && pile.over >= 50);
+    assert!(prompt(&pile.items).len() <= crate::codex::MAX_TEXT_BYTES);
+}
+
+/// An All chats memory and a bot's on one card: only the bot's can go, whatever is asked
+#[test]
+fn between_all_chats_and_a_bot_only_the_bots_memory_can_go() {
+    let lab = Lab::new();
+    let study = lab.study.clone();
+    lab.owner.add(&Scope::All, "ALL").unwrap();
+    lab.model.add_model(&Scope::All, "FROMWEB", "codex", "c1", true).unwrap();
+    lab.owner.add(&Scope::Bot(study.clone()), "STUDY").unwrap();
+    let run = lab.run();
+    let (all, web, own) = (of(&run, "ALL"), of(&run, "FROMWEB"), of(&run, "STUDY"));
+    let not = |r: Result<Vec<Step>, MemoryError>| assert_eq!(r, Err(MemoryError::NotAllowed));
+    // conflict, duplicate, stale with the bot's old, stale with the All chats one old, the All chats one tagged
+    let cases = [
+        ("conflict", [&all, &own], Some(Reason::Reads), Some(&own), Some(&all), false),
+        ("duplicate", [&all, &own], Some(Reason::Keeps), Some(&own), None, false),
+        ("stale", [&own, &all], None, Some(&own), None, true),
+        ("stale", [&all, &own], Some(Reason::Newer), None, Some(&all), false),
+        ("conflict", [&web, &own], Some(Reason::Tagged), None, Some(&web), false),
+        ("stale", [&own, &web], Some(Reason::Tagged), None, Some(&web), false),
+    ];
+    for (kind, refs, note, delete_offered, open, edit) in cases {
+        let card = lab.parse(&run, json!([link(kind, &[refs[0], refs[1]], Some("merged"))])).remove(0);
+        let offered = offers(&run, &card);
+        // none asks first: a bot's memory only goes when it is tagged, or no All chats one is
+        let want = Offers { keep: vec![], delete: delete_offered.into_iter().cloned().collect(), edit, add: false, open: open.cloned(), note, confirm: vec![] };
+        assert_eq!(offered, want, "{kind} {refs:?}");
+        for reference in refs {
+            not(keep(&run, &card, reference, true));
+            if Some(reference) != delete_offered {
+                not(delete(&run, &card, reference, true));
+            }
+        }
+        if !edit {
+            not(save(&run, &card, &Scope::All, "merged"));
+            not(save(&run, &card, &Scope::Bot(study.clone()), "merged"));
+        }
+    }
+    // saving over a stale bot memory leaves the All chats one as it is, and takes no folder
+    let card = lab.parse(&run, json!([link("stale", &[&own, &all], Some("newer"))])).remove(0);
+    not(save(&run, &card, &Scope::Folder(PathBuf::from("/Users/sample/Projects/demo")), "x"));
+    let before = lab.all();
+    swap(&lab.owner, &lab.model, &save(&run, &card, &Scope::Bot(study.clone()), "newer").unwrap()).unwrap();
+    assert_eq!(lab.all(), before);
+    let own: Vec<_> = lab.model.list(&Scope::Bot(study)).unwrap().notes.into_iter().map(|n| n.text).collect();
+    assert_eq!(own, ["newer"]);
+}
+
+/// A run that sent a note and no tagged memory: what is saved from its draft is tagged
+#[test]
+fn a_note_in_the_run_tags_the_draft() {
+    let mut lab = Lab::new();
+    lab.owner.add(&Scope::All, "ONE").unwrap();
+    lab.owner.add(&Scope::All, "TWO").unwrap();
+    lab.note("Plan", "NOTE", &[DEFAULT_AGENT]);
+    let run = lab.run();
+    let card = lab.parse(&run, json!([link("duplicate", &[&of(&run, "ONE"), &of(&run, "TWO")], Some("one, two"))])).remove(0);
+    assert!(card.tagged);
+}
+
+fn four(lab: &mut Lab) -> Run {
+    lab.owner.add(&Scope::All, "ONE likes short replies").unwrap();
+    lab.owner.add(&Scope::All, "TWO wants long replies").unwrap();
+    lab.owner.add(&Scope::All, "THREE").unwrap();
+    lab.note("Plan", "FOUR in a note", &[DEFAULT_AGENT]);
+    lab.run()
+}
+
+#[test]
+fn a_click_uses_the_card_rust_holds_and_undo_takes_it_back() {
+    use super::session::{Act, Did, Links};
+    let mut lab = Lab::new();
+    // a fifth item: a run needs four, also after one is deleted
+    lab.owner.add(&Scope::All, "FIVE").unwrap();
+    let run = four(&mut lab);
+    let (one, two, three, note) = (of(&run, "ONE"), of(&run, "TWO"), of(&run, "THREE"), of(&run, "FOUR"));
+    let links = Links::default();
+    let reply = json!({ "links": [link("conflict", &[&one, &two], None), link("duplicate", &[&three, &note], None)] }).to_string();
+    let seen = links.run(&lab.stores(), "codex", |_| Ok(reply.clone())).unwrap();
+    let result = seen.result.unwrap();
+    let (at, conflict, pair) = (result.at, vec![one.clone(), two.clone()], vec![three.clone(), note.clone()]);
+    assert_eq!((result.cards[0].offers.keep.len(), &result.cards[1].offers.delete), (2, &vec![three.clone()]));
+    let before = lab.all();
+    let change = |links: &Links, at, kind, refs: &[String], act| links.change(&lab.stores(), "codex", at, kind, refs, act);
+    let nothing = |r: Result<_, ErrorPayload>, kind: &str| {
+        assert_eq!(r.map(|_: super::session::View| ()).unwrap_err().kind, kind);
+        assert_eq!(lab.all(), before);
+    };
+    // another run's card, a card there is not, and a button the card does not have
+    nothing(change(&links, at + 1, Kind::Conflict, &conflict, Act::Keep { item: one.clone(), confirmed: false }), "links_changed");
+    nothing(change(&links, at, Kind::Duplicate, &conflict, Act::Keep { item: one.clone(), confirmed: false }), "links_changed");
+    nothing(change(&links, at, Kind::Conflict, &conflict, Act::Delete { item: one.clone(), confirmed: false }), "memory_not_allowed");
+    nothing(change(&links, at, Kind::Conflict, &conflict, Act::Add), "links_changed");
+
+    let seen = change(&links, at, Kind::Conflict, &conflict, Act::Keep { item: one.clone(), confirmed: false }).unwrap();
+    let line = seen.undo.unwrap();
+    assert_eq!((line.did, line.text.as_str(), line.pin_left, seen.result.unwrap().cards.len()), (Did::Deleted, "TWO wants long replies", false, 1));
+    assert_eq!(lab.all().0.len(), 3);
+    nothing_twice(change(&links, at, Kind::Conflict, &conflict, Act::Keep { item: one.clone(), confirmed: false }));
+    // a new run keeps what can be undone
+    links.run(&lab.stores(), "codex", |_| Ok(r#"{"links":[]}"#.into())).unwrap();
+    let seen = links.undo(&lab.stores(), "codex").unwrap();
+    assert!(seen.undo.is_none() && lab.all() == before);
+
+    // the card comes back with its Undo, in its place
+    let seen = links.run(&lab.stores(), "codex", |_| Ok(reply.clone())).unwrap();
+    let at = seen.result.unwrap().at;
+    change(&links, at, Kind::Conflict, &conflict, Act::Keep { item: one.clone(), confirmed: false }).unwrap();
+    let cards = links.undo(&lab.stores(), "codex").unwrap().result.unwrap().cards;
+    assert_eq!(cards.iter().map(|c| c.card.kind).collect::<Vec<_>>(), [Kind::Conflict, Kind::Duplicate]);
+
+    // the note of the pair changed: its memory stays
+    let id = match &run.items.iter().find(|i| i.reference == note).unwrap().source {
+        Source::Note { id, .. } => id.clone(),
+        _ => panic!("a note"),
+    };
+    lab.vault.delete(&id).unwrap();
+    nothing(change(&links, at, Kind::Duplicate, &pair, Act::Delete { item: three.clone(), confirmed: false }), "links_deleted");
+
+    // leaving the page drops Undo
+    change(&links, at, Kind::Conflict, &conflict, Act::Keep { item: two.clone(), confirmed: false }).unwrap();
+    links.leave();
+    let seen = links.undo(&lab.stores(), "codex").unwrap();
+    assert!(seen.undo.is_none() && lab.all().0.len() == 3);
+}
+
+fn nothing_twice<T>(r: Result<T, ErrorPayload>) {
+    assert_eq!(r.map(|_| ()).unwrap_err().kind, "links_changed");
+}
+
+#[test]
+fn add_in_one_click_asks_again_and_a_later_edit_stops_undo() {
+    use super::session::{Act, Did, Links};
+    let mut lab = Lab::new();
+    let run = four(&mut lab);
+    let refs = vec![of(&run, "ONE"), of(&run, "TWO")];
+    let links = Links::default();
+    let reply = json!({ "links": [link("idea", &[&refs[0], &refs[1]], Some("Study plan"))] }).to_string();
+    let seen = links.run(&lab.stores(), "codex", |_| Ok(reply.clone())).unwrap().result.unwrap();
+    // the note is readable to Default only: no one click for All chats
+    assert!(!seen.cards[0].offers.add && seen.cards[0].offers.edit);
+    let act = |act| links.change(&lab.stores(), "codex", seen.at, Kind::Idea, &refs, act).map(|v| v.undo.unwrap());
+    assert_eq!(act(Act::Add).unwrap_err().kind, "links_changed");
+    // "Edit…" saves what the owner read, for the reader they chose
+    let line = act(Act::Save { bot: Some(lab.study.clone()), text: "Study plan".into() }).unwrap();
+    assert_eq!((line.did, line.text.as_str()), (Did::Added, "Study plan"));
+    let saved = lab.model.list(&Scope::Bot(lab.study.clone())).unwrap().notes.remove(0);
+    assert!(saved.by.unwrap().outside);
+
+    lab.model.edit(&Scope::Bot(lab.study.clone()), &saved.id, "Study plan, edited").unwrap();
+    assert_eq!(links.undo(&lab.stores(), "codex").unwrap_err().kind, "links_undo_changed");
+    assert_eq!(lab.model.list(&Scope::Bot(lab.study.clone())).unwrap().notes[0].text, "Study plan, edited");
+    assert!(links.view(&lab.stores(), "codex").undo.is_none());
+}
+
+#[test]
+fn no_one_click_after_a_memory_of_the_run_is_gone_or_a_note_moved() {
+    let mut lab = Lab::new();
+    lab.owner.add(&Scope::All, "ONE").unwrap();
+    let gone = lab.owner.add(&Scope::All, "GONE").unwrap();
+    let run = lab.run();
+    assert!(may_add(&run, &Scope::All, &lab.stores()));
+    lab.owner.delete(&Scope::All, &gone.id).unwrap();
+    assert!(!may_add(&run, &Scope::All, &lab.stores()));
+
+    // a category rule: the note moves to a category no one may read
+    let (study, other) = (lab.study.clone(), lab.other.clone());
+    let id = lab.vault.create("Team", "Moved", &[], "MOVED").unwrap().id;
+    for agent in [DEFAULT_AGENT, &study, &other] {
+        lab.access.rules.push(Rule { subject: format!("agent:{agent}"), kind: RuleKind::Folder, target: "Team".into(), mode: Mode::Read, level: Level::Relevant });
+    }
+    lab.access.shared.insert(id.clone()); // a category rule reaches shared notes only
+    lab.access.save(&lab.dir).unwrap();
+    let run = lab.run();
+    assert!(run.items.iter().any(|i| matches!(i.source, Source::Note { .. })));
+    assert!(may_add(&run, &Scope::All, &lab.stores()));
+    // moved in Finder: the same file and words, another category
+    fs::rename(lab.dir.join("notes/Team"), lab.dir.join("notes/Private")).unwrap();
+    lab.vault.reindex().unwrap();
+    assert_eq!(lab.vault.owner_summary(&id).unwrap().folder, "Private");
+    assert!(!may_add(&run, &Scope::All, &lab.stores()));
+}
+
+#[test]
+fn a_bot_being_deleted_is_not_sent_not_offered_and_not_written() {
+    let lab = Lab::new();
+    let study = lab.study.clone();
+    lab.owner.add(&Scope::All, "ONE").unwrap();
+    let own = lab.owner.add(&Scope::Bot(study.clone()), "STUDY").unwrap();
+    let run = lab.run();
+    lab.bots.mark_deleting(&study).unwrap();
+    assert!(!prompt(&lab.run().items).contains("STUDY"));
+    assert!(!may_add(&run, &Scope::Bot(study.clone()), &lab.stores()));
+    let step = Step { scope: Scope::Bot(study), before: Some(own), after: None, at: 0 };
+    assert!(swap(&lab.owner, &lab.model, &[step]).is_err());
+}
+
+/// Saying yes does not skip the check of what is saved now
+#[test]
+fn a_click_that_must_be_confirmed_writes_nothing_without_it() {
+    use super::session::{Act, Links};
+    let mut lab = Lab::new();
+    lab.owner.add(&Scope::All, "MINE").unwrap();
+    let web = lab.model.add_model(&Scope::All, "FROMWEB", "codex", "c1", true).unwrap();
+    lab.owner.add(&Scope::All, "THREE").unwrap();
+    lab.note("Plan", "FOUR in a note", &[DEFAULT_AGENT]);
+    let run = lab.run();
+    let (mine, from_web) = (of(&run, "MINE"), of(&run, "FROMWEB"));
+    let refs = vec![mine.clone(), from_web.clone()];
+    let links = Links::default();
+    let reply = json!({ "links": [link("conflict", &[&mine, &from_web], None)] }).to_string();
+    let seen = links.run(&lab.stores(), "codex", |_| Ok(reply)).unwrap().result.unwrap();
+    assert_eq!(seen.cards[0].offers.confirm, [from_web.clone()]);
+    let keep = |confirmed| links.change(&lab.stores(), "codex", seen.at, Kind::Conflict, &refs, Act::Keep { item: from_web.clone(), confirmed }).map(|_| ()).map_err(|e| e.kind);
+    let before = lab.all();
+    assert_eq!(keep(false), Err("memory_not_allowed"));
+    assert_eq!(lab.all(), before);
+    // the one to keep was edited while the question was open
+    lab.model.edit(&Scope::All, &web.id, "FROMWEB, edited").unwrap();
+    let now = lab.all();
+    assert_eq!(keep(true), Err("links_changed"));
+    assert_eq!(lab.all(), now);
+}
+
+/// A draft may quote any item that was sent: once one is deleted, one click can't bring its words back
+#[test]
+fn a_draft_is_not_added_in_one_click_after_an_item_it_quotes_is_deleted() {
+    use super::session::{Act, Links};
+    let lab = Lab::new();
+    lab.owner.add(&Scope::All, "ONE").unwrap();
+    lab.owner.add(&Scope::All, "TWO").unwrap();
+    let three = lab.owner.add(&Scope::All, "the door code is in the drawer").unwrap();
+    lab.owner.add(&Scope::All, "FOUR").unwrap();
+    let run = lab.run();
+    let refs = vec![of(&run, "ONE"), of(&run, "TWO")];
+    let links = Links::default();
+    let reply = json!({ "links": [link("idea", &[&refs[0], &refs[1]], Some("Note that the door code is in the drawer"))] }).to_string();
+    let seen = links.run(&lab.stores(), "codex", |_| Ok(reply)).unwrap().result.unwrap();
+    assert!(seen.cards[0].offers.add);
+    lab.owner.delete(&Scope::All, &three.id).unwrap();
+    let now = links.view(&lab.stores(), "codex").result.unwrap();
+    // "Edit…" is left: the owner reads the text before it is saved
+    assert!(!now.cards[0].offers.add && now.cards[0].offers.edit && now.cards[0].card.tagged == seen.cards[0].card.tagged);
+    let before = lab.all();
+    assert_eq!(links.change(&lab.stores(), "codex", seen.at, Kind::Idea, &refs, Act::Add).unwrap_err().kind, "links_changed");
+    assert_eq!(lab.all(), before);
+}
+
+#[test]
+fn a_card_goes_when_its_text_or_its_note_access_changes() {
+    use super::session::Links;
+    let mut lab = Lab::new();
+    let one = lab.owner.add(&Scope::All, "ONE").unwrap();
+    lab.owner.add(&Scope::All, "TWO").unwrap();
+    let edited = lab.note("Edited", "THREE in a note", &[DEFAULT_AGENT]);
+    let shared = lab.note("Shared", "FOUR in a note", &[DEFAULT_AGENT]);
+    lab.owner.add(&Scope::All, "FIVE").unwrap();
+    let links = Links::default();
+    let run = lab.run();
+    let reply = json!({ "links": [
+        link("related", &[&of(&run, "ONE"), &of(&run, "TWO")], None),
+        link("related", &[&of(&run, "THREE"), &of(&run, "TWO")], None),
+        link("related", &[&of(&run, "FOUR"), &of(&run, "FIVE")], None),
+    ] })
+    .to_string();
+    links.run(&lab.stores(), "codex", |_| Ok(reply)).unwrap();
+    let cards = |lab: &Lab| links.view(&lab.stores(), "codex").result.unwrap().cards.len();
+    assert_eq!(cards(&lab), 3);
+    lab.owner.edit(&Scope::All, &one.id, "ONE, edited").unwrap();
+    assert_eq!(cards(&lab), 2);
+    let rev = lab.vault.owner_summary(&edited).unwrap().rev;
+    lab.vault.update(&edited, &rev, "Edited", &[], "THREE, edited").unwrap();
+    assert_eq!(cards(&lab), 1);
+    // another bot may read it now: the same words, but not the note that was read
+    lab.access.rules.push(Rule { subject: format!("agent:{}", lab.study), kind: RuleKind::Note, target: shared, mode: Mode::Read, level: Level::Relevant });
+    lab.access.save(&lab.dir).unwrap();
+    assert_eq!(cards(&lab), 0);
+}
+
+/// Each item is still there, but no one bot reads both any more
+#[test]
+fn a_card_with_no_common_reader_left_goes() {
+    use super::session::Links;
+    let mut lab = Lab::new();
+    let more = lab.bots.add(&Bot { name: "Morebot".into(), role: "Tag".into(), color: 2, ..Bot::default_bot() }).unwrap().id;
+    let third = lab.bots.add(&Bot { name: "Thirdbot".into(), role: "Tag".into(), color: 2, ..Bot::default_bot() }).unwrap().id;
+    let study = lab.study.clone();
+    lab.note("Left", "LEFT in a note", &[&study, &more]);
+    lab.note("Right", "RIGHT in a note", &[&study, &third]);
+    lab.owner.add(&Scope::All, "ONE").unwrap();
+    lab.owner.add(&Scope::All, "TWO").unwrap();
+    let links = Links::default();
+    let run = lab.run();
+    let reply = json!({ "links": [link("related", &[&of(&run, "LEFT"), &of(&run, "RIGHT")], None)] }).to_string();
+    links.run(&lab.stores(), "codex", |_| Ok(reply)).unwrap();
+    lab.bots.mark_deleting(&study).unwrap();
+    let view = links.view(&lab.stores(), "codex").result.unwrap();
+    assert_eq!((view.items.len(), view.cards.len()), (4, 0));
+}
+
+/// The screen says which memory it was, and whether it was edited or deleted
+#[test]
+fn a_refused_click_and_a_blocked_undo_say_what_happened() {
+    use super::session::{Act, Links};
+    let lab = Lab::new();
+    let ids: Vec<String> = ["ONE", "TWO", "THREE", "FOUR"].iter().map(|t| lab.owner.add(&Scope::All, t).unwrap().id).collect();
+    let run = lab.run();
+    let (one, two) = (of(&run, "ONE"), of(&run, "TWO"));
+    let refs = vec![one.clone(), two.clone()];
+    let links = Links::default();
+    let reply = json!({ "links": [link("conflict", &[&one, &two], None)] }).to_string();
+    let at = || links.run(&lab.stores(), "codex", |_| Ok(reply.clone())).unwrap().result.unwrap().at;
+    let keep = |at| links.change(&lab.stores(), "codex", at, Kind::Conflict, &refs, Act::Keep { item: one.clone(), confirmed: false });
+    let why = |r: Result<super::session::View, ErrorPayload>| r.map(|_| ()).map_err(|e| (e.kind, e.message)).unwrap_err();
+
+    let first = at();
+    lab.owner.edit(&Scope::All, &ids[0], "ONE, edited").unwrap();
+    assert_eq!(why(keep(first)), ("links_changed", one.clone()));
+    lab.owner.edit(&Scope::All, &ids[0], "ONE").unwrap();
+
+    let gone = lab.owner.list(&Scope::All).unwrap().notes.into_iter().find(|n| n.id == ids[1]).unwrap();
+    let restore = || swap(&lab.owner, &lab.model, &[Step { scope: Scope::All, before: None, after: Some(gone.clone()), at: 1 }]).is_ok();
+    let second = at();
+    lab.owner.delete(&Scope::All, &ids[1]).unwrap();
+    assert_eq!(why(keep(second)), ("links_deleted", two.clone()));
+    assert!(restore());
+
+    // the click deletes TWO; then what it left, or what it removed, is changed elsewhere
+    let undo = |elsewhere: &dyn Fn(), expected: &str| {
+        keep(at()).unwrap();
+        elsewhere();
+        assert_eq!(why(links.undo(&lab.stores(), "codex")), ("links_undo_changed", expected.to_owned()));
+    };
+    undo(&|| drop(lab.owner.edit(&Scope::All, &ids[0], "ONE, after").unwrap()), "edited");
+    lab.owner.edit(&Scope::All, &ids[0], "ONE").unwrap();
+    assert!(restore());
+    undo(&|| assert!(restore()), "back");
+    undo(&|| drop(lab.owner.delete(&Scope::All, &ids[0]).unwrap()), "deleted");
 }

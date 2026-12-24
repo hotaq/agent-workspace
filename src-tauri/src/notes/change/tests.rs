@@ -96,7 +96,7 @@ fn of(run: &Run, id: &str) -> String {
 }
 
 fn card(run: &Run, kind: Kind, a: &str, b: &str) -> Card {
-    Card { kind, refs: vec![of(run, a), of(run, b)], why: "same".into(), draft: None, add: None, tagged: true }
+    Card { kind, refs: vec![of(run, a), of(run, b)], why: "same".into(), draft: None, tagged: true }
 }
 
 fn keep(run: &Run, id: &str) -> Ask {
@@ -316,7 +316,7 @@ fn only_a_card_of_two_notes_changes_notes_and_never_with_a_suggested_text() {
     lab.note("", "Private", "third-note-marker\n", &[&lab.d]);
     let run = lab.run();
     let reply = serde_json::json!({ "links": [{ "type": "duplicate", "refs": [of(&run, &a), of(&run, &b)], "why": "same", "draft": "third-note-marker" }] });
-    let parsed = parse(&reply.to_string(), &run, &lab.dir, &lab.bots).unwrap();
+    let parsed = parse(&reply.to_string(), &run).unwrap();
     assert_eq!(parsed[0].draft, None);
     for kind in [Kind::Related, Kind::Idea, Kind::Stale] {
         assert_eq!(lab.notes.view(&run, &card(&run, kind, &a, &b), &keep(&run, &a)), Err(ChangeError::NotAllowed), "{kind:?}");

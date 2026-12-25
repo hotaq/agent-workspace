@@ -133,7 +133,7 @@
 .lk-bot .bot-av .av-eye { animation: none; }
 .lk-pin { width: 12px; height: 12px; flex: none; }
 .lk-tag { padding: 0 5px; border-radius: var(--r-s); background: var(--soft); color: var(--ink); line-height: 18px; }
-.lk-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2) var(--s4); }
+.lk-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2) var(--s4); scroll-margin-bottom: var(--s4); }
 .lk-foot span { flex: 1 1 200px; }
 .lk-foot .lk-pick { margin-left: auto; justify-content: flex-end; }
 
@@ -160,7 +160,7 @@
 .lk-form.lk-wide { display: grid; justify-items: start; }
 .lk-wide p { overflow-wrap: anywhere; }
 .lk-says { display: grid; gap: var(--s1); }
-.lk .lk-discard { color: var(--ink); font-weight: var(--w-bold); }
+.lk .lk-foot .lk-discard { color: var(--ink); font-weight: var(--w-bold); }
 
 /* after Dismiss or a change: one line that stays in view */
 .lk-done { position: sticky; bottom: 0; z-index: 3; width: fit-content; max-width: 100%; box-sizing: border-box; display: flex; align-items: center; gap: var(--s3); margin-top: var(--s3); padding: var(--s1) var(--s2) var(--s1) var(--s3); border-radius: var(--r-action); background: var(--surface); }

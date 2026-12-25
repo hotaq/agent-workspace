@@ -232,6 +232,20 @@ export const L = {
         : `${count >= 50 ? "50 or more" : count} notes link to the deleted one. Those links stop working.`,
     fromStart: (engine: string) => `${engine} read only the start of each note. Read the full text here.`,
     moved: "Nothing was deleted. Who sees these notes changed. Check again.",
+    // "Edit both" edits the text only, so the Notes page's words do not fit what is wrong elsewhere in a note
+    tooBig: "The new text is over 128 KB, so nothing was saved. Shorten it, then save.",
+    fixInNotes: {
+      note_secret_detected: {
+        folder: "The Category looks like a key or token, so nothing was saved. Bots read notes, so keep secrets out. Change the Category in Notes, then Find links again.",
+        title: "The Title looks like a key or token, so nothing was saved. Bots read notes, so keep secrets out. Change the Title in Notes, then Find links again.",
+        tags: "A tag on this note looks like a key or token, so nothing was saved. Bots read notes, so keep secrets out. Remove the tag in the note’s file, then Find links again.",
+      },
+      note_invalid: {
+        folder: "This Category can’t be used, so nothing was saved. Keep to 8 levels and 64 characters each, with no empty level and no leading dot, “:”, “\\” or hidden characters. Change the Category in Notes, then Find links again.",
+        title: "A note needs a Title of up to 200 characters, with no hidden characters, so nothing was saved. Change the Title in Notes, then Find links again.",
+        tags: "A tag on this note isn’t allowed, so nothing was saved. Fix the tag in the note’s file, then Find links again.",
+      },
+    } as Record<string, Record<string, string>>,
     delete: "Delete note",
     saveDelete: "Save and delete",
     tags: (tags: string[]) => `Tags: ${tags.join(", ")}`,

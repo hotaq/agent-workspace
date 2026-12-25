@@ -40,9 +40,11 @@ export type LinksShelf = {
 
 const field = (e: unknown, key: "kind" | "message" | "why") => (typeof e === "object" && e !== null && key in e ? String((e as Record<string, unknown>)[key]) : "");
 const kindOf = (e: unknown) => field(e, "kind");
-/** a save that fails again however often it is pressed: the Notes page's words say what to change */
+/** a save that fails again however often it is pressed: the words say what to change, and where */
 const notSaved = (kind: string, why: string) =>
-  ["note_secret_detected", "note_too_big", "note_invalid"].includes(kind) ? N.fieldError[kind]?.[why] ?? N.error[kind] : undefined;
+  kind === "note_too_big" ? L.notes.tooBig
+    : kind === "note_secret_detected" || kind === "note_invalid" ? L.notes.fixInNotes[kind]?.[why] ?? N.fieldError[kind]?.[why] ?? N.error[kind]
+    : undefined;
 
 export function LinksScreen({ api, shelf, bots, unsaved, onOpenNote, onOpenMemory, ...page }: {
   api: Api; shelf: LinksShelf; bots: BotName[];

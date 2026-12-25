@@ -442,15 +442,17 @@ test("an answer that comes after its card was closed is not shown, and a second 
   expect(asked.map((a) => a.cmd)).toEqual(["links_note_view"]);
 });
 
-test("a save that can never work says why in the words of the Notes page, and the typed text stays", async () => {
+test("a save that can never work says why and where to fix it, and the typed text stays", async () => {
   await opened(TWO);
   await press(L.notes.editBoth);
   await answer("links_note_start", { kept: "i3", widens: false, into: units, from: plan, gained: [] });
   await type("Typed.");
   for (const [kind, why, words] of [
     ["note_secret_detected", "text", N.fieldError.note_secret_detected.text],
-    ["note_too_big", undefined, N.error.note_too_big],
+    ["note_too_big", undefined, L.notes.tooBig],
     ["note_invalid", undefined, N.error.note_invalid],
+    // only the text can be changed in this form
+    ...["note_secret_detected", "note_invalid"].flatMap((kind) => ["title", "folder", "tags"].map((why) => [kind, why, L.notes.fixInNotes[kind][why]])),
   ]) {
     await press(L.notes.save);
     await answer("links_note_view", { kind, why, message: "" }, true);

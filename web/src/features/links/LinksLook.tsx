@@ -570,7 +570,8 @@ export function LinksLook(p: LinksLookProps) {
     if (!refused || refused.card !== card?.id) return;
     if (refused.ask) setStep(card.confirm?.includes(refused.ask.item) ? { ask: refused.ask } : null);
     else if (refused.gone && (!document.activeElement || document.activeElement === document.body)) focus(inView(".lk-slip"));
-    // the reason stands at the top of the card, the button pressed may be far under it
+    // the reason stands at the top of the card, the button pressed may be far under it; the title over it stays whole
+    inView(".lk-slip .lk-ttl")?.scrollIntoView?.({ block: "nearest" });
     inView(".lk-slip .lk-warn")?.scrollIntoView?.({ block: "nearest" });
   }, [refused]); // eslint-disable-line react-hooks/exhaustive-deps
 

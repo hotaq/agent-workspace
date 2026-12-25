@@ -688,7 +688,7 @@ for (const width of [1200, 420]) {
 
   /** in view is not enough: the sheet's "Back to map" bar stays at its top, over what is scrolled there */
   const underBar = (slip: ReturnType<Page["locator"]>) => slip.evaluate((el) =>
-    el.querySelector("[role=alert]")!.getBoundingClientRect().top < el.querySelector(".lk-hd")!.getBoundingClientRect().bottom);
+    [...el.querySelectorAll(".lk-ttl, [role=alert]")].some((at) => at.getBoundingClientRect().top < el.querySelector(".lk-hd")!.getBoundingClientRect().bottom));
 
   test(`at ${width} the reason a long card was refused is on screen`, async ({ page }) => {
     const slip = await card(page, long);
@@ -725,6 +725,9 @@ for (const width of [1200, 420]) {
     await expect(slip.getByRole("button", { name: "Keep editing" })).toBeFocused();
     await expect(slip.getByRole("button", { name: "Keep editing" })).toBeInViewport({ ratio: 1 });
     await expect(slip.locator(".lk-discard")).toBeInViewport({ ratio: 1 });
+    // the question stands out from the grey lines at the foot
+    const look = (at: ReturnType<Page["locator"]>) => at.evaluate((el) => [getComputedStyle(el).color, getComputedStyle(el).fontWeight]);
+    expect(await look(slip.locator(".lk-discard"))).toEqual(await look(slip.locator(".lk-ttl h3")));
     await shot(page, "discard-long");
   });
 

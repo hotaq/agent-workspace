@@ -231,7 +231,6 @@ export const L = {
         : count === 1 ? "1 note links to the deleted one. That link stops working."
         : `${count >= 50 ? "50 or more" : count} notes link to the deleted one. Those links stop working.`,
     fromStart: (engine: string) => `${engine} read only the start of each note. Read the full text here.`,
-    canUndo: "You can undo this until you leave the page.",
     moved: "Nothing was deleted. Who sees these notes changed. Check again.",
     delete: "Delete note",
     saveDelete: "Save and delete",

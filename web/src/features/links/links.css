@@ -112,7 +112,7 @@
 .lk .act.bare { gap: 2px; padding: 0 var(--s2) 0 0; margin-left: -4px; background: none; box-shadow: none; color: var(--ink-2); }
 .lk .act.bare:hover { color: var(--ink); }
 .lk .act.bare svg { width: 18px; height: 18px; }
-.lk-ttl { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s2); }
+.lk-ttl { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s2); scroll-margin-top: var(--s4); }
 .lk-ttl h3 { display: inline-flex; align-items: center; gap: var(--s2); font: var(--w-bold) 16px / 1.4 var(--font-ui); }
 .lk .lk-why { font: 15px / 1.55 var(--font-text); overflow-wrap: anywhere; }
 .lk-pair { display: grid; grid-template-columns: minmax(0, 1fr) 80px minmax(0, 1fr); margin-top: var(--s2); }
@@ -191,7 +191,7 @@
   .lk button.lk-tx::after { inset: -12px -6px; }
   .lk-slot { padding-block: 13px; margin-bottom: -10px; }
   .lk-slot + .lk-slot { margin-top: 10px; }
-  .lk-slip { position: fixed; inset: auto 0 0; width: auto; max-height: 82vh; overflow: auto; padding: var(--s2) var(--side) var(--s4); border-radius: var(--r-box) var(--r-box) 0 0; background: var(--surface); box-shadow: 0 0 0 100vmax rgb(28 28 30 / .72); }
+  .lk-slip { position: fixed; inset: auto 0 0; width: auto; max-height: 82vh; overflow: auto; scroll-padding-top: 44px; padding: var(--s2) var(--side) var(--s4); border-radius: var(--r-box) var(--r-box) 0 0; background: var(--surface); box-shadow: 0 0 0 100vmax rgb(28 28 30 / .72); }
   .lk-map[data-open] .lk-back { opacity: 1; }
   /* the sheet is --surface: a --sel fill is not seen on it */
   .lk-slip .act:is(.quiet, .danger) { background: var(--soft); }

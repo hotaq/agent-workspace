@@ -570,6 +570,8 @@ export function LinksLook(p: LinksLookProps) {
     if (!refused || refused.card !== card?.id) return;
     if (refused.ask) setStep(card.confirm?.includes(refused.ask.item) ? { ask: refused.ask } : null);
     else if (refused.gone && (!document.activeElement || document.activeElement === document.body)) focus(inView(".lk-slip"));
+    // the reason stands at the top of the card, the button pressed may be far under it
+    inView(".lk-slip .lk-warn")?.scrollIntoView?.({ block: "nearest" });
   }, [refused]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /** what was pressed last, and the suggestions there were when Undo was */

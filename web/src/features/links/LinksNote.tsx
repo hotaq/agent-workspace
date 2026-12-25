@@ -94,7 +94,7 @@ function Question({ link, engine, panel, confirm, notes, name, refused, escape, 
           {edit ? <Note note={kept} text={text} seenBy={after} more={kept.more ? L.notes.moreKept : undefined} /> : <Note note={kept} />}</div>
       </div>
       <div className="lk-foot">
-        <span>{L.notes.canUndo}</span>
+        <span>{L.canUndo}</span>
         <div className="lk-pick">
           <button ref={cancel} type="button" className="act quiet" onClick={notes.back}>{L.cancel}</button>
           <Yes key={ticket} onYes={() => notes.apply(link, ticket)}>{edit ? L.notes.saveDelete : L.notes.delete}</Yes>
@@ -129,7 +129,8 @@ function Form({ link, start, notes, name, refused, escape, typed, setTyped, back
   };
   useEffect(() => { escape.current = cancel; return () => { escape.current = null; }; });
   useEffect(() => { if (!over) focusWithDeferredRing(back ? save.current! : field.current!); }, []); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { if (discard) focusWithDeferredRing(keep.current!); }, [discard]);
+  // the question and its two buttons are at the foot, which may be under the window's edge
+  useEffect(() => { if (discard) { keep.current!.closest(".lk-foot")!.scrollIntoView?.({ block: "nearest" }); focusWithDeferredRing(keep.current!); } }, [discard]);
   useEffect(() => { if (over && !discard) focusWithDeferredRing(copy.current!); }, [over, discard]);
   const rank = (r: Reader) => (r.level === "always" ? 2 : 1);
   // who reads the kept note and not the other one, or less of it: why it starts as not shared
@@ -162,7 +163,7 @@ function Form({ link, start, notes, name, refused, escape, typed, setTyped, back
         ) : <p className="lk-len">{L.notes.seen(into.seenBy)}</p>}
       </div>
       <div className="lk-foot">
-        {discard ? <span className="lk-discard" role="alert">{L.discardAsk}</span> : <span>{over ? "" : L.notes.canUndo}</span>}
+        {discard ? <span className="lk-discard" role="alert">{L.discardAsk}</span> : <span>{over ? "" : L.canUndo}</span>}
         <div className="lk-pick">
           {discard ? (
             <>

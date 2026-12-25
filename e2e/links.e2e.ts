@@ -581,9 +581,9 @@ for (const width of [1200, 420]) {
     await page.waitForTimeout(400);
     await page.screenshot({ path: `${SHOTS}/s34-pr6-${width}-${name}.png` });
   };
-  const card = async (page: Page) => {
+  const card = async (page: Page, shown = two) => {
     await open(page, width);
-    await settle(page, "links_view", true, two);
+    await settle(page, "links_view", true, shown);
     await page.locator(`section.links .lk-chip[data-type="duplicate"]:not([tabindex])`).press("Enter");
     const slip = page.locator("section.links .lk-slip");
     await expect(slip).toBeFocused();
@@ -679,6 +679,53 @@ for (const width of [1200, 420]) {
     await expect(slip.getByRole("alert")).toContainText("unsaved changes");
     await expect(keep).toBeFocused();
     await shot(page, "unsaved");
+  });
+
+  // a card taller than the window: what a press brings is scrolled to, not left above or under the edge
+  const lines = Array.from({ length: 40 }, (_, n) => `Step ${n + 1}: copy the folder and wait until it ends.`).join("\n");
+  const tall = items.map((i) => (i.ref === "i5" || i.ref === "i6" ? { ...i, text: lines } : i));
+  const long = { ...two, items: tall, result: { ...two.result, items: tall } };
+
+  /** in view is not enough: the sheet's "Back to map" bar stays at its top, over what is scrolled there */
+  const underBar = (slip: ReturnType<Page["locator"]>) => slip.evaluate((el) =>
+    el.querySelector("[role=alert]")!.getBoundingClientRect().top < el.querySelector(".lk-hd")!.getBoundingClientRect().bottom);
+
+  test(`at ${width} the reason a long card was refused is on screen`, async ({ page }) => {
+    const slip = await card(page, long);
+    const keep = slip.getByRole("button", { name: /^Keep this one…/ }).last();
+    await keep.press("Enter");
+    await settle(page, "links_note_view", false, { kind: "links_unsaved", message: "i6" });
+    await expect(slip.getByRole("alert")).toBeInViewport({ ratio: 1 });
+    expect(await underBar(slip)).toBe(false);
+    // the same refusal again is brought into view again
+    await keep.press("Enter");
+    await settle(page, "links_note_view", false, { kind: "links_unsaved", message: "i6" });
+    await expect(slip.getByRole("alert")).toBeInViewport({ ratio: 1 });
+    expect(await underBar(slip)).toBe(false);
+    await keep.press("Enter");
+    await settle(page, "links_note_view", true, { ...KEEP, gone: { ...NOTE_B, text: lines }, kept: { ...NOTE_A, text: lines } });
+    await meant(page, slip.getByRole("button", { name: "Delete note" }));
+    await settle(page, "links_note_apply", false, { kind: "links_changed", message: "i6" });
+    await expect(slip.getByRole("button", { name: "Delete note" })).toHaveCount(0);
+    await expect(slip.getByRole("alert")).toBeInViewport({ ratio: 1 });
+    expect(await underBar(slip)).toBe(false);
+    await shot(page, "refused-long");
+  });
+
+  test(`at ${width} "Discard your text?" under a long form is on screen`, async ({ page }) => {
+    const slip = await card(page, long);
+    await slip.getByRole("button", { name: "Edit both into one note" }).press("Enter");
+    const into = { ...NOTE_A, text: lines }, from = { ...NOTE_B, text: lines };
+    await settle(page, "links_note_start", true, { kept: "i5", widens: false, into, from, gained: [] });
+    await slip.locator("textarea").fill(`${lines}\nand once more`);
+    await slip.getByRole("button", { name: "Save…" }).press("Enter");
+    await settle(page, "links_note_view", false, { kind: "links_moved", message: "i5" });
+    await expect(slip.getByRole("alert")).toBeInViewport({ ratio: 1 });
+    await page.keyboard.press("Escape");
+    await expect(slip.getByRole("button", { name: "Keep editing" })).toBeFocused();
+    await expect(slip.getByRole("button", { name: "Keep editing" })).toBeInViewport({ ratio: 1 });
+    await expect(slip.locator(".lk-discard")).toBeInViewport({ ratio: 1 });
+    await shot(page, "discard-long");
   });
 
   test(`at ${width} Tab does not reach what is dimmed behind the card`, async ({ page }) => {

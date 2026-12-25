@@ -239,7 +239,8 @@ function Edit({ link, items, engine, readers = [], onStep, onChange, refused, es
   };
   useEffect(() => { escape.current = cancel; return () => { escape.current = null; }; });
   useEffect(() => { focusWithDeferredRing(field.current!); }, []);
-  useEffect(() => { if (discard) focusWithDeferredRing(keep.current!); }, [discard]);
+  // the question and its two buttons are at the foot, which may be under the window's edge
+  useEffect(() => { if (discard) { keep.current!.closest(".lk-foot")!.scrollIntoView?.({ block: "nearest" }); focusWithDeferredRing(keep.current!); } }, [discard]);
 
   const t = saved(text);
   const botName = (id: string) => readers.find((b) => b.id === id)?.name ?? items.map(botOf).find((b) => b?.id === id)?.name ?? L.unknownBot;

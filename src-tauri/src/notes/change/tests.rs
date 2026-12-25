@@ -254,6 +254,22 @@ fn edit_that_would_widen_is_not_shared_unless_the_owner_keeps_the_access() {
 }
 
 #[test]
+fn a_bot_that_gets_more_of_the_new_text_is_named_as_newly_reading_it() {
+    let lab = Lab::new();
+    let kept = lab.note("", "Plan", "kept\n", &[&lab.b]);
+    let gone = lab.note("", "Plan two", "gone\n", &[&lab.b, &lab.c]);
+    lab.edit_access(|a| a.rules.iter_mut().filter(|r| r.target == kept).for_each(|r| r.level = Level::Always));
+    let run = lab.run();
+    let card = card(&run, Kind::Duplicate, &kept, &gone);
+    let start = lab.notes.edit_start(&run, &card).unwrap();
+    let view = lab.notes.view(&run, &card, &edit(&start, "kept and gone\n", Some(true))).unwrap();
+    for gained in [&start.gained, &view.gained] {
+        assert_eq!(names(gained), ["Bbot (codex)"]);
+        assert_eq!(gained[0].level, Some(Level::Always));
+    }
+}
+
+#[test]
 fn edit_keeps_only_what_both_engine_limits_and_both_narrowings_allow() {
     // the last pair has no engine in common: an empty list, not none
     for (one, two, combined) in [

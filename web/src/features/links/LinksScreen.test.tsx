@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { L } from "../../copy/links.ts";
+import { N } from "../../copy/notes.ts";
 import { T } from "../../copy/strings.ts";
 import { click, key } from "../../lib/test/chat-harness.tsx";
 import type { Api } from "../chat/chat.ts";
@@ -428,16 +429,75 @@ test("a list of readers gives names, and the engine only where it says something
     .toBe("Will newly read the text of “Units”: Default (Codex and Claude), Helper (Claude) and Lab (Codex, always).");
 });
 
-test("an answer that comes after its card was closed is not shown", async () => {
+test("an answer that comes after its card was closed is not shown, and a second press asks nothing more", async () => {
   await opened(TWO);
   await press(L.notes.keepThis);
+  await press(L.notes.keepThis);
+  expect(asked.map((a) => a.cmd)).toEqual(["links_note_view"]);
   await press(L.back);
-  await answer("links_note_view", kept);
-  expect($(".lk-slip")).toBeNull();
   await click($(".lk-chip"));
+  await answer("links_note_view", kept);
   expect($(".lk-slip h3")?.textContent ?? "").not.toContain("Delete");
   await press(L.notes.keepThis);
   expect(asked.map((a) => a.cmd)).toEqual(["links_note_view"]);
+});
+
+test("a save that can never work says why in the words of the Notes page, and the typed text stays", async () => {
+  await opened(TWO);
+  await press(L.notes.editBoth);
+  await answer("links_note_start", { kept: "i3", widens: false, into: units, from: plan, gained: [] });
+  await type("Typed.");
+  for (const [kind, why, words] of [
+    ["note_secret_detected", "text", N.fieldError.note_secret_detected.text],
+    ["note_too_big", undefined, N.error.note_too_big],
+    ["note_invalid", undefined, N.error.note_invalid],
+  ]) {
+    await press(L.notes.save);
+    await answer("links_note_view", { kind, why, message: "" }, true);
+    expect($(".lk-slip [role=alert]")!.textContent).toBe(words);
+    expect(($("textarea") as HTMLTextAreaElement).value).toBe("Typed.");
+  }
+});
+
+for (const [how, leave] of [
+  ["its card was closed", () => click($$("[role=tab]").find((t) => t.textContent!.startsWith(L.tabs.conflict))!)],
+  ["the page was left", () => act(async () => root.render(<div />))],
+] as const) {
+  test(`a question is not asked again after ${how}`, async () => {
+    await opened(TWO);
+    await press(L.notes.keepThis);
+    await answer("links_note_view", kept);
+    later();
+    await click(button(L.notes.delete));
+    await leave();
+    await answer("links_note_apply", { kind: "links_confirm", message: "" }, true);
+    expect(asked.map((a) => a.cmd)).not.toContain("links_note_view");
+    vi.restoreAllMocks();
+  });
+}
+
+test("the question says who newly reads, what stops being shared and what goes with the file; a new one waits again", async () => {
+  await opened(TWO);
+  await press(L.notes.keepThis);
+  await answer("links_note_view", { ...kept, gone: { ...plan, more: false }, kept: { ...units, more: true }, text: "New.", gained: plan.seenBy, unshare: true, links: null });
+  const says = () => $(".lk-says")!.textContent!;
+  expect(says()).toContain(L.notes.gained("Plan⟨U+202E⟩", plan.seenBy));
+  expect(says()).toContain(L.notes.unshared("Units"));
+  expect(says()).toContain("Can’t count the notes that link to the deleted one.");
+  expect($(".lk-slip")!.textContent).toContain(L.notes.moreKept);
+  // a key held down does not press the yes
+  const held = new KeyboardEvent("keydown", { key: "Enter", repeat: true, bubbles: true, cancelable: true });
+  await act(async () => { button(L.notes.saveDelete).dispatchEvent(held); });
+  expect(held.defaultPrevented).toBe(true);
+  later();
+  await click(button(L.notes.saveDelete));
+  await answer("links_note_apply", { kind: "links_confirm", message: "" }, true);
+  await answer("links_note_view", { ...kept, ticket: 8, links: 1 });
+  expect(says()).toContain("1 note links to the deleted one. That link stops working.");
+  asked = [];
+  await click(button(L.notes.delete));
+  expect(asked).toEqual([]);
+  vi.restoreAllMocks();
 });
 
 test("hidden characters are written out, and an emoji stays whole", () => {

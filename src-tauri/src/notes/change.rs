@@ -1,17 +1,19 @@
 //! S34 Links, "Changing notes" and "Undo never overwrites": the only way a card removes or rewrites a note. [`Notes::view`]
 //! says what would happen, [`Notes::apply`] does it only if that is still true, [`Notes::undo`] takes it back. The screen
-//! sends a ref of the run, a text and a choice; ids, access and files are decided here. No command calls this yet (PR 6).
+//! sends a ref of the run, a text and a choice; ids, access and files are decided here. The commands are
+//! [`crate::links::session`]'s.
 
 use super::Notes;
 use crate::links::{Card, Kind, Run, Source};
 use crate::vault::access::{Access, DEFAULT_AGENT, Entries, Level, NoteRef};
 use crate::vault::aside::{Aside, Now, Writer};
 use crate::vault::{Vault, VaultError};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// What the owner asks for; `keep` and `kept` are refs of the card
-#[derive(Clone)]
+#[derive(Clone, Deserialize)]
+#[serde(tag = "do", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Ask {
     /// "Keep this one…": the other note goes, this one is not touched
     Keep { keep: String },
@@ -25,6 +27,8 @@ pub struct Reader {
     pub agent: String,
     pub name: String,
     pub engine: String,
+    /// How much it gets of the note in question
+    pub level: Option<Level>,
 }
 
 /// One note of the confirm view, with its whole text as it is on disk now
@@ -34,6 +38,9 @@ pub struct Shown {
     pub id: String,
     pub title: String,
     pub folder: String,
+    pub tags: Vec<String>,
+    /// The header has more lines than title and tags
+    pub more: bool,
     pub text: String,
     pub seen_by: Vec<Reader>,
 }
@@ -48,6 +55,8 @@ pub struct View {
     pub links: Option<usize>,
     /// Who can read the removed text now and cannot after
     pub lost: Vec<Reader>,
+    /// Who reads the kept note after
+    pub after: Vec<Reader>,
     /// Who would newly read the other note's text ("Edit…" that keeps the access)
     pub gained: Vec<Reader>,
     /// The kept note is set to "Not shared"
@@ -62,10 +71,14 @@ pub struct View {
 pub struct Start {
     /// The ref of the kept note
     pub kept: String,
-    pub text: String,
-    pub other: String,
     /// The kept note has a reader the other has not: "Not shared" is preselected
     pub widens: bool,
+    /// The note that stays; its text is what the field starts with
+    pub into: Shown,
+    /// The note that goes
+    pub from: Shown,
+    /// Who would newly read the other's text if the new text keeps the access
+    pub gained: Vec<Reader>,
 }
 
 /// Why nothing (or, for an Undo, nothing more) was written
@@ -168,8 +181,38 @@ fn readers(access: &Access, who: &[Reader], id: &str, folder: &str) -> BTreeMap<
         .collect()
 }
 
-fn named(who: &[Reader], at: impl Iterator<Item = usize>) -> Vec<Reader> {
-    at.map(|i| who[i].clone()).collect()
+fn named(who: &[Reader], at: impl Iterator<Item = (usize, Level)>) -> Vec<Reader> {
+    at.map(|(i, level)| Reader { level: Some(level), ..who[i].clone() }).collect()
+}
+
+/// Who gets more of `after` than it has of `had`
+fn gained(who: &[Reader], had: &BTreeMap<usize, Level>, after: &BTreeMap<usize, Level>) -> Vec<Reader> {
+    named(who, after.iter().filter(|(at, level)| had.get(at) < Some(*level)).map(|(&at, &level)| (at, level)))
+}
+
+/// What is said about the note "Edit…" keeps
+fn combined(kept: &Entries, gone: &Entries, unshare: bool) -> Entries {
+    let mut entries = kept.clone();
+    entries.engines = both(&entries.engines, &gone.engines);
+    // a narrowed chat keeps the combined note only if it had both
+    entries.chats.retain(|c| gone.chats.contains(c));
+    if unshare {
+        entries.rules.clear();
+        entries.shared = false;
+    }
+    entries
+}
+
+fn shown(who: &[Reader], access: &Access, read: &Read, now: &Now) -> Shown {
+    Shown {
+        id: read.id.to_owned(),
+        title: now.title.clone(),
+        folder: now.folder.clone(),
+        tags: now.tags.clone(),
+        more: now.more,
+        text: now.body.clone(),
+        seen_by: named(who, readers(access, who, read.id, &now.folder).into_iter()),
+    }
 }
 
 /// Which note "Edit…" keeps: the one fewer bots see, else the one changed last
@@ -236,30 +279,16 @@ fn plan(w: &Writer, access: &Access, who: &[Reader], run: &Run, card: &Card, ask
         unshare = !keep_access.unwrap_or_else(|| !widens(who, access, (kept_read.id, &kept.folder), (gone_read.id, &gone.folder)));
         file = Some(w.rewritten(kept_read.id, gone_read.id, &kept.title, &kept.tags, new)?);
         text = Some(new.clone());
-        let mut entries = kept_read.entries.clone();
-        entries.engines = both(&entries.engines, &gone_read.entries.engines);
-        // a narrowed chat keeps the combined note only if it had both
-        entries.chats.retain(|c| gone_read.entries.chats.contains(c));
-        if unshare {
-            entries.rules.clear();
-            entries.shared = false;
-        }
-        next.set_entries(kept_read.id, &entries);
+        next.set_entries(kept_read.id, &combined(kept_read.entries, gone_read.entries, unshare));
     }
     next.set_entries(gone_read.id, &closed(gone_read.entries));
 
     let had = readers(access, who, gone_read.id, &gone.folder);
     let after = readers(&next, who, kept_read.id, &kept.folder);
-    let lost = named(who, had.keys().copied().filter(|at| !after.contains_key(at)));
-    let gained = if file.is_none() { vec![] } else { named(who, after.iter().filter(|(at, l)| had.get(at) < Some(*l)).map(|(at, _)| *at)) };
-    let shown = |read: &Read, now: &Now| Shown {
-        id: read.id.to_owned(),
-        title: now.title.clone(),
-        folder: now.folder.clone(),
-        text: now.body.clone(),
-        seen_by: named(who, readers(access, who, read.id, &now.folder).into_keys()),
-    };
-    let view = View { gone: shown(gone_read, &gone), kept: shown(kept_read, &kept), links: w.link_count(gone_read.id), lost, gained, unshare, text };
+    let seen = named(who, after.iter().map(|(&at, &level)| (at, level)));
+    let lost = named(who, had.iter().filter(|(at, _)| !after.contains_key(at)).map(|(&at, &level)| (at, level)));
+    let gained = if file.is_none() { vec![] } else { gained(who, &had, &after) };
+    let view = View { gone: shown(who, access, gone_read, &gone), kept: shown(who, access, kept_read, &kept), links: w.link_count(gone_read.id), lost, after: seen, gained, unshare, text };
     Ok(Plan { view, next, gone, kept, file })
 }
 
@@ -267,8 +296,8 @@ impl Notes {
     /// Default on both engines, then every bot that is not being deleted on its own
     fn who(&self) -> Result<Vec<Reader>, ChangeError> {
         let bots = crate::bots::Bots::at(&self.data).list().map_err(|_| ChangeError::Access)?;
-        let default = |engine: &str| Reader { agent: DEFAULT_AGENT.into(), name: "Default".into(), engine: engine.into() };
-        let own = bots.into_iter().filter(|b| !b.deleting).map(|b| Reader { agent: b.id, name: b.name, engine: b.engine.unwrap_or_else(|| "codex".into()) });
+        let default = |engine: &str| Reader { agent: DEFAULT_AGENT.into(), name: "Default".into(), engine: engine.into(), level: None };
+        let own = bots.into_iter().filter(|b| !b.deleting).map(|b| Reader { agent: b.id, name: b.name, engine: b.engine.unwrap_or_else(|| "codex".into()), level: None });
         Ok([default("codex"), default("claude")].into_iter().chain(own).collect())
     }
 
@@ -297,8 +326,12 @@ impl Notes {
         let w = v.writer()?;
         let now = [still(&w, &access, &pair[0])?, still(&w, &access, &pair[1])?];
         let k = keeper(&who, &access, &pair, &now);
-        let widens = widens(&who, &access, (pair[k].id, &now[k].folder), (pair[1 - k].id, &now[1 - k].folder));
-        Ok(Start { kept: pair[k].reference.to_owned(), text: now[k].body.clone(), other: now[1 - k].body.clone(), widens })
+        let (into, from) = (&pair[k], &pair[1 - k]);
+        let widens = widens(&who, &access, (into.id, &now[k].folder), (from.id, &now[1 - k].folder));
+        let mut next = access.clone();
+        next.set_entries(into.id, &combined(into.entries, from.entries, false));
+        let gained = gained(&who, &readers(&access, &who, from.id, &now[1 - k].folder), &readers(&next, &who, into.id, &now[k].folder));
+        Ok(Start { kept: into.reference.to_owned(), widens, into: shown(&who, &access, into, &now[k]), from: shown(&who, &access, from, &now[1 - k]), gained })
     }
 
     /// What `ask` would do. Writes nothing.

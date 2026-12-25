@@ -1,11 +1,12 @@
-//! S34 PR 3 and 4: the commands of the Links page, the last good run, and the changes that can still be undone, all kept
+//! S34: the commands of the Links page, the last good run, and the changes that can still be undone, all kept
 //! in memory only (gone on quit).
 
 use super::{Card, Item, Kind, Loses, Offers, Run, Source, Stores, add_scope, delete, gather, keep, loses, may_add, offers, parse, prompt, readers_ok, same, save};
 use crate::chat::{Chats, ErrorPayload};
 use crate::memory::swap::{ChangeError, Step, swap};
 use crate::memory::{self, Scope};
-use crate::notes::Notes;
+use crate::notes::change::{self, Ask, ChangeError as NoteError, NoteStep, Start};
+use crate::notes::{Notes, NotesError};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex, MutexGuard};
 use tauri::State;
@@ -24,6 +25,25 @@ pub struct Links {
 #[derive(Default)]
 struct Held {
     last: Option<Last>,
+    /// The confirm view of a change of notes that was shown: the only one that can be applied
+    asked: Option<Asked>,
+    tickets: u64,
+}
+
+struct Asked {
+    ticket: u64,
+    at: u64,
+    card: Card,
+    ask: Ask,
+    view: change::View,
+}
+
+/// What `links_note_view` answers: the view, and what the second press names it by
+#[derive(Debug, Serialize)]
+pub struct Confirm {
+    pub ticket: u64,
+    #[serde(flatten)]
+    pub view: change::View,
 }
 
 #[derive(Default)]
@@ -36,12 +56,17 @@ struct Undo {
 
 /// One change made from a card, and what takes it back
 struct Done {
-    back: Vec<Step>,
+    back: Back,
     card: Card,
     place: usize,
     /// The run the card belongs to
     at: u64,
     line: Line,
+}
+
+enum Back {
+    Memory(Vec<Step>),
+    Note(Box<NoteStep>),
 }
 
 /// What a button of a card asks for. The screen names the card and says no more than this; scope, store, tag and pin
@@ -73,6 +98,8 @@ pub enum Act {
 #[serde(rename_all = "camelCase")]
 pub struct Line {
     pub did: Did,
+    /// A note went; `text` is its title
+    pub note: bool,
     pub stale: bool,
     /// The memory deleted, or the one added or saved
     pub text: String,
@@ -110,6 +137,8 @@ pub struct View {
     pub result: Option<Shown>,
     /// The last change, while it can be undone
     pub undo: Option<Line>,
+    /// Note files a change left aside that are not back yet
+    pub waiting: usize,
 }
 
 /// The last good run, as far as it still holds
@@ -205,16 +234,63 @@ fn changed() -> ErrorPayload {
     refused("links_changed", "")
 }
 
-/// Which item of a card that no longer holds was edited, and which deleted
+/// Which item of a card that no longer holds was edited, which deleted, and which note only got another folder or other
+/// readers
 fn lost(from: &Stores, run: &Run, items: &[Item], card: &Card) -> ErrorPayload {
     let lost: Vec<&Item> = card.refs.iter().filter(|r| !items.iter().any(|i| &&i.reference == r)).filter_map(|r| run.items.iter().find(|i| &i.reference == r)).collect();
     let [item] = lost.as_slice() else { return changed() };
-    let there = match &item.source {
+    let kind = match &item.source {
         // a store that can't be read now doesn't say "deleted"
-        Source::Memory { scope, note } => [Some(from.owner), from.model].into_iter().flatten().any(|m| m.list(scope).map_or(true, |l| l.notes.iter().any(|n| n.id == note.id))),
-        Source::Note { id, .. } => from.vault.is_some_and(|v| v.owner_summary(id).is_ok()),
+        Source::Memory { scope, note } => {
+            let there = [Some(from.owner), from.model].into_iter().flatten().any(|m| m.list(scope).map_or(true, |l| l.notes.iter().any(|n| n.id == note.id)));
+            if there { "links_changed" } else { "links_deleted" }
+        }
+        Source::Note { id, rev, title, .. } => {
+            let now = from.vault.and_then(|v| {
+                v.refresh();
+                v.owner_summary(id).ok()
+            });
+            match now {
+                Some(now) if now.rev == *rev && now.title == *title => "links_moved",
+                Some(_) => "links_changed",
+                None => "links_deleted",
+            }
+        }
     };
-    refused(if there { "links_changed" } else { "links_deleted" }, &item.reference)
+    refused(kind, &item.reference)
+}
+
+/// Why a change of notes, or its Undo, wrote nothing (or nothing more)
+fn note_refused(e: NoteError) -> ErrorPayload {
+    match e {
+        NoteError::NotAllowed => refused("links_not_allowed", ""),
+        NoteError::Unsaved => refused("links_unsaved", ""),
+        NoteError::Changed => changed(),
+        NoteError::Again(_) => refused("links_confirm", ""),
+        NoteError::BothKept => refused("links_both_kept", ""),
+        NoteError::IdTaken => refused("links_undo_changed", "back"),
+        NoteError::TitleTaken => refused("links_undo_changed", "title"),
+        NoteError::Access => refused("access_unsafe", ""),
+        NoteError::Vault(e) => NotesError::Vault(e).into(),
+    }
+}
+
+/// A note of the card is open with an unsaved edit: the error names it
+fn saved(run: &Run, card: &Card, unsaved: &[String]) -> Result<(), ErrorPayload> {
+    let open = run.items.iter().find(|i| card.refs.contains(&i.reference) && matches!(&i.source, Source::Note { id, .. } if unsaved.contains(id)));
+    open.map_or(Ok(()), |i| Err(refused("links_unsaved", &i.reference)))
+}
+
+/// The card `kind` + `refs` of the run made `at`, its place, and that run as it is now: every item of it still as read
+fn standing(held: &Held, from: &Stores, engine: &str, at: u64, kind: Kind, refs: &[String]) -> Result<(Run, Card, usize), ErrorPayload> {
+    let last = held.last.as_ref().filter(|l| l.at == at).ok_or_else(changed)?;
+    let place = last.cards.iter().position(|c| c.kind == kind && c.refs == refs).ok_or_else(changed)?;
+    let card = last.cards[place].clone();
+    let (items, cards) = current(from, engine, &gather(from, engine, false), last.clone());
+    if !cards.contains(&card) {
+        return Err(lost(from, &last.run, &items, &card)); // a memory or a note of it was edited, deleted or unshared
+    }
+    Ok((Run { items, ..last.run.clone() }, card, place))
 }
 
 /// Why `back` can't be written: what it expects was edited or deleted, or what it brings back is there already
@@ -258,6 +334,32 @@ fn still(from: &Stores, back: &[Step]) -> Result<Option<Vec<Step>>, ErrorPayload
     Ok(Some(back.iter().filter(|s| !gone(s)).cloned().collect()))
 }
 
+/// Writes the memories of a change back. The `bool`: the Undo is kept for another try.
+fn take_back(from: &Stores, done: &[Step]) -> Result<(), (bool, ErrorPayload)> {
+    let model = from.model.ok_or_else(|| (true, memory::unavailable()))?;
+    let mut tried = None;
+    loop {
+        let back = match still(from, done) {
+            Ok(Some(back)) => back,
+            // never to be undone: what was saved since stays
+            Ok(None) => return Err((false, refused("links_undo_changed", "bot"))),
+            Err(e) => return Err((true, e)),
+        };
+        #[cfg(test)]
+        if let Some(f) = BETWEEN.take() {
+            f();
+        }
+        match swap(from.owner, model, &back) {
+            Ok(_) => return Ok(()),
+            // a bot deleted between the two reads looks like an edit: ask once more which bots are there
+            Err(ChangeError::Changed) if tried.as_ref() != Some(&back) => tried = Some(back),
+            // never to be undone: the edit stays
+            Err(ChangeError::Changed) => return Err((false, refused("links_undo_changed", blocked(from, &back)))),
+            Err(ChangeError::Memory(e)) => return Err((true, memory::payload(&e))),
+        }
+    }
+}
+
 impl Links {
     /// Taken before `undo` where both are
     fn held(&self) -> MutexGuard<'_, Held> {
@@ -280,7 +382,8 @@ impl Links {
             (held.last.clone(), self.done().done.last().map(|d| d.line.clone()))
         };
         let result = last.map(|last| shown(from, engine, &now, last));
-        View { engine: now.engine, items: now.items, over: now.left.over, other_engine: now.left.other_engine, result, undo }
+        let waiting = from.vault.and_then(|v| v.writer().ok()).map_or(0, |w| w.waiting());
+        View { engine: now.engine, items: now.items, over: now.left.over, other_engine: now.left.other_engine, result, undo, waiting }
     }
 
     /// One run: `ask` sends the prompt and blocks. A run that fails keeps the result before it.
@@ -301,14 +404,7 @@ impl Links {
         {
             // held to the end of the write: two clicks can't both use one card
             let mut held = self.held();
-            let last = held.last.as_ref().filter(|l| l.at == at).ok_or_else(changed)?;
-            let place = last.cards.iter().position(|c| c.kind == kind && c.refs == refs).ok_or_else(changed)?;
-            let card = last.cards[place].clone();
-            let (items, cards) = current(from, engine, &gather(from, engine, false), last.clone());
-            if !cards.contains(&card) {
-                return Err(lost(from, &last.run, &items, &card)); // a memory or a note of it was edited, deleted or unshared
-            }
-            let run = Run { items, ..last.run.clone() };
+            let (run, card, place) = standing(&held, from, engine, at, kind, refs)?;
             let steps = match &act {
                 Act::Keep { item, confirmed } => keep(&run, &card, item, *confirmed),
                 Act::Delete { item, confirmed, loses: shown } => {
@@ -321,7 +417,8 @@ impl Links {
                 }
                 Act::Add => {
                     let scope = add_scope(&run, &card);
-                    let Some(draft) = card.draft.as_deref().filter(|_| card.kind == Kind::Idea && may_add(&last.run, &scope, from)) else { return Err(changed()) };
+                    let ran = &held.last.as_ref().ok_or_else(changed)?.run;
+                    let Some(draft) = card.draft.as_deref().filter(|_| card.kind == Kind::Idea && may_add(ran, &scope, from)) else { return Err(changed()) };
                     save(&run, &card, &scope, draft)
                 }
                 Act::Save { bot, text } => save(&run, &card, &bot.clone().map_or(Scope::All, Scope::Bot), text),
@@ -345,69 +442,95 @@ impl Links {
                 Act::Keep { .. } => steps.iter().any(|s| s.after.as_ref().is_some_and(|n| n.pinned)),
                 _ => new.is_some_and(|n| n.pinned),
             };
-            let line = Line { did, stale: kind == Kind::Stale, text: text.clone(), pin_left: gone().any(|n| n.pinned) && !carried };
-            if let Some(last) = held.last.as_mut() {
-                last.cards.remove(place);
-            }
-            let mut undo = self.done();
-            if undo.left == since {
-                undo.done.push(Done { back, card, place, at, line });
-            }
+            let line = Line { did, note: false, stale: kind == Kind::Stale, text: text.clone(), pin_left: gone().any(|n| n.pinned) && !carried };
+            self.keep_undo(&mut held, since, Done { back: Back::Memory(back), card, place, at, line });
         }
         Ok(self.view(from, engine))
     }
 
-    /// Takes back the newest change, or says why it can't: a memory of it was edited since, or its bot was deleted
-    pub fn undo(&self, from: &Stores, engine: &str) -> Result<View, ErrorPayload> {
+    /// The card is used up; its change can be undone unless the page was left meanwhile
+    fn keep_undo(&self, held: &mut Held, since: u64, done: Done) {
+        if let Some(last) = held.last.as_mut() {
+            last.cards.remove(done.place);
+        }
+        let mut undo = self.done();
+        if undo.left == since {
+            undo.done.push(done);
+        }
+    }
+
+    /// The two full texts "Edit…" on two notes starts from
+    #[allow(clippy::too_many_arguments)]
+    pub fn note_start(&self, notes: &Notes, from: &Stores, engine: &str, at: u64, kind: Kind, refs: &[String], unsaved: &[String]) -> Result<Start, ErrorPayload> {
+        let held = self.held();
+        let (run, card, _) = standing(&held, from, engine, at, kind, refs)?;
+        saved(&run, &card, unsaved)?;
+        notes.edit_start(&run, &card).map_err(note_refused)
+    }
+
+    /// The first press: what `ask` would do to the two notes. Writes nothing.
+    #[allow(clippy::too_many_arguments)]
+    pub fn note_view(&self, notes: &Notes, from: &Stores, engine: &str, at: u64, kind: Kind, refs: &[String], ask: Ask, unsaved: &[String]) -> Result<Confirm, ErrorPayload> {
+        let mut held = self.held();
+        held.asked = None;
+        let (run, card, _) = standing(&held, from, engine, at, kind, refs)?;
+        saved(&run, &card, unsaved)?;
+        let view = notes.view(&run, &card, &ask).map_err(note_refused)?;
+        held.tickets += 1;
+        let ticket = held.tickets;
+        held.asked = Some(Asked { ticket, at, card, ask, view: view.clone() });
+        Ok(Confirm { ticket, view })
+    }
+
+    /// The second press: does what view `ticket` showed, if it still does that
+    #[allow(clippy::too_many_arguments)]
+    pub fn note_apply(&self, since: u64, notes: &Notes, from: &Stores, engine: &str, at: u64, kind: Kind, refs: &[String], ticket: u64, unsaved: &[String]) -> Result<View, ErrorPayload> {
         {
             let mut held = self.held();
-            let model = from.model.ok_or_else(memory::unavailable)?;
+            let (run, card, place) = standing(&held, from, engine, at, kind, refs)?;
+            saved(&run, &card, unsaved)?;
+            let asked = held.asked.as_ref().filter(|a| a.ticket == ticket && a.at == at && a.card == card).ok_or_else(changed)?;
+            let step = notes.apply(&run, &card, &asked.ask, &asked.view, unsaved).map_err(note_refused)?;
+            let did = if matches!(asked.ask, Ask::Edit { .. }) { Did::Merged } else { Did::Deleted };
+            let line = Line { did, note: true, stale: false, text: asked.view.gone.title.clone(), pin_left: false };
+            held.asked = None;
+            self.keep_undo(&mut held, since, Done { back: Back::Note(Box::new(step)), card, place, at, line });
+        }
+        Ok(self.view(from, engine))
+    }
+
+    /// Takes back the newest change, or says why it can't: what it wrote was edited since, or its bot was deleted.
+    /// `notes` and `unsaved` are for a change of notes.
+    pub fn undo(&self, from: &Stores, engine: &str, notes: Option<&Notes>, unsaved: &[String]) -> Result<View, ErrorPayload> {
+        {
+            let mut held = self.held();
             let (step, since) = {
                 let mut undo = self.done();
                 (undo.done.pop(), undo.left)
             };
-            if let Some(done) = step {
-                let keep = |done| {
+            if let Some(mut done) = step {
+                let result = match &mut done.back {
+                    Back::Memory(back) => take_back(from, back),
+                    Back::Note(step) => match notes {
+                        None => Err((true, note_refused(NoteError::Access))),
+                        // never to be undone: what is there now stays
+                        Some(notes) => notes.undo(step, unsaved).map_err(|e| match e {
+                            NoteError::Changed => (false, refused("links_undo_changed", "noteEdited")),
+                            e @ (NoteError::IdTaken | NoteError::TitleTaken | NoteError::BothKept) => (false, note_refused(e)),
+                            e => (true, note_refused(e)),
+                        }),
+                    },
+                };
+                if let Err((again, why)) = result {
                     let mut undo = self.done();
-                    if undo.left == since {
+                    if again && undo.left == since {
                         undo.done.push(done);
                     }
-                };
-                let mut tried = None;
-                loop {
-                    let back = match still(from, &done.back) {
-                        Ok(Some(back)) => back,
-                        // never to be undone: what was saved since stays
-                        Ok(None) => return Err(refused("links_undo_changed", "bot")),
-                        Err(e) => {
-                            keep(done);
-                            return Err(e);
-                        }
-                    };
-                    #[cfg(test)]
-                    if let Some(f) = BETWEEN.take() {
-                        f();
-                    }
-                    match swap(from.owner, model, &back) {
-                        Ok(_) => {
-                            if let Some(last) = held.last.as_mut().filter(|l| l.at == done.at) {
-                                let place = done.place.min(last.cards.len());
-                                last.cards.insert(place, done.card);
-                            }
-                            break;
-                        }
-                        // a bot deleted between the two reads looks like an edit: ask once more which bots are there
-                        Err(ChangeError::Changed) if tried.as_ref() != Some(&back) => {
-                            tried = Some(back);
-                            continue;
-                        }
-                        // never to be undone: the edit stays
-                        Err(ChangeError::Changed) => return Err(refused("links_undo_changed", blocked(from, &back))),
-                        Err(ChangeError::Memory(e)) => {
-                            keep(done);
-                            return Err(memory::payload(&e));
-                        }
-                    }
+                    return Err(why);
+                }
+                if let Some(last) = held.last.as_mut().filter(|l| l.at == done.at) {
+                    let place = done.place.min(last.cards.len());
+                    last.cards.insert(place, done.card);
                 }
             }
         }
@@ -462,9 +585,31 @@ pub async fn links_change(chats: State<'_, Arc<Chats>>, notes: State<'_, Arc<Not
 }
 
 #[tauri::command]
-pub async fn links_undo(chats: State<'_, Arc<Chats>>, notes: State<'_, Arc<Notes>>, links: State<'_, Arc<Links>>) -> Result<View, ErrorPayload> {
-    let links = links.inner().clone();
-    with_stores(chats.inner().clone(), notes.inner().clone(), move |chats, from| links.undo(from, chats.links_engine().as_str())).await
+#[allow(clippy::too_many_arguments)]
+pub async fn links_note_start(chats: State<'_, Arc<Chats>>, notes: State<'_, Arc<Notes>>, links: State<'_, Arc<Links>>, at: u64, kind: Kind, refs: Vec<String>, unsaved: Vec<String>) -> Result<Start, ErrorPayload> {
+    let (notes, links) = (notes.inner().clone(), links.inner().clone());
+    with_stores(chats.inner().clone(), notes.clone(), move |chats, from| links.note_start(&notes, from, chats.links_engine().as_str(), at, kind, &refs, &unsaved)).await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn links_note_view(chats: State<'_, Arc<Chats>>, notes: State<'_, Arc<Notes>>, links: State<'_, Arc<Links>>, at: u64, kind: Kind, refs: Vec<String>, ask: Ask, unsaved: Vec<String>) -> Result<Confirm, ErrorPayload> {
+    let (notes, links) = (notes.inner().clone(), links.inner().clone());
+    with_stores(chats.inner().clone(), notes.clone(), move |chats, from| links.note_view(&notes, from, chats.links_engine().as_str(), at, kind, &refs, ask, &unsaved)).await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn links_note_apply(chats: State<'_, Arc<Chats>>, notes: State<'_, Arc<Notes>>, links: State<'_, Arc<Links>>, at: u64, kind: Kind, refs: Vec<String>, ticket: u64, unsaved: Vec<String>) -> Result<View, ErrorPayload> {
+    let (notes, links) = (notes.inner().clone(), links.inner().clone());
+    let since = links.leaves();
+    with_stores(chats.inner().clone(), notes.clone(), move |chats, from| links.note_apply(since, &notes, from, chats.links_engine().as_str(), at, kind, &refs, ticket, &unsaved)).await
+}
+
+#[tauri::command]
+pub async fn links_undo(chats: State<'_, Arc<Chats>>, notes: State<'_, Arc<Notes>>, links: State<'_, Arc<Links>>, unsaved: Vec<String>) -> Result<View, ErrorPayload> {
+    let (notes, links) = (notes.inner().clone(), links.inner().clone());
+    with_stores(chats.inner().clone(), notes.clone(), move |chats, from| links.undo(from, chats.links_engine().as_str(), Some(&notes), &unsaved)).await
 }
 
 #[tauri::command]

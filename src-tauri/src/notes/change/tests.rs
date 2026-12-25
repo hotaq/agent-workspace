@@ -226,7 +226,7 @@ fn edit_that_would_widen_is_not_shared_unless_the_owner_keeps_the_access() {
         let run = lab.run();
         let card = card(&run, Kind::Duplicate, &kept, &gone);
         let start = lab.notes.edit_start(&run, &card).unwrap();
-        assert_eq!((start.kept.clone(), start.text.as_str(), start.other.as_str(), start.widens), (of(&run, &kept), "kept\n", "gone\n", true));
+        assert_eq!((start.kept.clone(), start.into.text.as_str(), start.from.text.as_str(), start.widens), (of(&run, &kept), "kept\n", "gone\n", true));
         let ask = edit(&start, "kept and gone\n", choice);
         let view = lab.notes.view(&run, &card, &ask).unwrap();
         let (files, access) = (lab.disk(), lab.notes.access());
@@ -250,6 +250,22 @@ fn edit_that_would_widen_is_not_shared_unless_the_owner_keeps_the_access() {
         }
         lab.notes.undo(&mut step, &[]).unwrap();
         assert_eq!((lab.disk(), lab.entries(&kept), lab.entries(&gone)), (files, access.entries(&kept), access.entries(&gone)));
+    }
+}
+
+#[test]
+fn a_bot_that_gets_more_of_the_new_text_is_named_as_newly_reading_it() {
+    let lab = Lab::new();
+    let kept = lab.note("", "Plan", "kept\n", &[&lab.b]);
+    let gone = lab.note("", "Plan two", "gone\n", &[&lab.b, &lab.c]);
+    lab.edit_access(|a| a.rules.iter_mut().filter(|r| r.target == kept).for_each(|r| r.level = Level::Always));
+    let run = lab.run();
+    let card = card(&run, Kind::Duplicate, &kept, &gone);
+    let start = lab.notes.edit_start(&run, &card).unwrap();
+    let view = lab.notes.view(&run, &card, &edit(&start, "kept and gone\n", Some(true))).unwrap();
+    for gained in [&start.gained, &view.gained] {
+        assert_eq!(names(gained), ["Bbot (codex)"]);
+        assert_eq!(gained[0].level, Some(Level::Always));
     }
 }
 
@@ -816,4 +832,22 @@ fn a_file_left_aside_that_has_a_second_name_or_is_too_big_stays_aside() {
     for id in [&linked, &big] {
         assert!(root.join(aside(id)).exists() && !root.join(format!("{id}.md")).exists(), "{id}");
     }
+}
+
+#[test]
+fn the_view_shows_tags_other_header_lines_and_how_much_each_bot_gets() {
+    let lab = Lab::new();
+    let kept = lab.note("", "Plan", "kept\n", &[&lab.b]);
+    let gone = lab.note("", "Plan two", "gone\n", &[&lab.c]);
+    let path = lab.dir.join("notes").join(format!("{gone}.md"));
+    fs::write(&path, "---\ntitle: \"Plan two\"\ntags: [\"trip\"]\nsource: elsewhere\n---\ngone\n").unwrap();
+    lab.notes.vault.as_deref().unwrap().refresh();
+    let run = lab.run();
+    let card = card(&run, Kind::Conflict, &kept, &gone);
+
+    let view = lab.notes.view(&run, &card, &keep(&run, &kept)).unwrap();
+    assert_eq!((view.gone.tags.as_slice(), view.gone.more, view.kept.more), (["trip".to_owned()].as_slice(), true, false));
+    assert_eq!((names(&view.lost), view.lost[0].level), (vec!["Cbot (codex)".to_owned()], Some(Level::Relevant)));
+    assert_eq!(view.kept.seen_by[0].level, Some(Level::Relevant));
+    assert_eq!(view.after, view.kept.seen_by);
 }

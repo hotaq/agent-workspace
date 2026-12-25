@@ -141,9 +141,12 @@ The model saw at most the first 1,000 characters of a note, so no note is delete
 | idea | a suggested memory, as above. No note is made from it |
 
 - **Confirm first.** "Keep this one…" and a saved "Edit…" open a view with the **full current text** of the note that goes away (read
-  from disk then), its category, who sees it, how many notes link to it and what happens to the kept note. Only a second press there
-  deletes. The view says the card was made from the start of each note.
+  from disk then), its category, who sees it, how many notes link to it (no line when none does) and what happens to the kept note.
+  Only a second press there deletes. The view says the card was made from the start of each note.
   It also names the bots that can no longer read the removed text (they cannot read the kept note).
+  A list of readers gives each bot's name, with "(always)" where that is so; "when relevant" is not written. Default, the one bot on
+  two engines, is "Default" when both read alike, else "Default in Claude chats" or "Default in Codex chats", one entry for each
+  level. The list of who would newly read a text names the engine after every name.
 - **Keep this one** changes nothing in the kept note: its text and access stay as they are, so no bot or engine reads anything new.
   It is the same step for a conflict and a duplicate.
 - **Edit…** (duplicate only) is the one way to a combined text: both full texts on screen and one field that starts with the kept
@@ -170,10 +173,10 @@ The model saw at most the first 1,000 characters of a note, so no note is delete
 PR 5 and 6 also:
 - write nothing if the access file cannot be read or the narrowing cannot be saved;
 - work out the readers again right before writing, and show the view again if they differ (a category or bot rule may have changed);
-- keep an empty engine list (no engine may read) as it is, never drop it; reader lists name the engine too;
+- keep an empty engine list (no engine may read) as it is, never drop it; reader lists say the engine as above;
 - skip rules of bots that no longer exist when Undo puts access back;
-- show "50 or more", or "cannot count" for two notes with one title, never a false 0 links; Undo refuses over a title only if it was
-  taken after the change;
+- show "50 or more", or "cannot count" for two notes with one title, never a false 0 links (a real 0 has no line); Undo refuses
+  over a title only if it was taken after the change;
 - open the confirm view with the focus on Cancel, Esc cancels, and show note text as plain text with hidden characters visible.
 
 ## Undo never overwrites (question d)
@@ -206,6 +209,8 @@ again safely (#348).
   If a step fails, access stays narrow, the reason shows, and Undo goes on from that step; the file Undo itself made does not block it.
 - It brings back the same id, category, title, text, share, rules, label, engine limit and chat narrowing. Rules of categories are
   whatever they are at that time; Undo does not change them.
+- **A limit of v1:** Undo of "Edit…" puts the old engine limits back exactly. A chat that already got the combined text may then
+  move to an engine that the deleted note did not allow.
 - After leaving the page or quitting, a deleted note is gone, as after a delete on the Notes page. The confirm view says so.
 
 ## Limits and cost (question e)

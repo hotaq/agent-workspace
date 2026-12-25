@@ -310,13 +310,21 @@ fn card(link: Link, run: &Run) -> Option<Card> {
         _ => None,
     };
     // no suggested text for two notes, and none for a link that offers no change
-    let two_notes = kind != Kind::Idea && items.iter().all(|i| matches!(i.source, Source::Note { .. }));
-    let draft = draft.filter(|_| kind != Kind::Related && !two_notes);
+    let draft = draft.filter(|_| kind != Kind::Related && !two_notes(kind, &items));
     let tagged = run.items.iter().any(|i| match &i.source {
         Source::Memory { note, .. } => note.by.as_ref().is_some_and(|by| by.outside),
         Source::Note { .. } => true,
     });
     Some(Card { kind, refs, why, draft, tagged })
+}
+
+/// A card that changes notes: what it does is [`crate::notes::change`]'s, never a memory's
+fn two_notes(kind: Kind, items: &[&Item]) -> bool {
+    kind != Kind::Idea && items.iter().all(|i| matches!(i.source, Source::Note { .. }))
+}
+
+fn of_notes(run: &Run, card: &Card) -> bool {
+    two_notes(card.kind, &card.refs.iter().filter_map(|r| item(run, r)).collect::<Vec<_>>())
 }
 
 fn item<'a>(run: &'a Run, reference: &str) -> Option<&'a Item> {
@@ -366,7 +374,7 @@ pub fn add_scope(run: &Run, card: &Card) -> Scope {
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Offers {
-    /// "Keep this one" under these
+    /// "Keep this one" under these; on two notes it opens the confirm view
     pub keep: Vec<String>,
     /// "Delete memory" under these
     pub delete: Vec<String>,
@@ -447,6 +455,11 @@ pub fn offers(run: &Run, card: &Card) -> Offers {
         }
         _ => {}
     }
+    if of_notes(run, card) {
+        offers.keep = card.refs.clone();
+        offers.edit = card.kind == Kind::Duplicate;
+        return offers;
+    }
     let all = memories.iter().find(|m| *m.1 == Scope::All);
     let own = memories.iter().find(|m| matches!(m.1, Scope::Bot(_)));
     let old = card.refs.first();
@@ -505,6 +518,9 @@ pub fn keep(run: &Run, card: &Card, keep: &str, confirmed: bool) -> Result<Vec<S
         return Err(MemoryError::NotAllowed);
     }
     let both = memories(run, card);
+    if both.is_empty() {
+        return Err(MemoryError::NotAllowed);
+    }
     let pinned = both.iter().any(|m| m.2.pinned);
     Ok(both
         .iter()
@@ -531,7 +547,7 @@ pub fn delete(run: &Run, card: &Card, reference: &str, confirmed: bool) -> Resul
 /// "Add memory", and Save of "Edit…": `text` as a memory in `scope`, in place of the card's old memory (stale), of both
 /// (duplicate), or of nothing (idea). A draft left as it was is never the owner's and keeps the outside tag.
 pub fn save(run: &Run, card: &Card, scope: &Scope, text: &str) -> Result<Vec<Step>, MemoryError> {
-    if !offers(run, card).edit || matches!(scope, Scope::Folder(_)) {
+    if !offers(run, card).edit || of_notes(run, card) || matches!(scope, Scope::Folder(_)) {
         return Err(MemoryError::NotAllowed);
     }
     let memories = memories(run, card);

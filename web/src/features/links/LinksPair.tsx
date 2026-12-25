@@ -5,6 +5,7 @@ import { L } from "../../copy/links.ts";
 import { focusWithDeferredRing } from "../../ui/focus.ts";
 import { BotAvatar } from "../bots/BotAvatar.tsx";
 import type { Engine, ItemLink, LinkAct, LinkBot, LinkItem, LinkKind, Refused } from "./LinksLook.tsx";
+import { type NoteActions, type NotePanel, NoteViews } from "./LinksNote.tsx";
 
 const BackIcon = <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M11 4l-5 5 5 5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>;
 const Pin = <svg className="lk-pin" viewBox="0 0 18 18" aria-hidden="true"><path d="M6.5 2.5h5l-.7 4.3 2.7 2.7v1.5H4.5V9.5l2.7-2.7z" fill="currentColor" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" /><path d="M9 11v4.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg>;
@@ -18,8 +19,8 @@ export const Mark = ({ is, outside, label }: { is: MarkKind; outside?: boolean; 
 const words = (item: LinkItem) => item.title ?? item.text;
 
 type CardLink = ItemLink & { kind: Exclude<LinkKind, "related"> };
-/** The panel shows the card, the question before a delete (its second press), or the field of "Edit…" */
-export type Step = { ask: Extract<LinkAct, { do: "keep" | "delete" }> } | "edit" | null;
+/** The panel shows the card, the question before a delete (its second press), the field of "Edit…", or a change of notes */
+export type Step = { ask: Extract<LinkAct, { do: "keep" | "delete" }> } | "edit" | "note" | null;
 
 /** One item: always the full text */
 function Full({ item, engine, children }: { item: LinkItem; engine: Engine; children?: ReactNode }) {
@@ -62,6 +63,9 @@ export interface PairProps {
   readers?: LinkBot[];
   /** why the last press on this card wrote nothing */
   refused?: Refused;
+  /** a change of notes: what can be asked, and what was answered */
+  notes?: NoteActions;
+  note?: NotePanel;
 }
 
 /** The opened suggestion: both full texts with the line still between them */
@@ -70,7 +74,8 @@ export function Pair(p: PairProps) {
   const name = useId();
   return (
     <div className="lk-slip" role="group" aria-labelledby={name} tabIndex={-1} data-link={link.id}>
-      {step === "edit" ? <Edit {...p} name={name} />
+      {step === "note" ? <NoteViews link={link} engine={p.engine} panel={p.note!} notes={p.notes!} name={name} refused={refused} escape={p.escape} tie={<Tie type={link.kind} under />} />
+        : step === "edit" ? <Edit {...p} name={name} />
         : step && !refused?.gone ? <Ask {...p} act={step.ask} name={name} />
         : <Card {...p} name={name} />}
     </div>
@@ -78,10 +83,11 @@ export function Pair(p: PairProps) {
 }
 
 const Refusal = ({ text }: { text?: string }) => (text ? <p className="lk-warn" role="alert">{text}</p> : null);
-const Tie = ({ type }: { type: LinkKind }) => <svg className="lk-tie" viewBox="0 0 60 20" preserveAspectRatio="none" aria-hidden="true"><path data-type={type} d="M0 10C20 -2 40 22 60 10" /></svg>;
+/** `under`: each text has a heading above it, so the line is lower */
+const Tie = ({ type, under }: { type: LinkKind; under?: boolean }) => <svg className="lk-tie" data-under={under || undefined} viewBox="0 0 60 20" preserveAspectRatio="none" aria-hidden="true"><path data-type={type} d="M0 10C20 -2 40 22 60 10" /></svg>;
 
 /** The card: what was suggested, and under each text what may be done with it */
-function Card({ link, items, engine, onStep, onBack, onDismiss, onOpenNote, onOpenMemory, onChange, refused, name }: PairProps & { name: string }) {
+function Card({ link, items, engine, onStep, onBack, onDismiss, onOpenNote, onOpenMemory, onChange, refused, notes, name }: PairProps & { name: string }) {
   const { kind, keep = [], delete: gone = [], confirm = [] } = link;
   /** the text that stays if the button the pointer or the focus is on is pressed */
   const [lean, setLean] = useState<string | null>(null);
@@ -103,7 +109,8 @@ function Card({ link, items, engine, onStep, onBack, onDismiss, onOpenNote, onOp
   const side = (i: LinkItem) => {
     const buttons = [
       i.kind === "note" && onOpenNote && button(L.openNote, () => onOpenNote(i.ref), { about: i.title }),
-      may && keep.includes(i.ref) && button(L.keepThis, () => press({ do: "keep", item: i.ref }), { about: words(i), go: `keep:${i.ref}`, keeps: i.ref }),
+      may && i.kind === "memory" && keep.includes(i.ref) && button(L.keepThis, () => press({ do: "keep", item: i.ref }), { about: words(i), go: `keep:${i.ref}`, keeps: i.ref }),
+      may && notes && i.kind === "note" && keep.includes(i.ref) && button(L.notes.keepThis, () => notes.view(link, { do: "keep", keep: i.ref }), { about: words(i), go: `keep:${i.ref}`, keeps: i.ref }),
       may && gone.includes(i.ref) && button(L.deleteMemory, () => press({ do: "delete", item: i.ref }), { about: words(i), go: `delete:${i.ref}`, keeps: other(i.ref) }),
       link.open === i.ref && onOpenMemory && button(L.openMemory, () => onOpenMemory(i.ref), { about: words(i) }),
       may && link.edit && takes.length === 1 && takes[0].ref === i.ref && edit(words(i)),
@@ -166,6 +173,7 @@ function Card({ link, items, engine, onStep, onBack, onDismiss, onOpenNote, onOp
         <span>{does}</span>
         <div className="lk-pick">
           {may && link.edit && takes.length === 2 && edit(undefined, L.editBoth)}
+          {may && notes && link.edit && items.every((i) => i.kind === "note") && <button type="button" className="act quiet" data-go="edit" onClick={() => notes.start(link)}>{L.notes.editBoth}</button>}
           {onDismiss && <button type="button" className="act quiet" onClick={onDismiss}>{L.dismiss[kind]}</button>}
         </div>
       </div>
@@ -193,7 +201,7 @@ function Ask({ link, items, engine, act, onStep, onChange, refused, escape, name
       <p className="lk-says">{beside ? who || L.ask.unknown : `${L.ask.taggedWhy}${gone.pinned ? ` ${L.ask.pinStays}` : ""}`}</p>
       <div className="lk-pair">
         <div className="lk-half"><b className="lk-will" data-del>{L.willDelete}</b><Full item={gone} engine={engine} /></div>
-        <Tie type={link.kind} />
+        <Tie type={link.kind} under />
         <div className="lk-half"><b className="lk-will">{L.willKeep}</b><Full item={kept} engine={engine} /></div>
       </div>
       <div className="lk-foot">
@@ -231,7 +239,8 @@ function Edit({ link, items, engine, readers = [], onStep, onChange, refused, es
   };
   useEffect(() => { escape.current = cancel; return () => { escape.current = null; }; });
   useEffect(() => { focusWithDeferredRing(field.current!); }, []);
-  useEffect(() => { if (discard) focusWithDeferredRing(keep.current!); }, [discard]);
+  // the question and its two buttons are at the foot, which may be under the window's edge
+  useEffect(() => { if (discard) { keep.current!.closest(".lk-foot")!.scrollIntoView?.({ block: "nearest" }); focusWithDeferredRing(keep.current!); } }, [discard]);
 
   const t = saved(text);
   const botName = (id: string) => readers.find((b) => b.id === id)?.name ?? items.map(botOf).find((b) => b?.id === id)?.name ?? L.unknownBot;

@@ -443,17 +443,35 @@ for (const width of [1200, 420]) {
     await expect(undo).toBeFocused();
     await undo.press("Enter");
     await settle(page, "links_undo", false, { kind: "links_undo_changed", message: why });
-    await expect(page.locator(".lk-done [role=alert]")).toBeVisible();
   };
 
   for (const why of ["edited", "deleted", "bot"]) {
     test(`at ${width} the focus stays on the line when Undo can never be done: ${why}`, async ({ page }) => {
       await refusedUndo(page, why);
       await settle(page, "links_view", true, none);
+      await expect(page.locator(".lk-done [role=alert]")).toBeVisible();
       await expect(page.locator(".lk-done button")).toHaveCount(0);
       await expect(page.locator(".lk-done")).toBeFocused();
     });
   }
+
+  test(`at ${width} a reason taller than the card is shown from its start, under the card title`, async ({ page }) => {
+    const long = "Answer in Thai, every time, even a question in English. ".repeat(40);
+    const items = d.items.map((i) => (i.ref === "i2" ? memory("i2", long) : i));
+    await open(page, width);
+    await settle(page, "links_view", true, { ...oneCard, items, result: { ...oneCard.result, items } });
+    await stops(page).press("Enter");
+    const slip = page.locator("section.links .lk-slip");
+    await slip.getByRole("button", { name: /^Keep this one/ }).first().press("Enter");
+    await slip.getByRole("button", { name: /^Delete memory/ }).press("Enter");
+    await settle(page, "links_change", false, { kind: "links_changed", message: "i2" });
+    await expect(slip.getByRole("alert")).toContainText(long.trim());
+    // the title is under the "Back to map" bar, and the first line of the reason is above the bottom edge
+    await expect.poll(() => slip.evaluate((el) => {
+      const box = (s: string) => el.querySelector(s)!.getBoundingClientRect();
+      return box(".lk-ttl").top >= box(".lk-hd").bottom && box("[role=alert]").top + 24 <= Math.min(innerHeight, el.getBoundingClientRect().bottom);
+    })).toBe(true);
+  });
 
   test(`at ${width} a focus moved elsewhere before the read is left alone`, async ({ page }) => {
     await refusedUndo(page, "edited");
@@ -526,6 +544,14 @@ test("the line in an opened pair stays clear of both texts, and the dashed ring 
   const check = async (name: string) => {
     const { clear, words } = await measure();
     expect(clear).toBeGreaterThanOrEqual(12);
+    // no word of the map is left cut in two at the panel's edge
+    expect(await page.evaluate(() => {
+      const panel = document.querySelector(".lk-slip")!.getBoundingClientRect();
+      return [...document.querySelectorAll<HTMLElement>(".lk-back :is(.lk-w, .lk-col h3 > span, .lk-dust small, .lk-chip)")].filter((el) => {
+        const r = el.getBoundingClientRect();
+        return getComputedStyle(el).visibility !== "hidden" && r.right > panel.left && r.left < panel.right && r.bottom > panel.top && r.top < panel.bottom;
+      }).map((el) => el.textContent);
+    })).toEqual([]);
     expect(words[0].at).toBeCloseTo(words[1].at, 0);
     for (const { ring } of words) if (ring !== null) expect(ring).toBeGreaterThanOrEqual(5);
     if (!SHOTS) return;
@@ -546,3 +572,195 @@ test("the line in an opened pair stays clear of both texts, and the dashed ring 
     await expect(slip).toHaveCount(0);
   }
 });
+
+// PR 6: two notes. Who reads what comes from Rust; the data is a sample
+const reader = (name: string, level: "always" | "relevant") => (name === "Default" ? ["codex", "claude"] : ["codex"]).map((engine) => ({ agent: name === "Default" ? "default" : name, name, engine, level }));
+const NOTE_A = {
+  id: "note-i5", title: WORDS.english[4], folder: "Project", tags: ["semester"], more: false,
+  text: "Draft by Friday.\nSlides by Monday.\n\nEveryone checks their own part.", seenBy: [...reader("Study", "relevant"), ...reader("Default", "relevant")],
+};
+const NOTE_B = {
+  id: "note-i6", title: WORDS.thai[5], folder: "Study", tags: ["exam", "semester"], more: true,
+  text: "สอบวันจันทร์ที่ห้อง 201\nเอาบัตรนักศึกษาไปด้วย\u200b\nปิดมือถือก่อนเข้าห้อง", seenBy: [...reader("Study", "relevant"), ...reader("Code review", "always")],
+};
+const KEEP = { ticket: 7, gone: NOTE_B, kept: NOTE_A, links: 2, lost: reader("Code review", "always"), after: NOTE_A.seenBy, gained: [], unshare: false, text: null };
+const TEXT = `${NOTE_A.text}\n${NOTE_B.text}`.replace("\u200b", "");
+const SAVE = { ...KEEP, ticket: 8, text: TEXT, lost: NOTE_B.seenBy, after: [], unshare: true, kept: { ...NOTE_A, more: true } };
+
+for (const width of [1200, 420]) {
+  const d = data(WORDS.english);
+  const items = d.items.map((i) => (i.ref === "i5" ? { ...i, title: NOTE_A.title, text: NOTE_A.text } : i.ref === "i6" ? { ...i, title: NOTE_B.title, text: NOTE_B.text } : i));
+  const cards = [{ kind: "duplicate", refs: ["i5", "i6"], why: "Both are plans for the same week.", draft: null, keep: ["i5", "i6"], edit: true }, d.result.cards[0]];
+  const two = { ...d, items, result: { ...d.result, items, cards } };
+  const after = (did: "deleted" | "merged") => ({ ...two, result: { ...two.result, cards: [cards[1]] }, undo: { did, note: true, stale: false, text: NOTE_B.title, pinLeft: false } });
+  const shot = async (page: Page, name: string) => {
+    await noSideScroll(page, width);
+    if (!SHOTS) return;
+    await page.waitForTimeout(400);
+    await page.screenshot({ path: `${SHOTS}/s34-pr6-${width}-${name}.png` });
+  };
+  const card = async (page: Page, shown = two) => {
+    await open(page, width);
+    await settle(page, "links_view", true, shown);
+    await page.locator(`section.links .lk-chip[data-type="duplicate"]:not([tabindex])`).press("Enter");
+    const slip = page.locator("section.links .lk-slip");
+    await expect(slip).toBeFocused();
+    return slip;
+  };
+  /** the second press comes later than a double press would */
+  const meant = async (page: Page, button: ReturnType<Page["locator"]>) => {
+    await page.waitForTimeout(450);
+    await button.press("Enter");
+  };
+
+  test(`at ${width} Keep this one of two notes: the question, the delete and Undo, with the keyboard`, async ({ page }) => {
+    const slip = await card(page);
+    await shot(page, "card");
+    const keep = slip.getByRole("button", { name: /^Keep this one…/ }).first();
+    await keep.press("Enter");
+    await settle(page, "links_note_view", true, KEEP);
+    const cancel = slip.getByRole("button", { name: "Cancel" });
+    await expect(cancel).toBeFocused();
+    await expect(slip.locator(".lk-full")).toHaveCount(2);
+    await expect(slip).toContainText("⟨U+200B⟩");
+    await shot(page, "keep");
+    await page.keyboard.press("Escape");
+    await expect(keep).toBeFocused();
+    await keep.press("Enter");
+    await settle(page, "links_note_view", true, KEEP);
+    await expect(cancel).toBeFocused();
+    // Enter held down or pressed twice does not delete
+    const yes = slip.getByRole("button", { name: "Delete note" });
+    await yes.press("Enter");
+    await expect(yes).toBeVisible();
+    await meant(page, yes);
+    await settle(page, "links_note_apply", true, after("deleted"));
+    const undo = page.locator(".lk-done").getByRole("button", { name: "Undo" });
+    await expect(undo).toBeFocused();
+    await expect(slip).toHaveCount(0);
+    await shot(page, "deleted");
+    await undo.press("Enter");
+    await settle(page, "links_undo", true, two);
+    await expect(page.locator(`section.links .lk-chip[data-type="duplicate"]:not([tabindex])`)).toBeFocused();
+    await shot(page, "undone");
+  });
+
+  test(`at ${width} Edit both into one note: the field, the question, a refusal, with the keyboard`, async ({ page }) => {
+    const slip = await card(page);
+    const edit = slip.getByRole("button", { name: "Edit both into one note" });
+    await edit.press("Enter");
+    await settle(page, "links_note_start", true, { kept: "i5", widens: true, into: NOTE_A, from: NOTE_B, gained: reader("Default", "relevant") });
+    const field = slip.locator("textarea");
+    await expect(field).toBeFocused();
+    await expect(slip.locator("select")).toHaveValue("not");
+    await field.fill(TEXT);
+    await shot(page, "edit");
+    await page.keyboard.press("Escape");
+    await expect(slip.getByRole("button", { name: "Keep editing" })).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(field).toBeFocused();
+    const save = slip.getByRole("button", { name: "Save…" });
+    await save.press("Enter");
+    await settle(page, "links_note_view", true, SAVE);
+    await expect(slip.getByRole("button", { name: "Cancel" })).toBeFocused();
+    await expect(slip.getByRole("heading")).toBeInViewport({ ratio: 1 });
+    await shot(page, "confirm");
+    await page.keyboard.press("Escape");
+    await expect(save).toBeFocused();
+    await expect(field).toHaveValue(TEXT);
+    await expect(save).toBeInViewport();
+    await save.press("Enter");
+    await settle(page, "links_note_view", true, SAVE);
+    await meant(page, slip.getByRole("button", { name: "Save and delete" }));
+    await settle(page, "links_note_apply", false, { kind: "links_moved", message: "i5" });
+    await expect(slip.getByRole("button", { name: "Copy text" })).toBeFocused();
+    await expect(field).toHaveValue(TEXT);
+    await expect(slip.getByRole("alert")).toBeInViewport({ ratio: 1 });
+    await shot(page, "refused");
+    await page.keyboard.press("Escape");
+    await expect(slip.getByRole("button", { name: "Keep editing" })).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(slip.getByRole("button", { name: "Copy text" })).toBeFocused();
+    await slip.getByRole("button", { name: "Close" }).press("Enter");
+    await slip.getByRole("button", { name: "Discard" }).press("Enter");
+    await expect(field).toHaveCount(0);
+    await expect(slip).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(slip).toHaveCount(0);
+  });
+
+  test(`at ${width} a refusal for unsaved text keeps the card and its button`, async ({ page }) => {
+    const slip = await card(page);
+    const keep = slip.getByRole("button", { name: /^Keep this one…/ }).first();
+    await keep.press("Enter");
+    await settle(page, "links_note_view", false, { kind: "links_unsaved", message: "i6" });
+    await expect(slip.getByRole("alert")).toContainText("unsaved changes");
+    await expect(keep).toBeFocused();
+    await shot(page, "unsaved");
+  });
+
+  // a card taller than the window: what a press brings is scrolled to, not left above or under the edge
+  const lines = Array.from({ length: 40 }, (_, n) => `Step ${n + 1}: copy the folder and wait until it ends.`).join("\n");
+  const tall = items.map((i) => (i.ref === "i5" || i.ref === "i6" ? { ...i, text: lines } : i));
+  const long = { ...two, items: tall, result: { ...two.result, items: tall } };
+
+  /** in view is not enough: the sheet's "Back to map" bar stays at its top, over what is scrolled there */
+  const underBar = (slip: ReturnType<Page["locator"]>) => slip.evaluate((el) =>
+    [...el.querySelectorAll(".lk-ttl, [role=alert]")].some((at) => at.getBoundingClientRect().top < el.querySelector(".lk-hd")!.getBoundingClientRect().bottom));
+
+  test(`at ${width} the reason a long card was refused is on screen`, async ({ page }) => {
+    const slip = await card(page, long);
+    const keep = slip.getByRole("button", { name: /^Keep this one…/ }).last();
+    await keep.press("Enter");
+    await settle(page, "links_note_view", false, { kind: "links_unsaved", message: "i6" });
+    await expect(slip.getByRole("alert")).toBeInViewport({ ratio: 1 });
+    expect(await underBar(slip)).toBe(false);
+    // the same refusal again is brought into view again
+    await keep.press("Enter");
+    await settle(page, "links_note_view", false, { kind: "links_unsaved", message: "i6" });
+    await expect(slip.getByRole("alert")).toBeInViewport({ ratio: 1 });
+    expect(await underBar(slip)).toBe(false);
+    await keep.press("Enter");
+    await settle(page, "links_note_view", true, { ...KEEP, gone: { ...NOTE_B, text: lines }, kept: { ...NOTE_A, text: lines } });
+    await meant(page, slip.getByRole("button", { name: "Delete note" }));
+    await settle(page, "links_note_apply", false, { kind: "links_changed", message: "i6" });
+    await expect(slip.getByRole("button", { name: "Delete note" })).toHaveCount(0);
+    await expect(slip.getByRole("alert")).toBeInViewport({ ratio: 1 });
+    expect(await underBar(slip)).toBe(false);
+    await shot(page, "refused-long");
+  });
+
+  test(`at ${width} "Discard your text?" under a long form is on screen`, async ({ page }) => {
+    const slip = await card(page, long);
+    await slip.getByRole("button", { name: "Edit both into one note" }).press("Enter");
+    const into = { ...NOTE_A, text: lines }, from = { ...NOTE_B, text: lines };
+    await settle(page, "links_note_start", true, { kept: "i5", widens: false, into, from, gained: [] });
+    await slip.locator("textarea").fill(`${lines}\nand once more`);
+    await slip.getByRole("button", { name: "Save…" }).press("Enter");
+    await settle(page, "links_note_view", false, { kind: "links_moved", message: "i5" });
+    await expect(slip.getByRole("alert")).toBeInViewport({ ratio: 1 });
+    await page.keyboard.press("Escape");
+    await expect(slip.getByRole("button", { name: "Keep editing" })).toBeFocused();
+    await expect(slip.getByRole("button", { name: "Keep editing" })).toBeInViewport({ ratio: 1 });
+    await expect(slip.locator(".lk-discard")).toBeInViewport({ ratio: 1 });
+    // the question stands out from the grey lines at the foot
+    const look = (at: ReturnType<Page["locator"]>) => at.evaluate((el) => [getComputedStyle(el).color, getComputedStyle(el).fontWeight]);
+    expect(await look(slip.locator(".lk-discard"))).toEqual(await look(slip.locator(".lk-ttl h3")));
+    await shot(page, "discard-long");
+  });
+
+  test(`at ${width} Tab does not reach what is dimmed behind the card`, async ({ page }) => {
+    const slip = await card(page);
+    const header = page.locator("section.links > header");
+    await expect(header).toHaveJSProperty("inert", width === 420);
+    if (width === 420) {
+      for (let n = 0; n < 12; n++) {
+        await page.keyboard.press("Tab");
+        expect(await page.evaluate(() => !!document.activeElement?.closest("section.links > header, .lk-back, .lk-head"))).toBe(false);
+      }
+    }
+    await slip.focus();
+    await page.keyboard.press("Escape");
+    await expect(header).toHaveJSProperty("inert", false);
+  });
+}

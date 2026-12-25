@@ -342,7 +342,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
   const listRef = useRef<HTMLElement>(null);
   const shellRef = useRef<HTMLDivElement>(null);
   /** S33: `bot` adds that bot's tab; `from` is the settings page it was opened from, where closing goes back */
-  const [memory, setMemory] = useState<{ folder: string | null; chat?: string; bot?: { id: string; name: string }; from?: string } | null>(null);
+  const [memory, setMemory] = useState<{ folder: string | null; chat?: string; bot?: { id: string; name: string }; from?: string; show?: string } | null>(null);
   const [botReturn, setBotReturn] = useState<boolean>();
   const memoryApi = useMemo(() => orderedMemoryApi(api), [api]);
   const memoryButton = useRef<HTMLButtonElement>(null);
@@ -441,14 +441,15 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
     setListShown(true);
     setNotesOpen(false);
   };
-  const openMemory = (folder: string | null, chat?: string, bot?: string, from?: string) => {
+  /** `show`: the memory the page opens at */
+  const openMemory = (folder: string | null, chat?: string, bot?: string, from?: string, show?: string) => {
     setBotPage(null);
     setNotesOpen(false);
     setLinksOpen(false);
     setSettingsOpen(false);
     setCreating(false);
     const own = ownBots(listingRef.current).find((b) => b.id === bot);
-    setMemory({ folder, chat, bot: own && { id: own.id, name: own.name }, from });
+    setMemory({ folder, chat, bot: own && { id: own.id, name: own.name }, from, show });
     closeSearch();
     if (narrow) setListShown(false);
   };
@@ -1492,7 +1493,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
       ))}
       {memory && <MemoryPage key={`${memory.folder ?? ""}\n${memory.bot?.id ?? ""}`} api={memoryApi} folder={memory.folder} chat={memory.chat}
         bot={memory.bot && { id: memory.bot.id, name: ownBots(listing).find((b) => b.id === memory.bot!.id)?.name ?? memory.bot.name }}
-        fromSettings={memory.from !== undefined} bots={listing && bots.flatMap((row) => (row.gone ? [] : ownBots(listing).find((b) => b.id === row.id) ?? []))}
+        fromSettings={memory.from !== undefined} show={memory.show} bots={listing && bots.flatMap((row) => (row.gone ? [] : ownBots(listing).find((b) => b.id === row.id) ?? []))}
         botsFailed={listFailed} unsafe={refusedFile(listing)} reload={() => loadBots()} guard={leaveGuard}
         toolbar={toolbar} behind={narrow && listShown} onClose={(ring) => leaving(() => closeMemory(ring))} titleOf={(chat) => rows.find((r) => r.chat === chat)?.title ?? null} />}
       {notesOpen && (
@@ -1503,7 +1504,8 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
       {linksOpen && (
         <Suspense fallback={null}>
           <LinksScreen api={api} shelf={linksShelf} bots={listing?.bots ?? []} toolbar={toolbar} narrow={narrow} behind={narrow && listShown} onClose={closeLinks}
-            onOpenNote={(id) => leaving(() => { noteShelf.open = null; noteShelf.show = id; openNotes(); })} />
+            onOpenNote={(id) => leaving(() => { noteShelf.open = null; noteShelf.show = id; openNotes(); })}
+            onOpenMemory={(id) => leaving(() => openMemory(null, undefined, undefined, undefined, id))} />
         </Suspense>
       )}
       {creating && <BotCreate api={api} used={ownBots(listing).map((b) => b.color as BotColour)} count={ownBots(listing).length} narrow={narrow}

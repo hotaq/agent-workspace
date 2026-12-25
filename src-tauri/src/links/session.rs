@@ -232,14 +232,25 @@ fn blocked(from: &Stores, back: &[Step]) -> &'static str {
     why
 }
 
+// a test's turn between reading the list of bots and writing
+#[cfg(test)]
+thread_local!(pub(super) static BETWEEN: std::cell::Cell<Option<Box<dyn FnOnce()>>> = std::cell::Cell::new(None));
+
 /// What of `back` can still be written when a bot it names is deleted or being deleted. A new memory of that bot went
 /// with it: nothing is left to take out or check there. `None`: an old memory was that bot's, it can't come back, and a
 /// change is never half undone. While the list of bots can't be read, no step that names a bot is written.
+///
+/// The app takes a bot's memory files before its record. A bot with no record and memories still on disk is therefore a
+/// list that can't be trusted (`bots.json` gone), not a deleted bot.
 fn still(from: &Stores, back: &[Step]) -> Result<Option<Vec<Step>>, ErrorPayload> {
     if !back.iter().any(|s| matches!(s.scope, Scope::Bot(_))) {
         return Ok(Some(back.to_vec()));
     }
     let bots = from.bots.list().map_err(|_| memory::unavailable())?;
+    let kept = |scope: &Scope| [Some(from.owner), from.model].into_iter().flatten().any(|m| m.list(scope).map_or(true, |n| !n.notes.is_empty()));
+    if back.iter().any(|s| matches!(&s.scope, Scope::Bot(id) if !bots.iter().any(|b| &b.id == id) && kept(&s.scope))) {
+        return Err(memory::unavailable());
+    }
     let gone = |s: &Step| matches!(&s.scope, Scope::Bot(id) if !bots.iter().any(|b| &b.id == id && !b.deleting));
     if back.iter().any(|s| gone(s) && s.after.is_some() && s.after != s.before) {
         return Ok(None);
@@ -362,27 +373,40 @@ impl Links {
                         undo.done.push(done);
                     }
                 };
-                let back = match still(from, &done.back) {
-                    Ok(Some(back)) => back,
-                    // never to be undone: what was saved since stays
-                    Ok(None) => return Err(refused("links_undo_changed", "bot")),
-                    Err(e) => {
-                        keep(done);
-                        return Err(e);
-                    }
-                };
-                match swap(from.owner, model, &back) {
-                    Ok(_) => {
-                        if let Some(last) = held.last.as_mut().filter(|l| l.at == done.at) {
-                            let place = done.place.min(last.cards.len());
-                            last.cards.insert(place, done.card);
+                let mut tried = None;
+                loop {
+                    let back = match still(from, &done.back) {
+                        Ok(Some(back)) => back,
+                        // never to be undone: what was saved since stays
+                        Ok(None) => return Err(refused("links_undo_changed", "bot")),
+                        Err(e) => {
+                            keep(done);
+                            return Err(e);
                         }
+                    };
+                    #[cfg(test)]
+                    if let Some(f) = BETWEEN.take() {
+                        f();
                     }
-                    // never to be undone: the edit stays
-                    Err(ChangeError::Changed) => return Err(refused("links_undo_changed", blocked(from, &back))),
-                    Err(ChangeError::Memory(e)) => {
-                        keep(done);
-                        return Err(memory::payload(&e));
+                    match swap(from.owner, model, &back) {
+                        Ok(_) => {
+                            if let Some(last) = held.last.as_mut().filter(|l| l.at == done.at) {
+                                let place = done.place.min(last.cards.len());
+                                last.cards.insert(place, done.card);
+                            }
+                            break;
+                        }
+                        // a bot deleted between the two reads looks like an edit: ask once more which bots are there
+                        Err(ChangeError::Changed) if tried.as_ref() != Some(&back) => {
+                            tried = Some(back);
+                            continue;
+                        }
+                        // never to be undone: the edit stays
+                        Err(ChangeError::Changed) => return Err(refused("links_undo_changed", blocked(from, &back))),
+                        Err(ChangeError::Memory(e)) => {
+                            keep(done);
+                            return Err(memory::payload(&e));
+                        }
                     }
                 }
             }

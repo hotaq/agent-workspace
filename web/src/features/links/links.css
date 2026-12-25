@@ -85,6 +85,8 @@
 /* a label at one end of a link whose line is not drawn: it wraps, its type and place are never cut */
 .lk-chip[data-at] { transform: translate(-6px, -50%); display: block; width: max-content; height: auto; padding: 3px 6px; color: var(--ink-2); text-align: left; }
 .lk-slot, .lk-chip[data-at] { font: var(--w-regular) 12px / 18px var(--font-ui); white-space: normal; overflow-wrap: anywhere; }
+/* an item's words inside a label: in the item's font, without moving the 18 px lines */
+.lk-said { font-family: var(--font-text); line-height: 1; }
 .lk :is(.lk-slot, .lk-chip) b { margin-right: 3px; color: var(--c, inherit); font-weight: var(--w-bold); white-space: nowrap; }
 .lk-hit { fill: none; stroke: transparent; stroke-width: 14; pointer-events: stroke; cursor: pointer; }
 
@@ -113,15 +115,17 @@
 .lk-ttl { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s2); }
 .lk-ttl h3 { display: inline-flex; align-items: center; gap: var(--s2); font: var(--w-bold) 16px / 1.4 var(--font-ui); }
 .lk .lk-why { font: 15px / 1.55 var(--font-text); overflow-wrap: anywhere; }
-.lk-pair { display: grid; grid-template-columns: minmax(0, 1fr) 64px minmax(0, 1fr); margin-top: var(--s2); }
+.lk-pair { display: grid; grid-template-columns: minmax(0, 1fr) 80px minmax(0, 1fr); margin-top: var(--s2); }
 .lk-half { display: flex; flex-direction: column; gap: var(--s4); min-width: 0; }
-.lk-tie { width: 100%; height: 20px; margin-top: 26px; }
+/* short of both texts: at its ends it reads as a mark on the first letter */
+.lk-tie { width: calc(100% - 32px); height: 20px; margin: 26px 16px 0; }
 .lk-tie path { vector-effect: non-scaling-stroke; }
 .lk-item { min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: var(--s2); }
 .lk-item p { overflow-wrap: anywhere; }
 .lk-item .lk-full { white-space: pre-line; font: 17px / 1.6 var(--font-text); }
 .lk-item .lk-title { font-weight: var(--w-bold); }
 .lk-kind { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+.lk-kind .lk-mk { margin-right: 4px; } /* room for the dashed ring, the same with and without it */
 .lk-bot { display: inline-flex; align-items: center; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
 .lk-bot .badge { display: none; } /* 16 px: the frame's shape only, the name is beside it */
 .lk-bot .bot-av .av-eye { animation: none; }
@@ -129,11 +133,34 @@
 .lk-tag { padding: 0 5px; border-radius: var(--r-s); background: var(--soft); color: var(--ink); line-height: 18px; }
 .lk-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2) var(--s4); }
 .lk-foot span { flex: 1 1 200px; }
-.lk-foot .act { margin-left: auto; }
+.lk-foot .lk-pick { margin-left: auto; justify-content: flex-end; }
 
-/* after Dismiss: one line that stays in view */
+/* the buttons under a text; pointing at one says what happens to each */
+.lk-pick { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
+.lk-fate { display: grid; font-weight: var(--w-bold); }
+.lk-fate > * { grid-area: 1 / 1; visibility: hidden; }
+.lk-half[data-fate="keep"] .lk-fate > :first-child, .lk-half[data-fate="del"] .lk-fate > :last-child { visibility: visible; }
+.lk-half[data-fate="del"] .lk-fate, .lk-will[data-del] { color: var(--err); }
+.lk-half[data-fate="del"] :is(.lk-full, .lk-title) { color: var(--ink-2); text-decoration: line-through; text-decoration-thickness: 1px; }
+.lk-will { font-weight: var(--w-bold); }
+.lk .lk-warn { padding: var(--s2) var(--s3); border-radius: var(--r-s); background: var(--soft); overflow-wrap: anywhere; }
+.lk .lk-says { max-width: 62ch; overflow-wrap: anywhere; }
+.lk-pair[data-edit] { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--s4); }
+.lk-pair[data-edit="solo"] { grid-template-columns: minmax(0, 460px); }
+.lk-form { gap: var(--s2); }
+.lk-form :is(textarea, select) { width: 100%; box-sizing: border-box; border: 0; border-radius: var(--r-s); background: var(--surface); color: var(--ink); }
+.lk-form :is(textarea, select):focus-visible { outline: 1px solid var(--focus); outline-offset: -1px; }
+.lk-form textarea { padding: var(--s2) var(--s3); font: 17px / 1.6 var(--font-text); resize: vertical; }
+.lk-form select { height: var(--control); padding: 0 var(--s2); font: inherit; }
+.lk-fx { display: grid; gap: var(--s1); }
+.lk .lk-discard { color: var(--ink); font-weight: var(--w-bold); }
+
+/* after Dismiss or a change: one line that stays in view */
 .lk-done { position: sticky; bottom: 0; z-index: 3; width: fit-content; max-width: 100%; box-sizing: border-box; display: flex; align-items: center; gap: var(--s3); margin-top: var(--s3); padding: var(--s1) var(--s2) var(--s1) var(--s3); border-radius: var(--r-action); background: var(--surface); }
 .lk-done .act { flex: none; }
+.lk-done > :not(.act) { min-width: 0; overflow-wrap: anywhere; }
+/* the memory's text is cut here, a reason why Undo can't never is */
+.lk-done .lk-did { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
 
 ::view-transition-group(*) { animation-duration: .3s; animation-timing-function: cubic-bezier(.3, .9, .3, 1); }
 ::view-transition-old(root), ::view-transition-new(root) { animation-duration: .2s; }
@@ -146,7 +173,7 @@
 .lk-map[data-k="1"] .lk-col { padding: 0 74px; justify-content: flex-start; }
 .lk-map[data-k="1"] .lk-it { max-width: 420px; }
 .lk-map[data-k="1"] .lk-col h3 { max-width: none; }
-.lk-map[data-k="1"] .lk-pair { grid-template-columns: minmax(0, 1fr); gap: var(--s4); }
+.lk-map[data-k="1"] :is(.lk-pair, .lk-pair[data-edit]) { grid-template-columns: minmax(0, 1fr); gap: var(--s4); }
 .lk-map[data-k="1"] .lk-tie { display: none; }
 
 @media (min-width: 641px) { .lk-head { position: relative; z-index: 3; } } /* the panel's soft edge stays off the filters */
@@ -159,10 +186,17 @@
   .lk-slot + .lk-slot { margin-top: 10px; }
   .lk-slip { position: fixed; inset: auto 0 0; width: auto; max-height: 82vh; overflow: auto; padding: var(--s2) var(--side) var(--s4); border-radius: var(--r-box) var(--r-box) 0 0; background: var(--surface); box-shadow: 0 0 0 100vmax rgb(28 28 30 / .72); }
   .lk-map[data-open] .lk-back { opacity: 1; }
+  /* the sheet is --surface: a --sel fill is not seen on it */
+  .lk-slip .act:is(.quiet, .danger) { background: var(--soft); }
+  .lk-slip .act:is(.quiet, .danger):hover { background: var(--sel); }
+  .lk-form :is(textarea, select) { background: var(--soft); }
+  .lk-tab .lk-line { display: none; }
+  .lk-filters { margin-left: 0; }
+  .lk-menu:first-child select { max-width: 130px; } /* the Bot box: a long name is cut, the scope's own words are not */
   .lk-hd { position: sticky; top: calc(-1 * var(--s2)); z-index: 1; margin-top: calc(-1 * var(--s2)); background: var(--surface); }
 }
 @media (pointer: coarse) {
-  .lk-tab, .lk-menu, .lk .act { height: 44px; }
+  .lk-tab, .lk-menu, .lk .act, .lk-form select { height: 44px; }
   .lk-chip::after { inset: -10px -6px; }
   .links header .lk-close { width: 44px; height: 44px; }
 }

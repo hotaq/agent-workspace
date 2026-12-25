@@ -163,6 +163,29 @@ describe("the map", () => {
     expect($$('.lk-threads path[data-link="rel"]')).toHaveLength(1);
     expect($('.lk-threads path[data-link="idea"]')!.getAttribute("d")!.match(/M/g)).toHaveLength(2);
   });
+  test("two ends under the same heading say which item: the start of its text in whole characters, or a note's title", async () => {
+    // two bots with one name, so every line is long and both headings read alike
+    const twin = (id: string) => ({ bot: { ...BOT, id, name: "Twin" } });
+    const left = ["ที่".repeat(30), `${"a".repeat(27)} bcd`, "b".repeat(28), "<img src=x>", `${"ก".repeat(27)}แมว`];
+    const items: Record<string, LinkItem> = {};
+    left.forEach((text, i) => {
+      items[`a${i}`] = { ref: `a${i}`, kind: "memory", where: twin("x"), text };
+      items[`b${i}`] = { ref: `b${i}`, kind: "memory", where: twin("y"), text: `other ${i}` };
+    });
+    for (const title of ["Plan", "Papers", "Diary", "Drafts"]) items[title] = { ref: title, kind: "note", where: { folder: "Study" }, title, text: "body" };
+    const links: ItemLink[] = [
+      ...left.map((_, i): ItemLink => ({ id: `l${i}`, kind: i === 2 ? "stale" : "conflict", refs: [`a${i}`, `b${i}`] })),
+      ...["Papers", "Diary", "Drafts"].map((to): ItemLink => ({ id: to, kind: "duplicate", refs: ["Plan", to] })),
+    ];
+    await show({ ...FULL, items, links });
+    const said = $$(".lk-chip[data-at]").map((c) => c.textContent);
+    expect(said).toEqual(expect.arrayContaining([
+      `Conflict with “${"ที่".repeat(28)}…”`, `Conflict with “${"a".repeat(27)}…”`, "Conflict with “<img src=x>”", `Conflict with “${"ก".repeat(27)}…”`,
+      "Stale newer: “other 2”", `Stale older: “${"b".repeat(28)}”`,
+    ]));
+    expect(said).toContain("Duplicate with “Plan”");
+    expect($(".lk-chip img")).toBeNull();
+  });
   test("the end of a suggestion used last is the one the focus returns to", async () => {
     await show(FULL);
     const other = $('[data-chip="dup"][tabindex]')!, at = other.dataset.at;

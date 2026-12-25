@@ -381,7 +381,7 @@ fn only_the_suggestion_whose_item_changed_is_gone_and_it_carries_no_text() {
     let links = Links::default();
     let run = lab.run();
     let pair = |kind: &str, a: &str, b: &str| link(kind, &[&of(&run, a), &of(&run, b)], None);
-    let reply = json!({ "links": [pair("conflict", "ONE", "TWO"), pair("duplicate", "THREE", "FOUR"), pair("stale", "FOUR", "FIVE"), pair("related", "ONE", "FIVE")] }).to_string();
+    let reply = json!({ "links": [pair("conflict", "ONE", "TWO"), pair("conflict", "THREE", "FOUR"), pair("stale", "FOUR", "FIVE"), pair("related", "ONE", "FIVE")] }).to_string();
     links.run(&lab.stores(), "codex", |_| Ok(reply)).unwrap();
 
     lab.owner.edit(&Scope::All, &one.id, "ONE, edited").unwrap();
@@ -922,12 +922,101 @@ fn undo_of_a_save_for_a_bot_waits_for_a_readable_list_and_keeps_a_later_edit() {
     assert_eq!(links.undo(&lab.stores(), "codex").unwrap_err().kind, "memory_unavailable");
     assert_eq!(lab.all(), now);
     fs::write(&file, good).unwrap();
+    // a list that is gone altogether, with the bot's memories still on disk
+    fs::rename(&file, file.with_extension("away")).unwrap();
+    let kept = lab.owner.list(&scope).unwrap().notes;
+    assert_eq!(links.undo(&lab.stores(), "codex").unwrap_err().kind, "memory_unavailable");
+    assert_eq!((lab.all(), lab.owner.list(&scope).unwrap().notes), (now.clone(), kept));
+    fs::rename(file.with_extension("away"), &file).unwrap();
     assert!(links.view(&lab.stores(), "codex").undo.is_some(), "the step is kept");
     let id = lab.owner.list(&scope).unwrap().notes[0].id.clone();
     lab.owner.edit(&scope, &id, "edited since").unwrap();
     let e = links.undo(&lab.stores(), "codex").unwrap_err();
     assert_eq!((e.kind, e.message.as_str()), ("links_undo_changed", "edited"));
     assert_eq!(lab.all(), now);
+}
+
+#[test]
+fn a_bot_deleted_while_undo_writes_does_not_lose_the_old_memories() {
+    use super::session::{BETWEEN, Links};
+    let lab = Lab::new();
+    for text in ["ONE", "TWO", "THREE", "FOUR", "FIVE"] {
+        lab.owner.add(&Scope::All, text).unwrap();
+    }
+    let run = lab.run();
+    let before = lab.all();
+    let links = Links::default();
+    saved(&lab, &links, "stale", &[of(&run, "ONE"), of(&run, "TWO")], Some(&lab.study));
+    let (bots, dir, study) = (lab.bots.clone(), lab.dir.clone(), lab.study.clone());
+    BETWEEN.set(Some(Box::new(move || {
+        bots.mark_deleting(&study).unwrap();
+        Memory::at(&dir).with_bots(bots.clone()).forget_bot(&study).unwrap();
+    })));
+    links.undo(&lab.stores(), "codex").unwrap();
+    assert_eq!(lab.all(), before);
+}
+
+/// A memory of a deleted bot that the save left as it was is not asked about
+#[test]
+fn undo_is_not_stopped_by_an_untouched_memory_of_a_deleted_bot() {
+    use super::session::{Act, Links};
+    let lab = Lab::new();
+    for text in ["ONE", "THREE", "FOUR", "FIVE"] {
+        lab.owner.add(&Scope::All, text).unwrap();
+    }
+    lab.owner.add(&Scope::Bot(lab.study.clone()), "TWO").unwrap();
+    let run = lab.run();
+    let refs = vec![of(&run, "ONE"), of(&run, "TWO")];
+    let before = lab.all();
+    let links = Links::default();
+    let reply = json!({ "links": [link("idea", &[&refs[0], &refs[1]], Some("DRAFT"))] }).to_string();
+    let at = links.run(&lab.stores(), "codex", |_| Ok(reply)).unwrap().result.unwrap().at;
+    links.change(links.leaves(), &lab.stores(), "codex", at, Kind::Idea, &refs, Act::Save { bot: None, text: "NEW words".into() }).unwrap();
+    delete_bot(&lab);
+    links.undo(&lab.stores(), "codex").unwrap();
+    assert_eq!(lab.all(), before);
+}
+
+/// An Undo that fails after the page was left does not come back on the next visit
+#[test]
+fn a_page_left_while_undo_fails_keeps_no_undo() {
+    use super::session::{BETWEEN, Links};
+    use std::os::unix::fs::PermissionsExt;
+    let lab = Lab::new();
+    for text in ["ONE", "TWO", "THREE", "FOUR", "FIVE"] {
+        lab.owner.add(&Scope::All, text).unwrap();
+    }
+    let run = lab.run();
+    let links = Arc::new(Links::default());
+    saved(&lab, &links, "stale", &[of(&run, "ONE"), of(&run, "TWO")], None);
+    let file = lab.dir.join("memory/global.json");
+    let mode = |mode| fs::set_permissions(&file, fs::Permissions::from_mode(mode)).unwrap();
+    let (page, path) = (links.clone(), file.clone());
+    BETWEEN.set(Some(Box::new(move || {
+        page.leave();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o400)).unwrap();
+    })));
+    assert!(links.undo(&lab.stores(), "codex").is_err());
+    mode(0o600);
+    assert!(links.view(&lab.stores(), "codex").undo.is_none());
+}
+
+/// Who reads it can't be told: the delete still asks, and names no one
+#[test]
+fn who_loses_the_note_is_empty_while_the_bots_or_the_rules_cannot_be_read() {
+    use super::{Loses, loses};
+    for file in ["bots/bots.json", "access.json"] {
+        let mut lab = Lab::new();
+        lab.note("Plan", "NOTE", &["default"]);
+        for text in ["ONE", "TWO", "THREE"] {
+            lab.owner.add(&Scope::All, text).unwrap();
+        }
+        let run = lab.run();
+        let card = lab.parse(&run, json!([link("duplicate", &[&of(&run, "ONE"), &of(&run, "NOTE")], None)])).remove(0);
+        assert!(!loses(&run, &card, &lab.stores()).unwrap().bots.is_empty());
+        fs::write(lab.dir.join(file), "no").unwrap();
+        assert_eq!(loses(&run, &card, &lab.stores()), Some(Loses::default()), "{file}");
+    }
 }
 
 /// An old change taken back after a new run puts no old card into the new result

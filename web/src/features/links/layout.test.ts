@@ -43,6 +43,11 @@ describe("groups and columns", () => {
     const notes = groups(["a", "b", "c", "d"].map((r) => item(r, { folder: "A" })), [], []);
     expect(refs(columns(notes, [way(link("duplicate", "d", "a", "d"))], 1))[0]).toEqual(["a", "d", "b", "c"]);
   });
+  test("a related link never parts or moves the items of a suggestion, whatever order the links come in", () => {
+    const notes = groups(["a", "b", "c", "d"].map((r) => item(r, { folder: "A" })), [], []);
+    const dup = way(link("duplicate", "d", "a", "b")), rel = way(link("related", "r", "a", "c"));
+    for (const links of [[rel, dup], [dup, rel]]) expect(refs(columns(notes, links, 1))[0]).toEqual(["a", "b", "c", "d"]);
+  });
   test("a line between neighbours stays; long ones are drawn while few, then each is named at its ends instead", () => {
     const cols = [["a", "b", "c"], ["d", "e"]].map((col, c) => col.map((ref) => ({ g: `g${c}`, ref })));
     const near = way(link("duplicate", "near", "a", "b"));
@@ -100,6 +105,17 @@ describe("lines", () => {
     for (const a of chips) {
       for (const b of chips) if (a !== b && a.g === b.g) expect(Math.abs(a.y - b.y)).toBeGreaterThanOrEqual(32);
     }
+  });
+  test("related links cost a suggestion nothing: its line and label are the same without them", () => {
+    const some = all.filter((l) => l.kind !== "related").map(way);
+    const rel = [link("related", "r1", "b", "c"), link("related", "r2", "a", "c"), link("related", "r3", "d", "e")].map(way);
+    const own = (ways: Way[]) => route(AT, ways, COLS, 900, 260).filter((t) => !t.id.startsWith("r"));
+    expect(own([...rel, ...some])).toEqual(own(some));
+    expect(own([...some, ...rel])).toEqual(own(some));
+  });
+  test("a related line that a label is in the way of is not drawn at rest; a free one is", () => {
+    const out = route(AT, [way(link("related", "met", "b", "c")), way(link("conflict", "con", "a", "d")), way(link("related", "free", "d", "e"))], COLS, 900, 260);
+    expect(out.map((t) => [t.id, !!t.hide])).toEqual([["con", false], ["met", true], ["free", false]]);
   });
   test("two lines side by side in a gutter take two lanes", () => {
     const [one, two] = route(AT, [way(link("duplicate", "1", "a", "b")), way(link("duplicate", "2", "a", "b"))], COLS, 900, 260);

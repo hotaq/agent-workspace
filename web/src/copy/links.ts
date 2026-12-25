@@ -233,17 +233,17 @@ export const L = {
     fromStart: (engine: string) => `${engine} read only the start of each note. Read the full text here.`,
     moved: "Nothing was deleted. Who sees these notes changed. Check again.",
     // "Edit both" edits the text only, so the Notes page's words do not fit what is wrong elsewhere in a note
-    tooBig: "The new text is over 128 KB, so nothing was saved. Shorten it, then save.",
+    tooBig: "This note would be over 128 KB, or all your notes over 32 MB, so nothing was saved. Shorten the text, then save.",
     fixInNotes: {
       note_secret_detected: {
-        folder: "The Category looks like a key or token, so nothing was saved. Bots read notes, so keep secrets out. Change the Category in Notes, then Find links again.",
-        title: "The Title looks like a key or token, so nothing was saved. Bots read notes, so keep secrets out. Change the Title in Notes, then Find links again.",
-        tags: "A tag on this note looks like a key or token, so nothing was saved. Bots read notes, so keep secrets out. Remove the tag in the note’s file, then Find links again.",
+        folder: "The kept note’s Category looks like a key or token, so nothing was saved. Bots read notes, so keep secrets out. Change the Category in Notes, then Find links again.",
+        title: "The kept note’s Title looks like a key or token, so nothing was saved. Bots read notes, so keep secrets out. Change the Title in Notes, then Find links again.",
+        tags: "A tag on the kept note looks like a key or token, so nothing was saved. Bots read notes, so keep secrets out. Remove the tag in the note’s file, then Find links again.",
       },
       note_invalid: {
-        folder: "This Category can’t be used, so nothing was saved. Keep to 8 levels and 64 characters each, with no empty level and no leading dot, “:”, “\\” or hidden characters. Change the Category in Notes, then Find links again.",
-        title: "A note needs a Title of up to 200 characters, with no hidden characters, so nothing was saved. Change the Title in Notes, then Find links again.",
-        tags: "A tag on this note isn’t allowed, so nothing was saved. Fix the tag in the note’s file, then Find links again.",
+        folder: "The kept note’s Category can’t be used, so nothing was saved. Keep to 8 levels and 64 characters each, with no empty level and no leading dot, “:”, “\\” or hidden characters. Change the Category in Notes, then Find links again.",
+        title: "The kept note needs a Title of up to 200 characters, with no hidden characters, so nothing was saved. Change the Title in Notes, then Find links again.",
+        tags: "A tag on the kept note isn’t allowed, so nothing was saved. Fix the tag in the note’s file, then Find links again.",
       },
     } as Record<string, Record<string, string>>,
     delete: "Delete note",
@@ -262,7 +262,7 @@ export const L = {
     copy: "Copy text",
     copied: "Copied",
     close: "Close",
-    unsaved: (title?: string) => `${title ? `“${title}”` : "A note"} has unsaved changes in Notes. Save or discard them first. Nothing was changed.`,
+    unsaved: (title?: string) => `${title ? `“${title}”` : "A note"} has unsaved changes in Notes, so nothing was changed. Open it there, click Edit and save, then Find links again. If Notes shows an older draft instead, click Discard draft.`,
     bothKept: "Another program saved a note just now. Both versions are in Notes. Nothing was deleted.",
     accessUnsafe: "Thoth can’t read the file of who sees what. Nothing was changed.",
     failed: "That didn’t work. Nothing was changed. Try again.",
@@ -277,7 +277,7 @@ export const L = {
     } as Record<string, string>,
     /** the step stays: Undo goes on from where it stopped */
     undoFailed: (kind: string) =>
-      kind === "links_unsaved" ? "Couldn’t undo: a note has unsaved changes in Notes. Save or discard them, then press Undo again."
+      kind === "links_unsaved" ? "Couldn’t undo: a note has unsaved changes in Notes. Going to Notes ends this Undo."
         : "Couldn’t finish Undo. Press Undo to try again.",
   },
 };

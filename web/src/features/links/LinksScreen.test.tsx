@@ -478,6 +478,42 @@ for (const [how, leave] of [
   });
 }
 
+test("Cancel while the yes is on its way: a new question is not asked, nothing more is written, and the form says why", async () => {
+  await opened(TWO);
+  await press(L.notes.editBoth);
+  await answer("links_note_start", { kept: "i3", widens: false, into: units, from: plan, gained: [] });
+  await type("Typed.");
+  await press(L.notes.save);
+  await answer("links_note_view", { ...kept, text: "Typed." });
+  later();
+  await click(button(L.notes.saveDelete));
+  await press(L.cancel);
+  await answer("links_note_apply", { kind: "links_confirm", message: "" }, true);
+  expect(asked).toEqual([]);
+  expect($(".lk-slip [role=alert]")!.textContent).toBe(L.notes.moved);
+  expect(($("textarea") as HTMLTextAreaElement).value).toBe("Typed.");
+  expect($(".lk-did")).toBeNull();
+  // the form goes on working: Save asks again
+  await press(L.notes.save);
+  expect(asked.map((a) => a.cmd)).toEqual(["links_note_view"]);
+  vi.restoreAllMocks();
+});
+
+test("a card closed while the yes is on its way says why when it is opened again", async () => {
+  await opened(TWO);
+  await press(L.notes.keepThis);
+  await answer("links_note_view", kept);
+  later();
+  await click(button(L.notes.delete));
+  await press(L.cancel);
+  await press(L.back);
+  await answer("links_note_apply", { kind: "links_confirm", message: "" }, true);
+  await click($(".lk-chip"));
+  expect(asked).toEqual([]);
+  expect($(".lk-slip [role=alert]")!.textContent).toBe(L.notes.moved);
+  vi.restoreAllMocks();
+});
+
 test("the question says who newly reads, what stops being shared and what goes with the file; a new one waits again", async () => {
   await opened(TWO);
   await press(L.notes.keepThis);

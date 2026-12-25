@@ -1437,6 +1437,62 @@ fn two_notes_change_only_on_the_second_press_and_undo_brings_the_card_back() {
 }
 
 #[test]
+fn a_ticket_is_good_once_and_only_for_the_view_card_and_run_it_was_given_for() {
+    use crate::notes::change::Ask;
+    let (lab, notes, links, _, pair, [_, b]) = two_notes("duplicate");
+    let vault = notes.vault();
+    let from = Stores { vault: vault.as_deref(), ..lab.stores() };
+    let (since, unsaved) = (links.leaves(), [b]);
+    // the same two notes on two cards
+    let reply = json!({ "links": [link("duplicate", &[&pair[0], &pair[1]], None), link("conflict", &[&pair[0], &pair[1]], None)] }).to_string();
+    let run = || {
+        std::thread::sleep(std::time::Duration::from_millis(2)); // a run is named by its time
+        links.run(&from, "codex", |_| Ok(reply.clone())).unwrap().result.unwrap().at
+    };
+    let view = |at: u64, keep: usize| links.note_view(&notes, &from, "codex", at, Kind::Duplicate, &pair, Ask::Keep { keep: pair[keep].clone() }, &[]).unwrap().ticket;
+    let apply = |at: u64, kind: Kind, ticket: u64| links.note_apply(since, &notes, &from, "codex", at, kind, &pair, ticket, &[]);
+    let at = run();
+
+    assert_eq!(named(links.note_start(&notes, &from, "codex", at, Kind::Duplicate, &pair, &unsaved)).0, "links_unsaved");
+    let first = view(at, 0);
+    view(at, 1);
+    assert_eq!(named(apply(at, Kind::Duplicate, first)).0, "links_changed", "an older view");
+    let ticket = view(at, 0);
+    assert_eq!(named(apply(at, Kind::Conflict, ticket)).0, "links_changed", "another card");
+    let ask = Ask::Keep { keep: pair[0].clone() };
+    assert!(links.note_view(&notes, &from, "codex", at, Kind::Duplicate, &pair, ask, &unsaved).is_err());
+    assert_eq!(named(apply(at, Kind::Duplicate, ticket)).0, "links_changed", "a view asked after it was refused");
+    let ticket = view(at, 0);
+    let at = run();
+    assert_eq!(named(apply(at, Kind::Duplicate, ticket)).0, "links_changed", "another run");
+
+    let ticket = view(at, 0);
+    apply(at, Kind::Duplicate, ticket).unwrap();
+    links.undo(&from, "codex", Some(&notes), &[]).unwrap();
+    assert_eq!(named(apply(at, Kind::Duplicate, ticket)).0, "links_changed", "used already, though the card is back");
+}
+
+#[test]
+fn a_conflict_of_two_notes_offers_no_edit_and_its_undo_waits_for_the_vault_but_not_for_a_taken_id() {
+    use crate::notes::change::Ask;
+    let (lab, notes, links, at, pair, [_, b]) = two_notes("conflict");
+    let vault = notes.vault();
+    let from = Stores { vault: vault.as_deref(), ..lab.stores() };
+    let card = links.view(&from, "codex").result.unwrap().cards.remove(0);
+    assert!(!card.offers.edit);
+    assert!(super::keep(&lab.run(), &card.card, &pair[0], true).is_err(), "notes are not kept as memories are");
+
+    let ask = Ask::Keep { keep: pair[0].clone() };
+    let ticket = links.note_view(&notes, &from, "codex", at, Kind::Conflict, &pair, ask, &[]).unwrap().ticket;
+    links.note_apply(links.leaves(), &notes, &from, "codex", at, Kind::Conflict, &pair, ticket, &[]).unwrap();
+    assert!(links.undo(&from, "codex", None, &[]).is_err());
+    assert!(links.view(&from, "codex").undo.is_some());
+    fs::write(lab.dir.join("notes").join(format!("{b}.md")), "---\ntitle: \"Other\"\n---\nput back by hand\n").unwrap();
+    assert_eq!(named(links.undo(&from, "codex", Some(&notes), &[])), ("links_undo_changed", "back".into()));
+    assert!(links.view(&from, "codex").undo.is_none());
+}
+
+#[test]
 fn a_note_that_changed_is_told_apart_from_one_that_only_moved() {
     use crate::notes::change::Ask;
     for what in ["moved", "changed", "deleted"] {

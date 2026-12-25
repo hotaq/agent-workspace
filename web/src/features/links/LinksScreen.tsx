@@ -3,6 +3,7 @@
 import { type ReactNode, useEffect, useReducer, useState } from "react";
 import type { Api } from "../chat/chat.ts";
 import { L } from "../../copy/links.ts";
+import { N } from "../../copy/notes.ts";
 import { T } from "../../copy/strings.ts";
 import type { ItemLink, LinkAct, LinkFilter, Refused } from "./LinksLook.tsx";
 import type { Confirm, NoteActions, NoteAsk, NotePanel, Start } from "./LinksNote.tsx";
@@ -37,8 +38,11 @@ export type LinksShelf = {
   changed?: () => void;
 };
 
-const field = (e: unknown, key: "kind" | "message") => (typeof e === "object" && e !== null && key in e ? String((e as Record<string, unknown>)[key]) : "");
+const field = (e: unknown, key: "kind" | "message" | "why") => (typeof e === "object" && e !== null && key in e ? String((e as Record<string, unknown>)[key]) : "");
 const kindOf = (e: unknown) => field(e, "kind");
+/** a save that fails again however often it is pressed: the Notes page's words say what to change */
+const notSaved = (kind: string, why: string) =>
+  ["note_secret_detected", "note_too_big", "note_invalid"].includes(kind) ? N.fieldError[kind]?.[why] ?? N.error[kind] : undefined;
 
 export function LinksScreen({ api, shelf, bots, unsaved, onOpenNote, onOpenMemory, ...page }: {
   api: Api; shelf: LinksShelf; bots: BotName[];
@@ -69,13 +73,13 @@ export function LinksScreen({ api, shelf, bots, unsaved, onOpenNote, onOpenMemor
       (e) => { set({ running: false, error: kindOf(e) === "links_cancelled" ? undefined : { at: Date.now(), kind: kindOf(e) } }); load(); },
     );
   };
-  const write = (command: string, args: Record<string, unknown>, failed: (kind: string, message: string) => void) => {
+  const write = (command: string, args: Record<string, unknown>, failed: (kind: string, message: string, why: string) => void) => {
     if (shelf.busy || shelf.running) return;
     shelf.asked++;
     set({ busy: true, refused: undefined, undoError: undefined });
     api.invoke<LinksData>(command, args).then(
       (data) => { shelf.asked++; set({ data, busy: false, stale: false, note: undefined, done: (shelf.done ?? 0) + 1, ...(command !== "links_undo" && { acted: true }) }); },
-      (e) => { set({ busy: false }); failed(kindOf(e), field(e, "message")); },
+      (e) => { set({ busy: false }); failed(kindOf(e), field(e, "message"), field(e, "why")); },
     );
   };
   // `at` names the run the card is from: Rust refuses a press on an older one. No read after a refusal, so that the card
@@ -94,13 +98,13 @@ export function LinksScreen({ api, shelf, bots, unsaved, onOpenNote, onOpenMemor
     set({ refused: { card: link.id, text: kind === "memory_pin_limit" ? L.pinLimit : T.memoryPage.error[kind] ?? L.reason } });
   });
   // why a change of notes wrote nothing. The text typed into "Edit…" stays
-  const refuse = (link: ItemLink, kind: string, ref: string) => {
+  const refuse = (link: ItemLink, kind: string, ref: string, why: string) => {
     const item = shelf.data?.result?.items.find((i) => i.ref === ref);
     const title = item?.kind === "note" ? item.title : undefined;
     const how = kind === "links_changed" ? "edited" : kind === "links_deleted" ? "deleted" : kind === "links_moved" ? "moved" : null;
     const refused: Refused = how ? { card: link.id, gone: true, text: L.lost(how, title === undefined ? undefined : "note", title) }
       : kind === "links_both_kept" ? { card: link.id, gone: true, text: L.notes.bothKept }
-      : { card: link.id, text: kind === "links_unsaved" ? L.notes.unsaved(title) : kind === "access_unsafe" ? L.notes.accessUnsafe : L.notes.failed };
+      : { card: link.id, text: kind === "links_unsaved" ? L.notes.unsaved(title) : kind === "access_unsafe" ? L.notes.accessUnsafe : notSaved(kind, why) ?? L.notes.failed };
     const n = shelf.note;
     set({ refused, note: n?.start && { card: n.card, start: n.start } });
   };
@@ -112,7 +116,7 @@ export function LinksScreen({ api, shelf, bots, unsaved, onOpenNote, onOpenMemor
     set({ busy: true, refused: undefined, undoError: undefined });
     api.invoke<T>(command, { ...at(link), ...args }).then(
       (answer) => set({ busy: false, ...(mine === shelf.noteAsked && { note: panel(answer) }) }),
-      (e) => { set({ busy: false }); if (mine === shelf.noteAsked) refuse(link, kindOf(e), field(e, "message")); },
+      (e) => { set({ busy: false }); if (mine === shelf.noteAsked) refuse(link, kindOf(e), field(e, "message"), field(e, "why")); },
     );
   };
   const question = (link: ItemLink, what: NoteAsk, moved?: boolean) => {
@@ -124,10 +128,13 @@ export function LinksScreen({ api, shelf, bots, unsaved, onOpenNote, onOpenMemor
     view: question,
     apply: (link, ticket) => {
       const asked = shelf.note?.ask;
-      write("links_note_apply", { ...at(link), ticket }, (kind, ref) => {
-        // something moved since the question: it is asked again, with what is there now
-        if (kind === "links_confirm" && asked) return question(link, asked, true);
-        refuse(link, kind, ref);
+      write("links_note_apply", { ...at(link), ticket }, (kind, ref, why) => {
+        // something moved since the question: it is asked again, with what is there now, unless the question was left
+        if (kind === "links_confirm" && asked) {
+          if (shelf.note?.confirm?.ticket === ticket) question(link, asked, true);
+          return;
+        }
+        refuse(link, kind, ref, why);
       });
     },
     back: () => { const n = shelf.note; if (n) set({ note: n.start && { card: n.card, start: n.start }, refused: undefined }); },

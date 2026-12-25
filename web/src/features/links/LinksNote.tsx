@@ -84,7 +84,7 @@ function Question({ link, engine, panel, confirm, notes, name, refused, escape, 
         {lostKept.length > 0 && <p><b>{L.notes.lostKept(visible(kept.title), lostKept)}</b></p>}
         {unshare && <p>{L.notes.unshared(visible(kept.title))}</p>}
         {gained.length > 0 && <p><b>{L.notes.gained(visible(gone.title), gained)}</b></p>}
-        <p>{L.notes.links(links)}</p>
+        {links !== 0 && <p>{L.notes.links(links)}</p>}
         <p>{L.notes.fromStart(engine)}</p>
       </div>
       <div className="lk-pair">

@@ -1,5 +1,6 @@
 // The words of the Links page (S34). Apart from strings.ts so that the main bundle does not carry them: only the Links
 // chunk imports this file. The Links button's own label stays in `T.links.page`. `engine` is the engine that runs: "Codex" or "Claude".
+import { DEFAULT_BOT } from "../features/bots/listing.ts";
 import { T } from "./strings.ts";
 
 const n = (count: number, one: string, many = `${one}s`) => `${count.toLocaleString("en-US")} ${count === 1 ? one : many}`;
@@ -7,16 +8,18 @@ const list = (names: string[]) => (names.length < 2 ? names.join("") : `${names.
 /** the line after a change, without the memory's text */
 const DID = { added: "Added a memory", edited: "Edited a memory", merged: "Merged two memories" };
 
-/** who reads a note, one name once: "Default (Codex and Claude, always)" */
-const readers = (all: { agent: string; name: string; engine: string; level: "relevant" | "always" | null }[]) => {
-  const by = new Map<string, { name: string; level: string; engines: string[] }>();
+/** who reads a note, by name. Only Default is on two engines, so only it says which chats, and only when not both read
+ * alike. `engines`: after every name, for those a text newly reaches */
+const readers = (all: { agent: string; name: string; engine: string; level: "relevant" | "always" | null }[], engines = false) => {
+  const by = new Map<string, { agent: string; name: string; always: boolean; on: string[] }>();
   for (const r of all) {
     const key = `${r.agent} ${r.level}`;
-    const one = by.get(key) ?? { name: r.name, level: r.level ? (r.level === "always" ? ", always" : ", when relevant") : "", engines: [] };
-    one.engines.push(r.engine === "claude" ? "Claude" : "Codex");
+    const one = by.get(key) ?? { agent: r.agent, name: r.name, always: r.level === "always", on: [] };
+    one.on.push(r.engine === "claude" ? "Claude" : "Codex");
     by.set(key, one);
   }
-  return list([...by.values()].map((r) => `${r.name} (${r.engines.join(" and ")}${r.level})`));
+  return list([...by.values()].map((r) => engines ? `${r.name} (${r.on.join(" and ")}${r.always ? ", always" : ""})`
+    : `${r.name}${r.agent === DEFAULT_BOT && r.on.length === 1 ? ` in ${r.on[0]} chats` : ""}${r.always ? " (always)" : ""}`));
 };
 type Readers = Parameters<typeof readers>[0];
 
@@ -216,20 +219,19 @@ export const L = {
     editBoth: "Edit both into one note",
     deleteTitle: (title: string) => `Delete “${title}”?`,
     saveTitle: (gone: string) => `Save the new text and delete “${gone}”?`,
-    stays: (kept: string) => `“${kept}” stays as it is, and the same bots see it.`,
+    stays: (kept: string) => `“${kept}” stays as it is.`,
     gets: (kept: string) => `“${kept}” gets the new text.`,
     lostText: (all: Readers) => `Can no longer read the deleted text: ${readers(all)}.`,
     lostKept: (kept: string, all: Readers) => `Can no longer read “${kept}”: ${readers(all)}.`,
     unshared: (kept: string) => `“${kept}” becomes “Not shared”. To share it again, use “Who sees it” in Notes.`,
-    gained: (from: string, all: Readers) => (all.length ? `Will newly read the text of “${from}”: ${readers(all)}.` : "Nobody new will read the text."),
+    gained: (from: string, all: Readers) => (all.length ? `Will newly read the text of “${from}”: ${readers(all, true)}.` : "Nobody new will read the text."),
     only: (into: string, from: string, all: Readers) => `${readers(all)} can read more of “${into}” than of “${from}”, so the new text starts as not shared.`,
     links: (count: number | null) =>
       count === null ? "Can’t count the notes that link to the deleted one. Those links may stop working."
-        : count === 0 ? "No note links to the deleted one."
         : count === 1 ? "1 note links to the deleted one. That link stops working."
         : `${count >= 50 ? "50 or more" : count} notes link to the deleted one. Those links stop working.`,
-    fromStart: (engine: string) => `${engine} made this card from the start of each note. Read the whole text here.`,
-    canUndo: "Undo brings it back until you leave this page. After that it is gone.",
+    fromStart: (engine: string) => `${engine} read only the start of each note. Read the full text here.`,
+    canUndo: "You can undo this until you leave the page.",
     moved: "Nothing was deleted. Who sees these notes changed. Check again.",
     delete: "Delete note",
     saveDelete: "Save and delete",

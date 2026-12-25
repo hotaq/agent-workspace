@@ -556,7 +556,7 @@ test("the line in an opened pair stays clear of both texts, and the dashed ring 
 });
 
 // PR 6: two notes. Who reads what comes from Rust; the data is a sample
-const reader = (name: string, level: "always" | "relevant") => ["codex", "claude"].map((engine) => ({ agent: name, name, engine, level }));
+const reader = (name: string, level: "always" | "relevant") => (name === "Default" ? ["codex", "claude"] : ["codex"]).map((engine) => ({ agent: name === "Default" ? "default" : name, name, engine, level }));
 const NOTE_A = {
   id: "note-i5", title: WORDS.english[4], folder: "Project", tags: ["semester"], more: false,
   text: "Draft by Friday.\nSlides by Monday.\n\nEveryone checks their own part.", seenBy: [...reader("Study", "relevant"), ...reader("Default", "relevant")],

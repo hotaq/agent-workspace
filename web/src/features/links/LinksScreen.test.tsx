@@ -282,7 +282,7 @@ test("Open memory goes to that memory", async () => {
   expect(onOpenMemory).toHaveBeenCalledWith("b");
 });
 
-const by = (level: "always" | "relevant" | null, ...agents: string[]) => agents.map((a) => ({ agent: a, name: a, engine: "codex", level }));
+const by = (level: "always" | "relevant" | null, ...agents: string[]) => agents.map((a) => ({ agent: a === "Default" ? "default" : a, name: a, engine: "codex", level }));
 const units = { id: "n-1", title: "Units", folder: "Study", tags: ["school"], more: false, text: "Metric.", seenBy: by("relevant", "Study") };
 const plan = { id: "n-2", title: "Plan\u202e", folder: "Study", tags: [], more: true, text: "Read\u200b.", seenBy: [...by("always", "Default"), ...by("relevant", "Study")] };
 const kept = { ticket: 7, gone: plan, kept: units, links: 2, lost: plan.seenBy, after: units.seenBy, gained: [], unshare: false, text: null };
@@ -307,8 +307,8 @@ test("keeping one note shows both whole texts first, and only a second press tha
   const slip = $(".lk-slip")!.textContent!;
   expect($(".lk-slip h3")!.textContent).toBe("Delete “Plan⟨U+202E⟩”?");
   expect(slip).toContain("Read⟨U+200B⟩.");
-  expect(slip).toContain("Who sees it: Default (Codex, always) and Study (Codex, when relevant)");
-  expect(slip).toContain("Can no longer read the deleted text: Default (Codex, always) and Study (Codex, when relevant).");
+  expect(slip).toContain("Who sees it: Default in Codex chats (always) and Study");
+  expect(slip).toContain("Can no longer read the deleted text: Default in Codex chats (always) and Study.");
   expect(slip).toContain("Tags: school");
   expect(slip).toContain(L.notes.moreGone);
   expect(slip).toContain("2 notes link to the deleted one.");
@@ -382,7 +382,7 @@ test("Edit both: not shared unless chosen, the typed text stays through the ques
   expect(sentFor("links_note_view").ask).toEqual({ do: "edit", kept: "i3", text: "Metric. Read.", keepAccess: false });
   await answer("links_note_view", { ...kept, ticket: 9, text: "Metric. Read.", unshare: true, after: [], lost: plan.seenBy });
   expect($(".lk-slip h3")!.textContent).toBe("Save the new text and delete “Plan⟨U+202E⟩”?");
-  expect($(".lk-slip")!.textContent).toContain("Can no longer read “Units”: Study (Codex, when relevant).");
+  expect($(".lk-slip")!.textContent).toContain("Can no longer read “Units”: Study.");
   expect($(".lk-slip")!.textContent).toContain("Who sees it: no bot");
   await esc();
   expect(($("textarea") as HTMLTextAreaElement).value).toBe("Metric. Read.");
@@ -414,6 +414,18 @@ test("Edit both: not shared unless chosen, the typed text stays through the ques
   expect($("textarea")).toBeNull();
   expect($(".lk-slip")!.contains(document.activeElement)).toBe(true);
   vi.restoreAllMocks();
+});
+
+test("a list of readers gives names, and the engine only where it says something", () => {
+  const on = (name: string, engine: string, level: "always" | "relevant" | null = "relevant") => ({ agent: name === "Default" ? "default" : name, name, engine, level });
+  const seen = (...all: ReturnType<typeof on>[]) => L.notes.seen(all).replace("Who sees it: ", "");
+  expect(seen(on("Default", "codex"), on("Default", "claude"), on("Helper", "claude"))).toBe("Default and Helper");
+  expect(seen(on("Default", "claude"), on("Helper", "codex", null))).toBe("Default in Claude chats and Helper");
+  expect(seen(on("Default", "codex", "always"), on("Default", "claude"))).toBe("Default in Codex chats (always) and Default in Claude chats");
+  expect(seen(on("Default", "codex", "always"), on("Default", "claude", "always"), on("Helper", "codex", "always"))).toBe("Default (always) and Helper (always)");
+  // who newly reads: the engine after every name
+  expect(L.notes.gained("Units", [on("Default", "codex"), on("Default", "claude"), on("Helper", "claude"), on("Lab", "codex", "always")]))
+    .toBe("Will newly read the text of “Units”: Default (Codex and Claude), Helper (Claude) and Lab (Codex, always).");
 });
 
 test("an answer that comes after its card was closed is not shown", async () => {

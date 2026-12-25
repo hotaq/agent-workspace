@@ -455,6 +455,24 @@ for (const width of [1200, 420]) {
     });
   }
 
+  test(`at ${width} a reason taller than the card is shown from its start, under the card title`, async ({ page }) => {
+    const long = "Answer in Thai, every time, even a question in English. ".repeat(40);
+    const items = d.items.map((i) => (i.ref === "i2" ? memory("i2", long) : i));
+    await open(page, width);
+    await settle(page, "links_view", true, { ...oneCard, items, result: { ...oneCard.result, items } });
+    await stops(page).press("Enter");
+    const slip = page.locator("section.links .lk-slip");
+    await slip.getByRole("button", { name: /^Keep this one/ }).first().press("Enter");
+    await slip.getByRole("button", { name: /^Delete memory/ }).press("Enter");
+    await settle(page, "links_change", false, { kind: "links_changed", message: "i2" });
+    await expect(slip.getByRole("alert")).toContainText(long.trim());
+    // the title is under the "Back to map" bar, and the first line of the reason is above the bottom edge
+    await expect.poll(() => slip.evaluate((el) => {
+      const box = (s: string) => el.querySelector(s)!.getBoundingClientRect();
+      return box(".lk-ttl").top >= box(".lk-hd").bottom && box("[role=alert]").top + 24 <= Math.min(innerHeight, el.getBoundingClientRect().bottom);
+    })).toBe(true);
+  });
+
   test(`at ${width} a focus moved elsewhere before the read is left alone`, async ({ page }) => {
     await refusedUndo(page, "edited");
     await page.locator(tab).focus();

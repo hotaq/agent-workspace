@@ -2,6 +2,7 @@
 // Rust says who reads what, and every change goes out through a callback (docs/stories/S34-links.md, "Changing notes").
 import { type ReactNode, type RefObject, useEffect, useId, useRef, useState } from "react";
 import { L } from "../../copy/links.ts";
+import { T } from "../../copy/strings.ts";
 import { focusWithDeferredRing } from "../../ui/focus.ts";
 import { copyText } from "../chat/chat.ts";
 import type { ItemLink, Refused } from "./LinksLook.tsx";
@@ -111,7 +112,7 @@ function Form({ link, start, notes, name, refused, escape, typed, setTyped, back
 }) {
   const { into, from, widens } = start;
   const [discard, setDiscard] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<"done" | "failed">();
   const field = useRef<HTMLTextAreaElement>(null);
   const keep = useRef<HTMLButtonElement>(null);
   const save = useRef<HTMLButtonElement>(null);
@@ -119,16 +120,17 @@ function Form({ link, start, notes, name, refused, escape, typed, setTyped, back
   const ids = useId();
   const dirty = typed.text !== into.text || typed.keep;
   const over = !!refused?.gone;
-  const stay = () => { setDiscard(false); field.current?.focus(); };
+  const stay = () => { setDiscard(false); if (!over) field.current?.focus(); };
   const cancel = () => {
     if (discard) return stay();
-    if (dirty && !over) setDiscard(true);
+    // after a refusal that shut Save, the text is safe only once it is copied
+    if (over ? typed.text !== into.text && copied !== "done" : dirty) setDiscard(true);
     else notes.close();
   };
   useEffect(() => { escape.current = cancel; return () => { escape.current = null; }; });
   useEffect(() => { if (!over) focusWithDeferredRing(back ? save.current! : field.current!); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (discard) focusWithDeferredRing(keep.current!); }, [discard]);
-  useEffect(() => { if (over) focusWithDeferredRing(copy.current!); }, [over]);
+  useEffect(() => { if (over && !discard) focusWithDeferredRing(copy.current!); }, [over, discard]);
   const rank = (r: Reader) => (r.level === "always" ? 2 : 1);
   // who reads the kept note and not the other one, or less of it: why it starts as not shared
   const only = into.seenBy.filter((r) => !from.seenBy.some((f) => f.agent === r.agent && f.engine === r.engine && rank(f) >= rank(r)));
@@ -138,8 +140,8 @@ function Form({ link, start, notes, name, refused, escape, typed, setTyped, back
       <div className="lk-ttl"><h3 id={name}>{L.notes.editBoth}</h3></div>
       <Warn text={refused?.text} />
       <div className="lk-pair" data-edit>
-        <div className="lk-half"><b className="lk-will" data-del>{L.willDelete}</b><Note note={from} /></div>
-        <div className="lk-half"><b className="lk-will">{L.notes.now}</b><Note note={into} /></div>
+        <div className="lk-half">{!over && <b className="lk-will" data-del>{L.willDelete}</b>}<Note note={from} /></div>
+        <div className="lk-half">{!over && <b className="lk-will">{L.notes.now}</b>}<Note note={into} /></div>
       </div>
       <div className="lk-form lk-wide">
         <label className="lk-will" htmlFor={`${ids}t`}>{L.notes.newText(visible(into.title))}</label>
@@ -169,8 +171,8 @@ function Form({ link, start, notes, name, refused, escape, typed, setTyped, back
             </>
           ) : over ? (
             <>
-              <button ref={copy} type="button" className="act quiet" onClick={() => void copyText(typed.text).then(() => setCopied(true), () => {})}>{copied ? L.notes.copied : L.notes.copy}</button>
-              <button type="button" className="act quiet" onClick={notes.close}>{L.notes.close}</button>
+              <button ref={copy} type="button" className="act quiet" onClick={() => void copyText(typed.text).then(() => setCopied("done"), () => setCopied("failed"))}>{copied === "done" ? L.notes.copied : copied ? T.copy.failed : L.notes.copy}</button>
+              <button type="button" className="act quiet" onClick={cancel}>{L.notes.close}</button>
             </>
           ) : (
             <>

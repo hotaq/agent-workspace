@@ -660,6 +660,11 @@ for (const width of [1200, 420]) {
     await expect(slip.getByRole("alert")).toBeInViewport({ ratio: 1 });
     await shot(page, "refused");
     await page.keyboard.press("Escape");
+    await expect(slip.getByRole("button", { name: "Keep editing" })).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(slip.getByRole("button", { name: "Copy text" })).toBeFocused();
+    await slip.getByRole("button", { name: "Close" }).press("Enter");
+    await slip.getByRole("button", { name: "Discard" }).press("Enter");
     await expect(field).toHaveCount(0);
     await expect(slip).toBeFocused();
     await page.keyboard.press("Escape");

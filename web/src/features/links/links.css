@@ -145,7 +145,7 @@
 .lk-half[data-fate="del"] .lk-fate, .lk-will[data-del] { color: var(--err); }
 .lk-half[data-fate="del"] :is(.lk-full, .lk-title) { color: var(--ink-2); text-decoration: line-through; text-decoration-thickness: 1px; }
 .lk-will { font-weight: var(--w-bold); }
-.lk .lk-warn { padding: var(--s2) var(--s3); border-radius: var(--r-s); background: var(--soft); overflow-wrap: anywhere; }
+.lk .lk-warn { padding: var(--s2) var(--s3); border-radius: var(--r-s); background: var(--soft); overflow-wrap: anywhere; scroll-margin-top: var(--s4); }
 .lk .lk-says { max-width: 62ch; overflow-wrap: anywhere; }
 .lk-pair[data-edit] { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--s4); }
 .lk-pair[data-edit="solo"] { grid-template-columns: minmax(0, 460px); }

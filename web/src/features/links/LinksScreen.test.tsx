@@ -493,6 +493,9 @@ test("Cancel while the yes is on its way: a new question is not asked, nothing m
   expect($(".lk-slip [role=alert]")!.textContent).toBe(L.notes.moved);
   expect(($("textarea") as HTMLTextAreaElement).value).toBe("Typed.");
   expect($(".lk-did")).toBeNull();
+  // the form goes on working: Save asks again
+  await press(L.notes.save);
+  expect(asked.map((a) => a.cmd)).toEqual(["links_note_view"]);
   vi.restoreAllMocks();
 });
 

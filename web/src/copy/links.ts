@@ -204,8 +204,8 @@ export const L = {
   } as Record<string, string>,
   /** the step stays: Undo can be pressed again */
   undoFailed: (kind: string) =>
-    kind === "memory_full" || kind === "memory_store_full" ? "Couldn’t undo: there’s no room for the memory now. Nothing was changed. Make room on the Memory page, then press Undo again."
-      : kind === "memory_pin_limit" ? "Couldn’t undo: too many memories are pinned now. Nothing was changed. Unpin one on the Memory page, then press Undo again."
+    kind === "memory_full" || kind === "memory_store_full" ? "Couldn’t undo: there’s no room for the memory now. Nothing was changed. Going to the Memory page to make room ends this Undo."
+      : kind === "memory_pin_limit" ? "Couldn’t undo: too many memories are pinned now. Nothing was changed. Going to the Memory page to unpin one ends this Undo."
       : "Couldn’t undo. Nothing was changed. Press Undo to try again.",
   /** the card was built on something that is no longer there as read. Without `what` it can't be told which */
   lost: (how: "edited" | "deleted" | "moved", what?: "memory" | "note", text?: string) =>
@@ -231,7 +231,7 @@ export const L = {
         : count === 1 ? "1 note links to the deleted one. That link stops working."
         : `${count >= 50 ? "50 or more" : count} notes link to the deleted one. Those links stop working.`,
     fromStart: (engine: string) => `${engine} read only the start of each note. Read the full text here.`,
-    moved: "Nothing was deleted. Who sees these notes changed. Check again.",
+    moved: "Nothing was deleted. Something about these notes changed. Check again.",
     // "Edit both" edits the text only, so the Notes page's words do not fit what is wrong elsewhere in a note
     tooBig: "This note would be over 128 KB, or all your notes over 32 MB, so nothing was saved. Shorten the text, then save.",
     fixInNotes: {
@@ -262,7 +262,7 @@ export const L = {
     copy: "Copy text",
     copied: "Copied",
     close: "Close",
-    unsaved: (title?: string) => `${title ? `“${title}”` : "A note"} has unsaved changes in Notes, so nothing was changed. Open it there, click Edit and save, then Find links again. If Notes shows an older draft instead, click Discard draft.`,
+    unsaved: (title?: string) => `${title ? `“${title}”` : "A note"} has unsaved changes in Notes, so nothing was changed. Open it there, click Edit, then Save, then Find links again. If Notes shows an older draft, copy what you need, then click Discard draft.`,
     bothKept: "Another program saved a note just now. Both versions are in Notes. Nothing was deleted.",
     accessUnsafe: "Thoth can’t read the file of who sees what. Nothing was changed.",
     failed: "That didn’t work. Nothing was changed. Try again.",

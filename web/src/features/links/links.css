@@ -119,7 +119,9 @@
 .lk-half { display: flex; flex-direction: column; gap: var(--s4); min-width: 0; }
 /* short of both texts: at its ends it reads as a mark on the first letter */
 .lk-tie { width: calc(100% - 32px); height: 20px; margin: 26px 16px 0; }
+.lk-tie[data-under] { margin-top: calc(26px + 1.5em + var(--s4)); }
 .lk-tie path { vector-effect: non-scaling-stroke; }
+.lk .lk-back [data-cut] { visibility: hidden; }
 .lk-item { min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: var(--s2); }
 .lk-item p { overflow-wrap: anywhere; }
 .lk-item .lk-full { white-space: pre-line; font: 17px / 1.6 var(--font-text); }
@@ -153,6 +155,11 @@
 .lk-form textarea { padding: var(--s2) var(--s3); font: 17px / 1.6 var(--font-text); resize: vertical; }
 .lk-form select { height: var(--control); padding: 0 var(--s2); font: inherit; }
 .lk-fx { display: grid; gap: var(--s1); }
+/* a note's text as it is in the file */
+.lk-item .lk-full.lk-plain { white-space: pre-wrap; }
+.lk-form.lk-wide { display: grid; justify-items: start; }
+.lk-wide p { overflow-wrap: anywhere; }
+.lk-says { display: grid; gap: var(--s1); }
 .lk .lk-discard { color: var(--ink); font-weight: var(--w-bold); }
 
 /* after Dismiss or a change: one line that stays in view */

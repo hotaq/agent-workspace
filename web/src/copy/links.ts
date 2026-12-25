@@ -7,6 +7,19 @@ const list = (names: string[]) => (names.length < 2 ? names.join("") : `${names.
 /** the line after a change, without the memory's text */
 const DID = { added: "Added a memory", edited: "Edited a memory", merged: "Merged two memories" };
 
+/** who reads a note, one name once: "Default (Codex and Claude, always)" */
+const readers = (all: { agent: string; name: string; engine: string; level: "relevant" | "always" | null }[]) => {
+  const by = new Map<string, { name: string; level: string; engines: string[] }>();
+  for (const r of all) {
+    const key = `${r.agent} ${r.level}`;
+    const one = by.get(key) ?? { name: r.name, level: r.level ? (r.level === "always" ? ", always" : ", when relevant") : "", engines: [] };
+    one.engines.push(r.engine === "claude" ? "Claude" : "Codex");
+    by.set(key, one);
+  }
+  return list([...by.values()].map((r) => `${r.name} (${r.engines.join(" and ")}${r.level})`));
+};
+type Readers = Parameters<typeof readers>[0];
+
 export const L = {
   page: T.links.page,
   close: "Close Links",
@@ -176,8 +189,8 @@ export const L = {
   keepEditing: "Keep editing",
   discard: "Discard",
 
-  did: (line: { did: "deleted" | "added" | "edited" | "merged"; stale: boolean; text: string; pinLeft: boolean }) =>
-    `${line.did === "deleted" ? (line.stale ? "Deleted a stale memory" : "Deleted a memory") : DID[line.did]}: “${line.text}”${line.pinLeft ? ". It was pinned. The pin did not move." : ""}`,
+  did: (line: { did: "deleted" | "added" | "edited" | "merged"; note?: boolean; stale: boolean; text: string; pinLeft: boolean }) =>
+    line.note ? `${line.did === "merged" ? "Merged two notes and deleted" : "Deleted a note:"} “${line.text}”` : `${line.did === "deleted" ? (line.stale ? "Deleted a stale memory" : "Deleted a memory") : DID[line.did]}: “${line.text}”${line.pinLeft ? ". It was pinned. The pin did not move." : ""}`,
   /** `did` of the change before the one that can't be undone */
   before: (did: string) => `Before that: ${did[0].toLowerCase()}${did.slice(1)}`,
   cantUndo: {
@@ -192,7 +205,64 @@ export const L = {
       : kind === "memory_pin_limit" ? "Couldn’t undo: too many memories are pinned now. Nothing was changed. Unpin one on the Memory page, then press Undo again."
       : "Couldn’t undo. Nothing was changed. Press Undo to try again.",
   /** the card was built on something that is no longer there as read. Without `what` it can't be told which */
-  lost: (how: "edited" | "deleted", what?: "memory" | "note", text?: string) =>
-    `${what ? `This ${what} was ${how} after the run: “${text}”.` : "Something on this card was changed after the run."} Nothing was changed. Find links again to compare the new text.`,
+  lost: (how: "edited" | "deleted" | "moved", what?: "memory" | "note", text?: string) =>
+    how === "moved" ? `${what ? `Who sees “${text}”, or its category, changed after the run.` : "Who sees a note on this card changed after the run."} Nothing was changed. Find links again.`
+      : `${what ? `This ${what} was ${how} after the run: “${text}”.` : "Something on this card was changed after the run."} Nothing was changed. Find links again to compare the new text.`,
   pinLimit: "Too many memories are pinned there now. Nothing was changed.",
+
+  /** a change of two notes (PR 6) */
+  notes: {
+    keepThis: "Keep this one…",
+    editBoth: "Edit both into one note",
+    deleteTitle: (title: string) => `Delete “${title}”?`,
+    saveTitle: (gone: string) => `Save the new text and delete “${gone}”?`,
+    stays: (kept: string) => `“${kept}” stays as it is, and the same bots see it.`,
+    gets: (kept: string) => `“${kept}” gets the new text.`,
+    lostText: (all: Readers) => `Can no longer read the deleted text: ${readers(all)}.`,
+    lostKept: (kept: string, all: Readers) => `Can no longer read “${kept}”: ${readers(all)}.`,
+    unshared: (kept: string) => `“${kept}” becomes “Not shared”. To share it again, use “Who sees it” in Notes.`,
+    gained: (from: string, all: Readers) => (all.length ? `Will newly read the text of “${from}”: ${readers(all)}.` : "Nobody new will read the text."),
+    only: (into: string, from: string, all: Readers) => `${readers(all)} can read more of “${into}” than of “${from}”, so the new text starts as not shared.`,
+    links: (count: number | null) =>
+      count === null ? "Can’t count the notes that link to the deleted one. Those links may stop working."
+        : count === 0 ? "No note links to the deleted one."
+        : count === 1 ? "1 note links to the deleted one. That link stops working."
+        : `${count >= 50 ? "50 or more" : count} notes link to the deleted one. Those links stop working.`,
+    fromStart: (engine: string) => `${engine} made this card from the start of each note. Read the whole text here.`,
+    canUndo: "Undo brings it back until you leave this page. After that it is gone.",
+    moved: "Nothing was deleted. Who sees these notes changed. Check again.",
+    delete: "Delete note",
+    saveDelete: "Save and delete",
+    tags: (tags: string[]) => `Tags: ${tags.join(", ")}`,
+    seen: (all: Readers) => `Who sees it: ${all.length ? readers(all) : "no bot"}`,
+    moreGone: "The top of its file has other lines too. They go with it; Undo brings them back.",
+    moreKept: "Saving removes the other lines at the top of this file. Undo brings them back.",
+    empty: "This note has no text.",
+    now: "Kept note, as it is now",
+    newText: (title: string) => `New text for “${title}”`,
+    whoLabel: "Who sees it",
+    notShared: "Not shared",
+    asNow: "As it is now",
+    save: "Save…",
+    copy: "Copy text",
+    copied: "Copied",
+    close: "Close",
+    unsaved: (title?: string) => `${title ? `“${title}”` : "A note"} has unsaved changes in Notes. Save or discard them first. Nothing was changed.`,
+    bothKept: "Another program saved a note just now. Both versions are in Notes. Nothing was deleted.",
+    accessUnsafe: "Thoth can’t read the file of who sees what. Nothing was changed.",
+    failed: "That didn’t work. Nothing was changed. Try again.",
+    waiting: (count: number) =>
+      count === 1 ? "A note file from an earlier change is still set aside. Thoth tries to bring it back, as “Not shared”, the next time it starts."
+        : `${count} note files from earlier changes are still set aside. Thoth tries to bring them back, as “Not shared”, the next time it starts.`,
+    cantUndo: {
+      noteEdited: "Can’t undo: the kept note, or who sees it, changed since then. Nothing was changed.",
+      back: "Can’t undo: the deleted note is there already. Nothing was changed.",
+      title: "Can’t undo: another note has the deleted note’s title now. Nothing was changed.",
+      links_both_kept: "Can’t undo: another program saved a note just now. Both versions are in Notes.",
+    } as Record<string, string>,
+    /** the step stays: Undo goes on from where it stopped */
+    undoFailed: (kind: string) =>
+      kind === "links_unsaved" ? "Couldn’t undo: a note has unsaved changes in Notes. Save or discard them, then press Undo again."
+        : "Couldn’t finish Undo. Press Undo to try again.",
+  },
 };

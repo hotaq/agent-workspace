@@ -14,7 +14,9 @@ export type LinksResult = { at: number; read: number; items: RunItem[]; cards: R
   /** suggestions (not related links) left out because an item of theirs changed or was deleted since the run */
   gone: Pick<RunCard, "kind" | "refs">[] };
 /** `links_view` and `links_run`. `items`, `over`, `otherEngine`: what a run would read now */
-export type LinksData = { engine: "codex" | "claude"; items: RunItem[]; over: number; otherEngine: number; result: LinksResult | null; undo?: UndoLine | null };
+export type LinksData = { engine: "codex" | "claude"; items: RunItem[]; over: number; otherEngine: number; result: LinksResult | null; undo?: UndoLine | null;
+  /** files of notes a change set aside and did not yet bring back */
+  waiting?: number };
 export type BotName = { id: string; name: string; role: string; color: number; deleting?: boolean };
 
 /** The characters of a note one run reads (`NOTE_HEAD`) */
@@ -83,6 +85,7 @@ export function view(data: LinksData, ui: Ui, botList: BotName[]): LinksLookProp
     reread: ui.reread,
     run: result?.at,
     undo: data.undo,
+    waiting: data.waiting,
     // the default bot has no memory of its own to give: All chats is its
     readers: botList.filter((b) => b.id !== DEFAULT_BOT && !b.deleting).map((b) => bots.get(b.id)!),
     // only the bots that have a memory here: no choice that shows nothing

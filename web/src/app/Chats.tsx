@@ -1503,7 +1503,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
       )}
       {linksOpen && (
         <Suspense fallback={null}>
-          <LinksScreen api={api} shelf={linksShelf} bots={listing?.bots ?? []} toolbar={toolbar} narrow={narrow} behind={narrow && listShown} onClose={closeLinks}
+          <LinksScreen api={api} shelf={linksShelf} bots={listing?.bots ?? []} unsaved={() => [...noteShelf.drafts.values()].flatMap((d) => (d.id ? [d.id] : []))} toolbar={toolbar} narrow={narrow} behind={narrow && listShown} onClose={closeLinks}
             onOpenNote={(id) => leaving(() => { noteShelf.open = null; noteShelf.show = id; openNotes(); })}
             onOpenMemory={(id) => leaving(() => openMemory(null, undefined, undefined, undefined, id))} />
         </Suspense>

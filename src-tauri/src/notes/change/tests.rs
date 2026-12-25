@@ -833,4 +833,5 @@ fn the_view_shows_tags_other_header_lines_and_how_much_each_bot_gets() {
     assert_eq!((view.gone.tags.as_slice(), view.gone.more, view.kept.more), (["trip".to_owned()].as_slice(), true, false));
     assert_eq!((names(&view.lost), view.lost[0].level), (vec!["Cbot (codex)".to_owned()], Some(Level::Relevant)));
     assert_eq!(view.kept.seen_by[0].level, Some(Level::Relevant));
+    assert_eq!(view.after, view.kept.seen_by);
 }

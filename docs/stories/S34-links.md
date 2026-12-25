@@ -206,6 +206,8 @@ again safely (#348).
   If a step fails, access stays narrow, the reason shows, and Undo goes on from that step; the file Undo itself made does not block it.
 - It brings back the same id, category, title, text, share, rules, label, engine limit and chat narrowing. Rules of categories are
   whatever they are at that time; Undo does not change them.
+- **A limit of v1:** Undo of "Edit…" puts the old engine limits back exactly. A chat that already got the combined text may then
+  move to an engine that the deleted note did not allow.
 - After leaving the page or quitting, a deleted note is gone, as after a delete on the Notes page. The confirm view says so.
 
 ## Limits and cost (question e)

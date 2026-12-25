@@ -55,6 +55,8 @@ pub struct View {
     pub links: Option<usize>,
     /// Who can read the removed text now and cannot after
     pub lost: Vec<Reader>,
+    /// Who reads the kept note after
+    pub after: Vec<Reader>,
     /// Who would newly read the other note's text ("Edit…" that keeps the access)
     pub gained: Vec<Reader>,
     /// The kept note is set to "Not shared"
@@ -283,9 +285,10 @@ fn plan(w: &Writer, access: &Access, who: &[Reader], run: &Run, card: &Card, ask
 
     let had = readers(access, who, gone_read.id, &gone.folder);
     let after = readers(&next, who, kept_read.id, &kept.folder);
+    let seen = named(who, after.iter().map(|(&at, &level)| (at, level)));
     let lost = named(who, had.iter().filter(|(at, _)| !after.contains_key(at)).map(|(&at, &level)| (at, level)));
     let gained = if file.is_none() { vec![] } else { gained(who, &had, &after) };
-    let view = View { gone: shown(who, access, gone_read, &gone), kept: shown(who, access, kept_read, &kept), links: w.link_count(gone_read.id), lost, gained, unshare, text };
+    let view = View { gone: shown(who, access, gone_read, &gone), kept: shown(who, access, kept_read, &kept), links: w.link_count(gone_read.id), lost, after: seen, gained, unshare, text };
     Ok(Plan { view, next, gone, kept, file })
 }
 

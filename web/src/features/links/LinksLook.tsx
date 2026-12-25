@@ -8,6 +8,7 @@ import { L } from "../../copy/links.ts";
 import { focusWithDeferredRing } from "../../ui/focus.ts";
 import { Chevron, Glyph } from "../../ui/icons.tsx";
 import type { BotColour } from "../bots/BotAvatar.tsx";
+import type { NoteActions, NotePanel } from "./LinksNote.tsx";
 import { Line, Mark, Pair, type Step } from "./LinksPair.tsx";
 import { apart, APART, type Box, type Cell, type Col, columns, ends, type Group, groups, pairs, route, slipAt, type Thread, type Way, WIDE, WORDS } from "./layout.ts";
 
@@ -47,7 +48,7 @@ export type LinkAct =
   /** `bot`: who reads it; null: All chats */
   | { do: "save"; bot: string | null; text: string };
 /** The last change, while it can be undone */
-export interface UndoLine { did: "deleted" | "added" | "edited" | "merged"; stale: boolean; text: string; pinLeft: boolean }
+export interface UndoLine { did: "deleted" | "added" | "edited" | "merged"; note?: boolean; stale: boolean; text: string; pinLeft: boolean }
 /** Why the last press on a card wrote nothing. `gone`: what it was built on changed, so no button changes anything any
  * more. `ask`: that delete needs a new yes */
 export interface Refused { card: string; text: string; gone?: boolean; ask?: Extract<LinkAct, { do: "keep" | "delete" }> }
@@ -89,6 +90,11 @@ export interface LinksLookProps {
   /** one press on a card's button: it writes, or says why not */
   onChange?: (link: ItemLink, act: LinkAct) => void;
   onUndoChange?: () => void;
+  /** a change of two notes, on the opened card: what can be asked, and what was answered */
+  notes?: NoteActions;
+  note?: NotePanel;
+  /** files of notes still set aside */
+  waiting?: number;
   /** the run on screen: a new one starts the map again */
   run?: number;
   /** every bot that can be given a memory */
@@ -193,7 +199,9 @@ function LinkMap({ id, items, every, shown, out, off, bots, running, open, held,
   out: (ref: string) => boolean;
   /** a suggestion dismissed or acted on: an item with no other is not a button */
   off: (link: string) => boolean;
-  bots: string[]; running: boolean; open: boolean;
+  bots: string[]; running: boolean;
+  /** the card whose panel is open */
+  open: string | null;
   /** the item pressed last: its links stay lit */
   held: string | null;
   onOpen: (id: string) => void; children?: ReactNode;
@@ -236,7 +244,8 @@ function LinkMap({ id, items, every, shown, out, off, bots, running, open, held,
     const what = key.slice(2);
     return shown.filter((l) => (key[0] === "l" ? l.id === what : ends(l).includes(what))).map((l) => l.id);
   };
-  const lit = new Set([hover, focus, held && `r:${held}`].map(linksOf).find((ids) => ids.length) ?? []);
+  // with a panel open only its own pair stays lit
+  const lit = new Set(open ? [open] : [hover, focus, held && `r:${held}`].map(linksOf).find((ids) => ids.length) ?? []);
   const litRefs = new Set(shown.filter((l) => lit.has(l.id)).flatMap(ends));
 
   // a window that changed size moved what was under the pointer: nothing stays lit until the pointer moves again
@@ -330,6 +339,14 @@ function LinkMap({ id, items, every, shown, out, off, bots, running, open, held,
     slip.style.left = `${spot.left}px`;
     slip.style.top = `${spot.top}px`;
   }, [open, drawn]);
+  // a word the panel or its soft edge would cut in two is not painted at all; no list: the panel changes its height
+  useLayoutEffect(() => {
+    const slip = phone() ? null : box.current!.querySelector(".lk-slip")?.getBoundingClientRect();
+    for (const el of box.current!.querySelectorAll<HTMLElement>(".lk-back :is(.lk-w, .lk-col h3 > span, .lk-dust small, .lk-chip)")) {
+      const r = slip && el.getBoundingClientRect();
+      el.toggleAttribute("data-cut", !!r && r.right > slip.left - 28 && r.left < slip.right + 28 && r.bottom > slip.top - 28 && r.top < slip.bottom + 28);
+    }
+  });
 
   const name = (l: ItemLink) => L.named(L.types[l.kind], l.kind === "idea" ? [(l.draft ?? "").slice(0, HEAD)] : l.refs.flatMap((r) => (items[r] ? words(items[r]) : [])));
   /** the words of a label at one end: its type, then where the other end is, or which item it is when both ends are
@@ -379,9 +396,9 @@ function LinkMap({ id, items, every, shown, out, off, bots, running, open, held,
   };
 
   return (
-    <div ref={box} id={id} className="lk-map" role="tabpanel" aria-label={L.mapName} data-k={k} data-open={open || undefined}
+    <div ref={box} id={id} className="lk-map" role="tabpanel" aria-label={L.mapName} data-k={k} data-open={!!open || undefined}
       data-big={list.length > WORDS || undefined} data-running={running || undefined} style={{ "--k": Math.max(1, cols.length) } as CSSProperties}>
-      <div className="lk-back" inert={open || undefined} data-lit={lit.size > 0 || undefined}
+      <div className="lk-back" inert={!!open || undefined} data-lit={lit.size > 0 || undefined}
         onPointerOver={(e) => setHover(e.pointerType === "mouse" ? source(e.target) : null)} onPointerLeave={() => setHover(null)}
         onFocus={(e) => {
           let keyboard = false;
@@ -487,7 +504,7 @@ export function LinksLook(p: LinksLookProps) {
   /** the item pressed last */
   const [held, setHeld] = useState<string | null>(null);
   /** what the panel shows in place of the card */
-  const [step, setStep] = useState<Step>(null);
+  const [ownStep, setStep] = useState<Step>(null);
   const escape = useRef<(() => void) | null>(null);
 
   // what a change took off the map keeps its place, unseen, until the page is opened again or there is a new run
@@ -502,8 +519,28 @@ export function LinksLook(p: LinksLookProps) {
 
   const cards = links.filter(isCard);
   const card = running ? undefined : cards.find((c) => c.id === open && (type === "all" || c.kind === type));
+  // a change of notes is held by the screen, which asked for it
+  const panel = card && p.note?.card === card.id ? p.note : undefined;
+  const step: Step = panel ? "note" : ownStep;
   // a pair that went (dismissed, filtered, changed, a new run) does not open again by itself
-  useEffect(() => { if (open !== null && !card) setOpen(null); if (!card && step) setStep(null); }, [open, card, step]);
+  useEffect(() => { if (open !== null && !card) setOpen(null); if (!card && ownStep) setStep(null); if (!card && p.note) p.notes?.close(); }, [open, card, ownStep, p.note]); // eslint-disable-line react-hooks/exhaustive-deps
+  // out of a change of notes: back to the card, on the button that led away from it
+  const asked = useRef(panel);
+  useLayoutEffect(() => {
+    const before = asked.current;
+    asked.current = panel;
+    if (!before || panel || !card) return;
+    const from = !before.start && before.ask?.do === "keep" ? `keep:${before.ask.keep}` : "edit";
+    focus(inView(`.lk-slip [data-go="${from}"]`) ?? inView(".lk-slip"));
+  });
+  // on a phone the card covers the page: Tab does not reach what is dimmed behind it, also not the page's own header
+  const covers = !!card && phone();
+  useEffect(() => {
+    const head = covers && root.current?.closest(".links")?.querySelector<HTMLElement>(":scope > header");
+    if (!head) return;
+    head.inert = true;
+    return () => { head.inert = false; };
+  }, [covers]);
   // the button that was pressed goes away when a run starts or ends: the focus must not be lost with it
   const was = useRef(running);
   useEffect(() => {
@@ -539,6 +576,7 @@ export function LinksLook(p: LinksLookProps) {
   const pressed = useRef<{ undo?: Set<string> }>({});
   const press = onChange && ((link: ItemLink, act: LinkAct) => { pressed.current = {}; onChange(link, act); });
   const undoChange = onUndoChange && (() => { pressed.current = { undo: new Set(every.map((l) => l.id)) }; setLine(null); onUndoChange(); });
+  const noteActs = onChange && p.notes && { ...p.notes, apply: (link: ItemLink, ticket: number) => { pressed.current = {}; p.notes!.apply(link, ticket); } };
   const done = useRef(p.done);
   // the bar is inert while a confirm page is open: the focus moves in the render after the page has closed
   const land = useRef(false);
@@ -615,6 +653,8 @@ export function LinksLook(p: LinksLookProps) {
   };
   const close = () => {
     if (!card) return;
+    // also while an answer is on its way: it is not wanted any more
+    p.notes?.close();
     travel(root.current!, ends(card), () => {
       flushSync(() => { setOpen(null); setStep(null); if (refused) p.onSeen?.(); });
       focus(chip(card.id));
@@ -622,13 +662,13 @@ export function LinksLook(p: LinksLookProps) {
   };
   /** back to the card, on the button that led away from it */
   const toStep = (next: Step) => {
-    const from = step === "edit" ? "edit" : step && `${step.ask.do}:${step.ask.item}`;
+    const from = step === "edit" ? "edit" : step && step !== "note" && `${step.ask.do}:${step.ask.item}`;
     flushSync(() => setStep(next));
     if (!next && from) focus(inView(`.lk-slip [data-go="${from}"]`) ?? inView(".lk-slip"));
     inView(".lk-slip")?.scrollIntoView?.({ block: "nearest" });
   };
   // Escape closes what is on top, not yet the page
-  const esc = () => (step && !(step !== "edit" && refused?.gone) ? escape.current?.() : close());
+  const esc = () => (step && !(typeof step === "object" && refused?.gone) ? escape.current?.() : close());
   latest.current = esc;
   const dismiss = onDismiss && ((link: string) => {
     flushSync(() => { setOpen(null); setStep(null); setLine(link); setSaid(""); onDismiss(link); });
@@ -723,16 +763,17 @@ export function LinksLook(p: LinksLookProps) {
             )}
           </div>
         )}
+        {!!p.waiting && <p className="lk-warn">{L.notes.waiting(p.waiting)}</p>}
         {message}
       </div>
       <p className="sr" role="status">{running ? L.reading(engine, counts.reads) : said || (last && !error ? (count ? L.found(count) : heading) : "")}</p>
       <LinkMap id={`${id}map`} items={map.items} every={running ? NO_LINKS : map.every} shown={shown}
         out={(ref) => dismissed.has(ref) || (!items[ref] && !map.live.has(ref))} off={(link) => dismissed.has(link) || !map.live.has(link)}
-        bots={(p.bots ?? []).map((b) => b.id)} running={running} open={!!card} held={held} onOpen={show}>
+        bots={(p.bots ?? []).map((b) => b.id)} running={running} open={card?.id ?? null} held={held} onOpen={show}>
         {card && (
           <Pair key={card.id} link={card} items={card.refs.flatMap((r) => items[r] ?? [])} engine={engine} step={step} onStep={toStep} escape={escape} onBack={close}
             onDismiss={dismiss && (() => dismiss(card.id))} onOpenNote={p.onOpenNote} onOpenMemory={p.onOpenMemory} onChange={press} readers={p.readers}
-            refused={refused?.card === card.id ? refused : undefined} />
+            refused={refused?.card === card.id ? refused : undefined} notes={noteActs || undefined} note={panel} />
         )}
       </LinkMap>
       {notes.length > 0 && <div className="lk-notes" inert={!!card || undefined}>{notes.map((n) => <p key={String(n)}>{n}</p>)}</div>}
@@ -743,7 +784,7 @@ export function LinksLook(p: LinksLookProps) {
           {undo && button(L.undo, () => undo(line))}
         </div>
       ) : (change || undoError) && (
-        <div className="lk-done" role="status" tabIndex={-1} inert={!!step || undefined}>
+        <div className="lk-done" role="status" tabIndex={-1} inert={!!step || covers || undefined}>
           <div>
             {undoError && <p role="alert">{undoError.text}</p>}
             {change && !undoError?.again && <p className="lk-did">{undoError ? L.before(L.did(change)) : L.did(change)}</p>}

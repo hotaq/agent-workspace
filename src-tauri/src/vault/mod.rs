@@ -544,6 +544,16 @@ fn parse(text: &str) -> Option<Parsed> {
     closed.then(|| Parsed { title, tags, body: text[used..].to_owned() })
 }
 
+/// Whether the header has lines, or a tag list, that [`parse`] does not read: a rewrite of the note drops them
+fn more_header(bytes: &[u8]) -> bool {
+    let (mut title, mut tags) = (false, false);
+    String::from_utf8_lossy(bytes).lines().skip(1).map(str::trim_end).take_while(|l| *l != "---").any(|l| match l.split_once(':') {
+        Some(("title", _)) => std::mem::replace(&mut title, true),
+        Some(("tags", v)) => std::mem::replace(&mut tags, true) || !(v.trim().starts_with('[') && v.ends_with(']')),
+        _ => !l.trim().is_empty(),
+    })
+}
+
 /// `[[target]]`, `[[target|shown]]`, `[[target#heading]]`: the targets, folded
 fn links(body: &str) -> Vec<String> {
     let mut out = vec![];

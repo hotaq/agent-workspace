@@ -30,6 +30,8 @@ pub(crate) struct Now {
     pub folder: String,
     pub title: String,
     pub tags: Vec<String>,
+    /// The header has more than the title and the tags ([`more_header`])
+    pub more: bool,
     pub body: String,
     pub rev: String,
     pub bytes: Vec<u8>,
@@ -78,7 +80,7 @@ impl Writer<'_> {
         let mut bytes = vec![];
         (&mut file).take(self.vault.limits.note + 1).read_to_end(&mut bytes).map_err(why)?;
         let (p, rev, _) = Vault::parsed(&bytes)?;
-        Ok(Now { dirs: e.dirs.clone(), folder: e.summary.folder.clone(), title: p.title, tags: p.tags, body: p.body, rev, bytes, changed: (stamp.mtime, stamp.nsec) })
+        Ok(Now { dirs: e.dirs.clone(), folder: e.summary.folder.clone(), title: p.title, tags: p.tags, more: more_header(&bytes), body: p.body, rev, bytes, changed: (stamp.mtime, stamp.nsec) })
     }
 
     /// The file of note `id` with a new text, under the checks of a save from the Notes page. `gone` is the note that
@@ -219,6 +221,13 @@ impl Writer<'_> {
             back += 1;
         }
         back
+    }
+
+    /// How many files are still aside: the next start tries them again
+    pub fn waiting(&self) -> usize {
+        let (mut ids, mut left) = (HashSet::new(), vec![]);
+        self.find(&self.vault.root, &mut vec![], &mut ids, &mut left);
+        left.len()
     }
 
     /// Every note id on disk, and every file left aside with its folder and id. Links are not followed.

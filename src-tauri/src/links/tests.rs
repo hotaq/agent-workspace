@@ -545,14 +545,14 @@ fn a_click_uses_the_card_rust_holds_and_undo_takes_it_back() {
     nothing_twice(change(&links, at, Kind::Conflict, &conflict, Act::Keep { item: one.clone(), confirmed: false }));
     // a new run keeps what can be undone
     links.run(&lab.stores(), "codex", |_| Ok(r#"{"links":[]}"#.into())).unwrap();
-    let seen = links.undo(&lab.stores(), "codex").unwrap();
+    let seen = links.undo(&lab.stores(), "codex", None, &[]).unwrap();
     assert!(seen.undo.is_none() && lab.all() == before);
 
     // the card comes back with its Undo, in its place
     let seen = links.run(&lab.stores(), "codex", |_| Ok(reply.clone())).unwrap();
     let at = seen.result.unwrap().at;
     change(&links, at, Kind::Conflict, &conflict, Act::Keep { item: one.clone(), confirmed: false }).unwrap();
-    let cards = links.undo(&lab.stores(), "codex").unwrap().result.unwrap().cards;
+    let cards = links.undo(&lab.stores(), "codex", None, &[]).unwrap().result.unwrap().cards;
     assert_eq!(cards.iter().map(|c| c.card.kind).collect::<Vec<_>>(), [Kind::Conflict, Kind::Duplicate]);
 
     // the note of the pair changed: its memory stays
@@ -566,7 +566,7 @@ fn a_click_uses_the_card_rust_holds_and_undo_takes_it_back() {
     // leaving the page drops Undo
     change(&links, at, Kind::Conflict, &conflict, Act::Keep { item: two.clone(), confirmed: false }).unwrap();
     links.leave();
-    let seen = links.undo(&lab.stores(), "codex").unwrap();
+    let seen = links.undo(&lab.stores(), "codex", None, &[]).unwrap();
     assert!(seen.undo.is_none() && lab.all().0.len() == 3);
 }
 
@@ -594,7 +594,7 @@ fn add_in_one_click_asks_again_and_a_later_edit_stops_undo() {
     assert!(saved.by.unwrap().outside);
 
     lab.model.edit(&Scope::Bot(lab.study.clone()), &saved.id, "Study plan, edited").unwrap();
-    assert_eq!(links.undo(&lab.stores(), "codex").unwrap_err().kind, "links_undo_changed");
+    assert_eq!(links.undo(&lab.stores(), "codex", None, &[]).unwrap_err().kind, "links_undo_changed");
     assert_eq!(lab.model.list(&Scope::Bot(lab.study.clone())).unwrap().notes[0].text, "Study plan, edited");
     assert!(links.view(&lab.stores(), "codex").undo.is_none());
 }
@@ -775,7 +775,7 @@ fn a_refused_click_and_a_blocked_undo_say_what_happened() {
     let undo = |elsewhere: &dyn Fn(), expected: &str| {
         keep(at()).unwrap();
         elsewhere();
-        assert_eq!(why(links.undo(&lab.stores(), "codex")), ("links_undo_changed", expected.to_owned()));
+        assert_eq!(why(links.undo(&lab.stores(), "codex", None, &[])), ("links_undo_changed", expected.to_owned()));
     };
     undo(&|| drop(lab.owner.edit(&Scope::All, &ids[0], "ONE, after").unwrap()), "edited");
     lab.owner.edit(&Scope::All, &ids[0], "ONE").unwrap();
@@ -804,9 +804,9 @@ fn a_step_that_can_never_be_undone_does_not_block_the_one_before() {
     links.change(since, &lab.stores(), "codex", at, Kind::Conflict, &pair, Act::Keep { item: pair[0].clone(), confirmed: false }).unwrap();
     links.change(since, &lab.stores(), "codex", at, Kind::Duplicate, &cross, Act::Delete { item: cross[1].clone(), confirmed: false, loses: None }).unwrap();
     lab.bots.mark_deleting(&lab.study).unwrap();
-    let e = links.undo(&lab.stores(), "codex").unwrap_err();
+    let e = links.undo(&lab.stores(), "codex", None, &[]).unwrap_err();
     assert_eq!((e.kind, e.message.as_str()), ("links_undo_changed", "bot"));
-    let seen = links.undo(&lab.stores(), "codex").unwrap();
+    let seen = links.undo(&lab.stores(), "codex", None, &[]).unwrap();
     assert!(seen.undo.is_none() && lab.all().0.len() == 4);
 
     // clicked before the page was left, written after it
@@ -864,12 +864,12 @@ fn undo_gives_back_all_chats_memories_after_the_bot_they_were_saved_for_is_delet
             fill.push(n.id);
         }
         let full = lab.all();
-        assert_ne!(links.undo(&lab.stores(), "codex").unwrap_err().kind, "links_undo_changed");
+        assert_ne!(links.undo(&lab.stores(), "codex", None, &[]).unwrap_err().kind, "links_undo_changed");
         assert_eq!(lab.all(), full);
         for id in fill {
             lab.owner.delete(&Scope::All, &id).unwrap();
         }
-        let seen = links.undo(&lab.stores(), "codex").unwrap();
+        let seen = links.undo(&lab.stores(), "codex", None, &[]).unwrap();
         assert!(seen.undo.is_none() && lab.all() == before, "{kind}");
         assert_eq!(seen.result.unwrap().cards.len(), 1);
     }
@@ -896,7 +896,7 @@ fn undo_writes_nothing_after_the_bot_of_an_old_memory_is_deleted() {
             delete_bot(&lab);
         }
         let now = lab.all();
-        let e = links.undo(&lab.stores(), "codex").unwrap_err();
+        let e = links.undo(&lab.stores(), "codex", None, &[]).unwrap_err();
         assert_eq!((e.kind, e.message.as_str()), ("links_undo_changed", "bot"));
         assert_eq!(lab.all(), now);
         assert!(now.0.iter().any(|n| n.text == "NEW words"));
@@ -919,19 +919,19 @@ fn undo_of_a_save_for_a_bot_waits_for_a_readable_list_and_keeps_a_later_edit() {
     let good = fs::read(&file).unwrap();
     fs::write(&file, "no").unwrap();
     let now = lab.all();
-    assert_eq!(links.undo(&lab.stores(), "codex").unwrap_err().kind, "memory_unavailable");
+    assert_eq!(links.undo(&lab.stores(), "codex", None, &[]).unwrap_err().kind, "memory_unavailable");
     assert_eq!(lab.all(), now);
     fs::write(&file, good).unwrap();
     // a list that is gone altogether, with the bot's memories still on disk
     fs::rename(&file, file.with_extension("away")).unwrap();
     let kept = lab.owner.list(&scope).unwrap().notes;
-    assert_eq!(links.undo(&lab.stores(), "codex").unwrap_err().kind, "memory_unavailable");
+    assert_eq!(links.undo(&lab.stores(), "codex", None, &[]).unwrap_err().kind, "memory_unavailable");
     assert_eq!((lab.all(), lab.owner.list(&scope).unwrap().notes), (now.clone(), kept));
     fs::rename(file.with_extension("away"), &file).unwrap();
     assert!(links.view(&lab.stores(), "codex").undo.is_some(), "the step is kept");
     let id = lab.owner.list(&scope).unwrap().notes[0].id.clone();
     lab.owner.edit(&scope, &id, "edited since").unwrap();
-    let e = links.undo(&lab.stores(), "codex").unwrap_err();
+    let e = links.undo(&lab.stores(), "codex", None, &[]).unwrap_err();
     assert_eq!((e.kind, e.message.as_str()), ("links_undo_changed", "edited"));
     assert_eq!(lab.all(), now);
 }
@@ -952,7 +952,7 @@ fn a_bot_deleted_while_undo_writes_does_not_lose_the_old_memories() {
         bots.mark_deleting(&study).unwrap();
         Memory::at(&dir).with_bots(bots.clone()).forget_bot(&study).unwrap();
     })));
-    links.undo(&lab.stores(), "codex").unwrap();
+    links.undo(&lab.stores(), "codex", None, &[]).unwrap();
     assert_eq!(lab.all(), before);
 }
 
@@ -973,7 +973,7 @@ fn undo_is_not_stopped_by_an_untouched_memory_of_a_deleted_bot() {
     let at = links.run(&lab.stores(), "codex", |_| Ok(reply)).unwrap().result.unwrap().at;
     links.change(links.leaves(), &lab.stores(), "codex", at, Kind::Idea, &refs, Act::Save { bot: None, text: "NEW words".into() }).unwrap();
     delete_bot(&lab);
-    links.undo(&lab.stores(), "codex").unwrap();
+    links.undo(&lab.stores(), "codex", None, &[]).unwrap();
     assert_eq!(lab.all(), before);
 }
 
@@ -996,7 +996,7 @@ fn a_page_left_while_undo_fails_keeps_no_undo() {
         page.leave();
         fs::set_permissions(path, fs::Permissions::from_mode(0o400)).unwrap();
     })));
-    assert!(links.undo(&lab.stores(), "codex").is_err());
+    assert!(links.undo(&lab.stores(), "codex", None, &[]).is_err());
     mode(0o600);
     assert!(links.view(&lab.stores(), "codex").undo.is_none());
 }
@@ -1035,7 +1035,7 @@ fn an_undo_after_a_new_run_brings_no_old_card() {
     }
     std::thread::sleep(std::time::Duration::from_millis(2)); // a run is named by its time
     links.run(&lab.stores(), "codex", |_| Ok(json!({ "links": [] }).to_string())).unwrap();
-    let seen = links.undo(&lab.stores(), "codex").unwrap();
+    let seen = links.undo(&lab.stores(), "codex", None, &[]).unwrap();
     assert!(seen.undo.is_none() && seen.result.unwrap().cards.is_empty());
 }
 
@@ -1135,7 +1135,7 @@ fn a_change_of_readers_after_the_card_was_shown_stops_the_delete() {
     // the note's own access changes while the owner is asked: saying yes does not skip the check
     lab.access.rules.retain(|r| r.target != note || r.subject != format!("agent:{}", agents[2]));
     lab.access.save(&lab.dir).unwrap();
-    assert_eq!(delete(&lab, second), Err("links_changed"));
+    assert_eq!(delete(&lab, second), Err("links_moved"));
     assert_eq!(lab.all(), before);
 }
 
@@ -1208,12 +1208,12 @@ mod journeys {
         let mut fill = vec![];
         while let Ok(n) = lab.owner.add(&Scope::All, &format!("{} {}", fill.len(), "y".repeat(450))) { fill.push(n.id); }
         let now = lab.all();
-        let e = links.undo(&lab.stores(), "codex").unwrap_err();
+        let e = links.undo(&lab.stores(), "codex", None, &[]).unwrap_err();
         assert_ne!(e.kind, "links_undo_changed");
         assert_eq!(lab.all(), now);
         assert!(links.view(&lab.stores(), "codex").undo.is_some(), "the step is kept");
         for id in fill { lab.owner.delete(&Scope::All, &id).unwrap(); }
-        assert!(links.undo(&lab.stores(), "codex").unwrap().undo.is_none());
+        assert!(links.undo(&lab.stores(), "codex", None, &[]).unwrap().undo.is_none());
         assert!(lab.all().0.iter().any(|n| n.text == long));
     }
 
@@ -1245,9 +1245,9 @@ mod journeys {
         assert!(by.outside && by.chat_id == CHAT_ID);
         assert_eq!((lab.all().0.len(), lab.all().1.len()), (1, 1));
         // newest first
-        links.undo(&lab.stores(), "codex").unwrap();
+        links.undo(&lab.stores(), "codex", None, &[]).unwrap();
         assert_eq!((lab.all().0.len(), lab.all().1.len()), (2, 1));
-        let last = links.undo(&lab.stores(), "codex").unwrap();
+        let last = links.undo(&lab.stores(), "codex", None, &[]).unwrap();
         assert!(last.undo.is_none());
         assert_eq!(lab.all(), start);
         // words the owner changed are the owner's
@@ -1303,7 +1303,7 @@ mod journeys {
         // narrowed with the note in it: the note's own access changed since the run, so the click is refused
         lab.access.chat_narrow.insert("some-chat".into(), vec![note.clone()]);
         set(&lab);
-        assert_eq!(del(&lab, true), Err("links_changed"));
+        assert_eq!(del(&lab, true), Err("links_moved"));
     }
 
     #[test]
@@ -1360,4 +1360,111 @@ mod journeys {
         assert!(links.view(&lab.stores(), "codex").undo.is_none());
         assert_eq!(lab.all().0.len(), 2);
     }
+}
+
+/// Two notes that Default reads, two memories beside them (a run needs four items), and a run with one card of the notes
+fn two_notes(kind: &str) -> (Lab, crate::notes::Notes, super::session::Links, u64, Vec<String>, [String; 2]) {
+    let mut lab = Lab::new();
+    let a = lab.note("Plan", "NOTE-A", &[DEFAULT_AGENT]);
+    let b = lab.note("Plan two", "NOTE-B", &[DEFAULT_AGENT]);
+    for text in ["ONE", "TWO"] {
+        lab.owner.add(&Scope::All, text).unwrap();
+    }
+    let notes = crate::notes::Notes::at(&lab.dir);
+    let run = lab.run();
+    let pair = vec![of(&run, "NOTE-A"), of(&run, "NOTE-B")];
+    let reply = json!({ "links": [link(kind, &[&pair[0], &pair[1]], Some("no text for two notes"))] }).to_string();
+    let links = super::session::Links::default();
+    let at = links.run(&lab.stores(), "codex", |_| Ok(reply)).unwrap().result.unwrap().at;
+    (lab, notes, links, at, pair, [a, b])
+}
+
+fn named<T>(result: Result<T, ErrorPayload>) -> (&'static str, String) {
+    result.map(drop).map_err(|e| (e.kind, e.message)).unwrap_err()
+}
+
+#[test]
+fn two_notes_change_only_on_the_second_press_and_undo_brings_the_card_back() {
+    use super::session::{Act, Did};
+    use crate::notes::change::Ask;
+    let (lab, notes, links, at, pair, [a, b]) = two_notes("duplicate");
+    let vault = notes.vault();
+    let from = Stores { vault: vault.as_deref(), ..lab.stores() };
+    let (kind, since) = (Kind::Duplicate, links.leaves());
+    let card = |seen: &super::session::View| seen.result.as_ref().unwrap().cards.iter().map(|c| (c.offers.keep.clone(), c.offers.edit, c.offers.delete.clone(), c.card.draft.clone())).collect::<Vec<_>>();
+    let both = vec![(pair.clone(), true, vec![], None)];
+    assert_eq!(card(&links.view(&from, "codex")), both);
+
+    // a note is never changed as a memory is, and nothing is applied that was not shown
+    for act in [Act::Keep { item: pair[0].clone(), confirmed: true }, Act::Save { bot: None, text: "both".into() }] {
+        assert!(links.change(since, &from, "codex", at, kind, &pair, act).is_err());
+    }
+    assert_eq!(named(links.note_apply(since, &notes, &from, "codex", at, kind, &pair, 1, &[])).0, "links_changed");
+
+    let keep = Ask::Keep { keep: pair[0].clone() };
+    let unsaved = [b.clone()];
+    assert_eq!(named(links.note_view(&notes, &from, "codex", at, kind, &pair, keep.clone(), &unsaved)), ("links_unsaved", pair[1].clone()));
+    let shown = links.note_view(&notes, &from, "codex", at, kind, &pair, keep, &[]).unwrap();
+    assert_eq!((shown.view.gone.title.as_str(), shown.view.kept.title.as_str()), ("Plan two", "Plan"));
+    assert!(vault.as_deref().unwrap().owner_summary(&b).is_ok(), "the first press writes nothing");
+    assert_eq!(named(links.note_apply(since, &notes, &from, "codex", at, kind, &pair, shown.ticket + 1, &[])).0, "links_changed");
+    assert_eq!(named(links.note_apply(since, &notes, &from, "codex", at, kind, &pair, shown.ticket, &unsaved)).0, "links_unsaved");
+
+    let seen = links.note_apply(since, &notes, &from, "codex", at, kind, &pair, shown.ticket, &[]).unwrap();
+    let line = seen.undo.unwrap();
+    assert_eq!((line.did, line.note, line.text.as_str()), (Did::Deleted, true, "Plan two"));
+    assert!(seen.result.unwrap().cards.is_empty() && vault.as_deref().unwrap().owner_summary(&b).is_err());
+    assert_eq!(named(links.note_apply(since, &notes, &from, "codex", at, kind, &pair, shown.ticket, &[])).0, "links_changed");
+
+    // an unsaved edit keeps the Undo for later
+    let open = [a.clone()];
+    assert_eq!(named(links.undo(&from, "codex", Some(&notes), &open)).0, "links_unsaved");
+    let back = links.undo(&from, "codex", Some(&notes), &[]).unwrap();
+    assert!(back.undo.is_none());
+    assert_eq!(card(&back), both);
+
+    let start = links.note_start(&notes, &from, "codex", at, kind, &pair, &[]).unwrap();
+    let ask = Ask::Edit { kept: start.kept.clone(), text: "NOTE-A and NOTE-B".into(), keep_access: None };
+    let shown = links.note_view(&notes, &from, "codex", at, kind, &pair, ask, &[]).unwrap();
+    let seen = links.note_apply(since, &notes, &from, "codex", at, kind, &pair, shown.ticket, &[]).unwrap();
+    assert_eq!(seen.undo.map(|u| u.did), Some(Did::Merged));
+    // the kept note was edited since: the Undo writes nothing and is gone
+    let id = &shown.view.kept.id;
+    let rev = vault.as_deref().unwrap().owner_summary(id).unwrap().rev;
+    notes.update(id, &rev, &shown.view.kept.title, &[], "edited since").unwrap();
+    assert_eq!(named(links.undo(&from, "codex", Some(&notes), &[])), ("links_undo_changed", "noteEdited".into()));
+    assert!(links.view(&from, "codex").undo.is_none());
+}
+
+#[test]
+fn a_note_that_changed_is_told_apart_from_one_that_only_moved() {
+    use crate::notes::change::Ask;
+    for what in ["moved", "changed", "deleted"] {
+        let (lab, notes, links, at, pair, [_, b]) = two_notes("conflict");
+        let vault = notes.vault();
+        let from = Stores { vault: vault.as_deref(), ..lab.stores() };
+        let path = lab.dir.join("notes").join(format!("{b}.md"));
+        match what {
+            "moved" => {
+                fs::create_dir(lab.dir.join("notes/Work")).unwrap();
+                fs::rename(&path, lab.dir.join("notes/Work").join(format!("{b}.md"))).unwrap();
+            }
+            "changed" => fs::write(&path, fs::read_to_string(&path).unwrap().replace("NOTE-B", "NOTE-C")).unwrap(),
+            _ => fs::remove_file(&path).unwrap(),
+        }
+        vault.as_deref().unwrap().refresh();
+        let ask = Ask::Keep { keep: pair[0].clone() };
+        let got = named(links.note_view(&notes, &from, "codex", at, Kind::Conflict, &pair, ask, &[]));
+        assert_eq!(got, (match what { "moved" => "links_moved", "changed" => "links_changed", _ => "links_deleted" }, pair[1].clone()), "{what}");
+    }
+}
+
+#[test]
+fn a_file_still_set_aside_is_counted() {
+    let (lab, notes, links, _, _, [a, _]) = two_notes("conflict");
+    let vault = notes.vault();
+    let from = Stores { vault: vault.as_deref(), ..lab.stores() };
+    assert_eq!(links.view(&from, "codex").waiting, 0);
+    fs::write(lab.dir.join("notes").join(format!(".links-aside-{a}-{}", "0".repeat(32))), "x").unwrap();
+    assert_eq!(links.view(&from, "codex").waiting, 1);
 }

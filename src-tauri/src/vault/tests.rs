@@ -1311,3 +1311,12 @@ fn fold_gives_the_answers_the_page_expects() {
         assert_eq!(fold(&input), want, "{input:?}");
     }
 }
+
+#[test]
+fn header_lines_a_rewrite_drops_are_seen() {
+    let more = |head: &str| more_header(format!("---\n{head}---\ntext: not a header\n").as_bytes());
+    assert!(!more("title: \"a\"\ntags: [\"x\"]\n") && !more("title: a\n\ntags: []\r\n") && !more("title: a\n"));
+    for head in ["title: a\nid: 1\n", "title: a\ntitle: b\n", "title: a\ntags:\n  - x\n", "title: a\ntags: x, y\n", "title: a\ntags: []\ntags: []\n"] {
+        assert!(more(head), "{head:?}");
+    }
+}

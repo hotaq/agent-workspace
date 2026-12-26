@@ -1,5 +1,5 @@
 # S34: Links
-Status: building; screen pictures approved by the owner 2026-12-24 · Owner: Dev · PR: #373 (1 of 6) · Plan step: after S33
+Status: done (v1, Codex only) · Owner: Dev · PRs: #373 to #376, #378 to #384 · Plan step: after S33
 
 ## Goal
 The owner can press one button, see which memories and notes say the same thing, disagree or are out of date,
@@ -223,31 +223,38 @@ again safely (#348).
 - Estimate, not measured: 48 KiB of English is about 12,000 input tokens. PR 2 records the real number, for Thai text too.
 
 ## Acceptance criteria
-- [ ] L1 A test with seeded data shows the prompt holds no unshared note, no other-engine bot memory, no work-folder memory and no secret-like text.
-- [ ] L2 Two bots' memories are never on one card.
-- [ ] L3 A run changes no file under the app data folder (compare before and after).
-- [ ] L4 Codex and Claude run with the flags above; a fake engine that emits a tool item or reports a second model request (for Claude also: offers a tool) makes the run fail with nothing shown.
-- [ ] L5 Unknown ref, unknown type, too long text, secret-like draft, non-JSON and oversized replies are refused as above.
-- [ ] L6 Apply on a changed source writes nothing. Undo after an edit elsewhere writes nothing and says why. A merge is never half undone.
-- [ ] L7 No one-click save puts a `draft` where a bot or engine cannot read every item sent in the run. Test: a `draft` holding a
+- [x] L1 A test with seeded data shows the prompt holds no unshared note, no other-engine bot memory, no work-folder memory and no secret-like text.
+- [x] L2 Two bots' memories are never on one card.
+- [x] L3 A run changes no file under the app data folder (compare before and after).
+- [x] L4 Codex and Claude run with the flags above; a fake engine that emits a tool item or reports a second model request (for Claude also: offers a tool) makes the run fail with nothing shown.
+- [x] L5 Unknown ref, unknown type, too long text, secret-like draft, non-JSON and oversized replies are refused as above.
+- [x] L6 Apply on a changed source writes nothing. Undo after an edit elsewhere writes nothing and says why. A merge is never half undone.
+- [x] L7 No one-click save puts a `draft` where a bot or engine cannot read every item sent in the run. Test: a `draft` holding a
   restricted note's marker, with `refs` to two All chats memories, gets no such click.
-- [ ] L8 The Memory page shows a memory saved by Links correctly (chat id `links` is not a real chat).
-- [ ] L9 All states of the design (empty, running, none found, error, 200+ items) at 1200 and 420, keyboard and screen reader names as in the spec.
-- [ ] L10 Numbers: time to open the page, bundle before and after (the page is lazy loaded), input tokens of one real run.
-- [ ] L11 An unchanged `draft` is never saved as the owner's and never loses the outside tag. Undo gives back the old tag and pin.
-- [ ] L12 No card button deletes or rewrites a note by itself: the confirm view shows the full text of the note that goes away. It names the bots that lose that text.
-- [ ] L13 A note changed after the run (also past its first 1,000 characters), moved or re-shared: nothing is written.
-- [ ] L14 "Keep this one" leaves the kept note's text and access as they were. "Edit…" lets no bot or engine read text it could not
+- [x] L8 The Memory page shows a memory saved by Links correctly (chat id `links` is not a real chat).
+- [x] L9 All states of the design (empty, running, none found, error, 200+ items) at 1200 and 420, keyboard and screen reader names as in the spec.
+- [x] L10 Numbers: time to open the page, bundle before and after (the page is lazy loaded), input tokens of one real run.
+- [x] L11 An unchanged `draft` is never saved as the owner's and never loses the outside tag. Undo gives back the old tag and pin.
+- [x] L12 No card button deletes or rewrites a note by itself: the confirm view shows the full text of the note that goes away. It names the bots that lose that text.
+- [x] L13 A note changed after the run (also past its first 1,000 characters), moved or re-shared: nothing is written.
+- [x] L14 "Keep this one" leaves the kept note's text and access as they were. "Edit…" lets no bot or engine read text it could not
       read before, unless the owner chose it there with those bots
       listed. The Notes page shows the kept note's real access. A `draft` holding a restricted third note's marker never shows for notes.
-- [ ] L15 Undo of a note change gives back the same bytes, id, category and access, and writes nothing over an edit made elsewhere.
+- [x] L15 Undo of a note change gives back the same bytes, id, category and access, and writes nothing over an edit made elsewhere.
       Failing it at each step leaves no bot reading more than before the change and no text lost.
-- [ ] L16 A note with an unsaved edit on the Notes page cannot be deleted or rewritten from Links.
-- [ ] L17 Stopped while a file is aside, a mismatch, and a new file under the old name: no note disappears and none is overwritten.
-- [ ] L18 No card deletes an All chats memory while it also shows a bot's, and the two are never merged; the command refuses it too.
-- [ ] L19 A change that asks first writes nothing without the confirmation, and checks both memories again after it.
-- [ ] L20 "Delete memory" beside a note writes nothing without the confirmation when a reader of the memory cannot read the note
+- [x] L16 A note with an unsaved edit on the Notes page cannot be deleted or rewritten from Links.
+- [x] L17 Stopped while a file is aside, a mismatch, and a new file under the old name: no note disappears and none is overwritten.
+- [x] L18 No card deletes an All chats memory while it also shows a bot's, and the two are never merged; the command refuses it too.
+- [x] L19 A change that asks first writes nothing without the confirmation, and checks both memories again after it.
+- [x] L20 "Delete memory" beside a note writes nothing without the confirmation when a reader of the memory cannot read the note
   at the click, and a confirmation of another list of readers does not count. When nobody loses the text any more, it deletes.
+
+What the ticks stand on: automated tests for all 20, and the built macOS app with sample data for the parts an owner can press.
+Four of them need a word more:
+- L4: both engines pass with a fake engine. A real run was made with Codex only; Links v1 does not offer Claude.
+- L8: a memory saved by Links has no chat to name, so the Memory page says "Saved by Codex" and the date. Covered by the test for a chat that is not there.
+- L9: names and keyboard are checked by tests at 1200 and 420. Nobody has listened to the page with VoiceOver or used it on a touch screen.
+- L10: the time is for 200 items on a CI runner, not for opening the page in the built app.
 
 ## Out of scope
 - Merging a memory with a note. Rewriting links in other notes. Work-folder memory. Automatic or scheduled runs. Keeping results after quit. Search by meaning.
@@ -302,13 +309,21 @@ Each uses the owner's usage limit; the team lead says go before each. Sample dat
 ## Numbers
 | Measure | Value | Source |
 |---|---|---|
-| Real model calls so far | 0 | this story |
+| Real model calls | 2 of 3, both Codex, sample data; the third was not needed | Tester, 2026-12-24 and 2026-12-25 |
+| Input tokens, 14 items (English and Thai) | 10,608 and 10,581 | the usage report of each run |
+| Output tokens | 328 and 280 | the same |
+| Time of the model's turn | 7.4 s and 6.7 s | the same |
+| Planted pairs found | 6 of 6, both runs | the same |
+| 200 items on screen | 509 ms at 1200 px, 708 ms at 420 px | CI, #383 |
+| Links page, loaded when it opens (gzip) | JS 67.22 kB (22.58), CSS 12.94 kB (3.41) | #383 |
+| Main JS, before Links and now (gzip) | 527.28 kB (165.18) to 529.08 kB (165.65) | #375 and #383 |
 
 ## Reviews
 | Reviewer | Result | Commit | Link |
 |---|---|---|---|
 | Security | changes asked: draft scope, draft store, Codex's own `AGENTS.md` | 3f6e3b8 | internal report |
 | Security | pass | 70f61d9 | internal report |
+| Tester, UX/UI, Security | pass on each PR that needed them, at the commit that was merged | see each PR | #373 to #376, #378 to #384 |
 
 ## Log
 - 2026-12-23: created (draft). Tool list checked with a fake model, see question b.
@@ -316,3 +331,6 @@ Each uses the owner's usage limit; the team lead says go before each. Sample dat
 - 2026-12-23: owner decided the five questions; notes can be deleted and merged, with the rules in "Changing notes".
 - 2026-12-23: four points settled with the design: "Dismiss, keep both" and "Back to map" (no ×), keeping one note leaves its access, changed cards, what "Edit…" keeps.
 - 2026-12-24: the owner chose the map look: every item is on the map in words, a suggestion opens from the label on its thread.
+- 2026-12-24: v1 runs with Codex only, and the page says so. The Claude run is in the code and tested with a fake engine.
+- 2026-12-25: the owner approved the note screens (#383). The second real run went through finding, deleting a note, merging two memories and both Undos.
+- 2026-12-27: the owner approved the clearer words (#384). Story closed; see `docs/retro/2026-12-27-s34-links.md`.

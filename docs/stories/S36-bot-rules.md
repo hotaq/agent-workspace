@@ -30,8 +30,8 @@ Memory is what a bot knows. A rule is what it must do every time.
 ## Decisions (Engineering Lead; reviewers may object)
 1. **A list of its own.** Rules live in `bots/rules.json`, by bot id (and `default`), under the same lock as the other bot stores. A new key in `bots.json` would make an older app refuse the whole file.
 2. **Every rule from a chat is asked first.** `rule_add` takes a text and opens one card with the whole rule. Nothing is saved until the owner presses Add rule. "Just this time" and Esc save nothing. There is no way to add a rule from a chat without the card, however clear the order is. The owner's own Add rule in settings needs no card.
-3. **The card shows what would be saved.** The owner reads the full text, whether it is their own words or the model's, and can edit it first. A piece out of a longer message can mean its opposite ("delete files" under "Never do this:"), so the card is the check.
-4. **A chat that received outside content asks only about the owner's own message** (the flag memory uses: file, web, command or MCP output; for `rule_add` also a note or a handoff record that was sent to the chat). There, the card opens only when the text equals the whole message the owner typed, apart from spaces at both ends, checked in Rust. Everything else is refused with no card, so that a file or a page can't put a question in front of the owner. A line in the chat says so in fixed words, without the refused text, and opens the rules in settings. This also holds for chats from before this story: a record that lists a sent note, or does not say, counts as outside content.
+3. **The card shows what would be saved.** The owner reads the full text, whether it is their own words or the model's, and can edit it first. A piece out of a longer message can mean its opposite ("delete files" under "Never do this:"), so the card is the check. The card says in fixed words that this is a rule, names the bot, and says that every new chat of it will be told the rule, so that it can't be taken for a question about the work at hand.
+4. **A chat that received outside content asks only about the owner's own message** (the flag memory uses: file, web, command or MCP output; for `rule_add` also a note or a handoff record that was sent to the chat). There, the card opens only when the text equals the whole message the owner typed, apart from spaces at both ends, checked in Rust. Everything else is refused with no card, so that a file or a page can't put a question in front of the owner. A line in the chat says so in fixed words, without the refused text, and opens the rules in settings. This also holds for chats from before this story: a record that lists a sent note or a move between engines, or does not say, counts as outside content. Known limit: the tool descriptions of the owner's MCP servers and memories without the tag do not set the flag; there the card is the check.
 5. **Replacing a rule always asks.** The model may name one rule of the same bot that the new one replaces. The card shows both, with Keep old, Keep both and Replace. The app itself does not detect contradictions: when the model names no rule, the card asks only about the new one, and it is added beside the old ones. In a chat with outside content (decision 4) a call that names an old rule is refused, also when its text is the owner's whole message.
 6. **Shown, saved and told are the same text.** The card and the line after it show the whole rule, never shortened or reworded, because it is the owner's check. After Add rule, the line has Undo.
 7. **Rust decides which bot.** The tool has no bot, chat or scope argument; the bot comes from the chat's own record, as in S33 (B1).
@@ -75,6 +75,7 @@ Memory is what a bot knows. A rule is what it must do every time.
 ### Replacing a rule
 - [ ] The named rule must be one of the same bot. The card shows both rules in full.
 - [ ] Replace checks that the old rule still has the same id and text. If not, nothing is saved and the card says why. The swap is one write, and works with 20 rules. Keep both follows the limit.
+- [ ] In a chat with outside content, a call that names an old rule opens no card and changes nothing, also when its text is the owner's whole message.
 - [ ] Undo of a replace puts the old rule back in the same write, if the new one is unchanged.
 
 ### What a chat is told
@@ -110,7 +111,7 @@ Memory is what a bot knows. A rule is what it must do every time.
 ## Tasks
 Everything stays behind one build switch, off, until PR 5.
 - [ ] PR 1, Rust: the store, what a chat is told, bot delete. CI + Tester + Security.
-- [ ] PR 2, Rust: `rule_add` for both engines, the card, the typed-message check for chats with outside content, Undo, commands. A call that names an old rule is refused. CI + Tester + Security.
+- [ ] PR 2, Rust: `rule_add` for both engines, the card, the typed-message check for chats with outside content, Undo, commands. A call that names an old rule is refused. Starts after #387 is merged. CI + Tester + Security.
 - [ ] PR 3, Rust: replacing a rule. CI + Tester + Security.
 - [ ] PR 4, web: the chat line and the cards. CI + Tester + UX/UI.
 - [ ] PR 5, web: settings, Default's rules, switch on, real-app check. CI + Tester + UX/UI + Security.
@@ -127,6 +128,7 @@ Everything stays behind one build switch, off, until PR 5.
 ## Reviews
 | Reviewer | Result | Commit | Link |
 |---|---|---|---|
+| Security | passed; its wording added in the next commit | a77ef38e | - |
 
 ## Log
 - 2026-12-27: created (draft) after the owner chose direction A with rules added at once on a clear order. No app code until Security has reviewed this story and Lead has merged it.

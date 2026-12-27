@@ -333,4 +333,4 @@ Each uses the owner's usage limit; the team lead says go before each. Sample dat
 - 2026-12-24: the owner chose the map look: every item is on the map in words, a suggestion opens from the label on its thread.
 - 2026-12-24: v1 runs with Codex only, and the page says so. The Claude run is in the code and tested with a fake engine.
 - 2026-12-25: the owner approved the note screens (#383). The second real run went through finding, deleting a note, merging two memories and both Undos.
-- 2026-12-27: the owner approved the clearer words (#384). Story closed; see `docs/retro/2026-12-27-s34-links.md`.
+- 2026-12-27: the owner approved the clearer words (#384) and waived the app check for that PR only, so those words were not tried in the real app. Story closed; see `docs/retro/2026-12-27-s34-links.md`.

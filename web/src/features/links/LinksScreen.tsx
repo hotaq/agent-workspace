@@ -131,9 +131,11 @@ export function LinksScreen({ api, shelf, bots, unsaved, onOpenNote, onOpenMemor
     apply: (link, ticket) => {
       const asked = shelf.note?.ask;
       write("links_note_apply", { ...at(link), ticket }, (kind, ref, why) => {
-        // something moved since the question: it is asked again, with what is there now, unless the question was left
+        // something moved since the question: it is asked again, with what is there now; a question that was left is not,
+        // and the card says why nothing happened
         if (kind === "links_confirm" && asked) {
           if (shelf.note?.confirm?.ticket === ticket) question(link, asked, true);
+          else set({ refused: { card: link.id, text: L.notes.moved } });
           return;
         }
         refuse(link, kind, ref, why);

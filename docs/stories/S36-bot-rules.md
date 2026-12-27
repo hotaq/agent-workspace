@@ -72,7 +72,7 @@ Memory is what a bot knows. A rule is what it must do every time.
 - [ ] Undo removes that rule only while it is unchanged, and works once. After a change it says why it did not.
 - [ ] `NoBot` and a bot that is being deleted get no rule tool result other than a refusal.
 - [ ] A chat's `rule_add` call does not itself mark the chat as having outside content.
-- [ ] The tool description tells the model to pass the owner's message unchanged when it is an order for every time. `memory_save` tells the model that such an order is a rule. Memory's own limits and cards stay as they are.
+- [ ] The tool description tells the model to call only when the owner asks for something every time, to pass the message unchanged only when it holds nothing but the rule and makes sense on its own, and otherwise to word the rule itself (which asks). This is a request to the model: Rust can't tell a one-line message that mixes a task with a rule. `memory_save` tells the model that such an order is a rule. Memory's own limits and cards stay as they are.
 - [ ] The S33 X1 test lists `rule_add` and checks that it writes `rules.json` only.
 - [ ] With the build switch off, both engines are offered exactly today's three tools, and Claude chats start as today.
 

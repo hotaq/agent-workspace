@@ -39,7 +39,7 @@ impl MemoryLink {
     /// says nothing (a chat from before the tools, or one whose record is gone or unreadable). Only a chat this build started with the
     /// tools has a flag, so only that one gets its tools again (fail closed: no flag, no tools and no saves)
     pub(crate) fn recorded(&self, thread: &str) -> Option<bool> {
-        self.index.get(thread).ok().flatten().and_then(|row| row.tainted)
+        self.index.get(thread).ok().flatten().and_then(|row| row.tainted_flag())
     }
 }
 

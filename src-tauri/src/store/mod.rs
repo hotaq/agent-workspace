@@ -76,7 +76,12 @@ pub struct Entry {
 impl Entry {
     /// S28: whether the chat starts with the memory tools tainted: a row that does not say is tainted
     pub fn is_tainted(&self) -> bool {
-        self.tainted != Some(false)
+        self.tainted_flag() != Some(false)
+    }
+
+    /// The flag as the record means it: a chat that was sent a note holds outside content, whatever an older row says
+    pub(crate) fn tainted_flag(&self) -> Option<bool> {
+        self.tainted.map(|t| t || self.note_ids().is_some_and(|ids| !ids.is_empty()))
     }
 
     /// S28: the chat's flag as it is when its row is first written

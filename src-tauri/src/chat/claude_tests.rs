@@ -4903,3 +4903,82 @@ fn s33_l1_a_refused_assign_file_replaces_no_chat() {
 
 #[path = "botdelete_tests.rs"]
 mod botdelete_tests;
+
+// ---- A note sent with a message is outside content for that chat (0 real calls: the fake CLI plays the model) ----
+
+/// A Claude text chat with the memory tools and one note that Default and the bot `Scribe` may read
+fn note_memory_setup(tag: &str) -> (FolderSetup, Arc<Fixture>, String) {
+    use crate::bots::{Bot, Bots};
+    use crate::vault::access::{Kind, Level, Mode, Rule};
+    let fx = Fixture::new();
+    let note = fx.vault.create("", "Pasta", &[], "how to cook pasta well").unwrap();
+    let steps = memory_save_steps("prefers tabs");
+    let t = FolderSetup::build_with(tag, serde_json::json!([]), Some(fx.clone()), Some(steps), true, true);
+    t.init_env.lock().unwrap().push(("FAKE_INIT_TOOLS", r#"["mcp__thoth__memory_read","mcp__thoth__memory_search","mcp__thoth__memory_save"]"#));
+    let bot = Bots::at(&t.data).add(&Bot { name: "Scribe".into(), role: "Writer".into(), color: 3, ..Bot::default_bot() }).unwrap().id;
+    for subject in ["agent:default".to_owned(), format!("agent:{bot}")] {
+        fx.access.lock().unwrap().rules.push(Rule { subject, kind: Kind::Note, target: note.id.clone(), mode: Mode::Read, level: Level::Relevant });
+    }
+    (t, fx, bot)
+}
+
+fn bot_text_chat(t: &FolderSetup, bot: &str) -> String {
+    let chat = t.chats.new_claude_chat(t.chats.epoch(), Some("claude-haiku-5-5")).unwrap().chat;
+    crate::bots::Bots::at(&t.data).bind(&chat, bot).unwrap();
+    t.chats.told_again(&chat);
+    t.chats.refresh_empty();
+    chat
+}
+
+/// `outside` of every memory the model saved for `bot`, oldest first
+fn bot_tags(t: &FolderSetup, bot: &str) -> Vec<bool> {
+    let saved = crate::memory::Memory::model_at(&t.data).with_bots(Arc::new(crate::bots::Bots::at(&t.data))).list(&crate::memory::Scope::Bot(bot.to_owned())).unwrap();
+    saved.notes.iter().map(|n| n.by.as_ref().unwrap().outside).collect()
+}
+
+#[test]
+fn a_claude_save_after_a_note_was_sent_is_tagged() {
+    let (t, _fx, bot) = note_memory_setup("note-tag");
+    let chat = bot_text_chat(&t, &bot);
+    let (answer, _) = memory_send(&t, &chat, "tell me about pasta");
+    assert!(answer.is_ok(), "{answer:?}");
+    assert!(!t.chats.index.get(&chat).unwrap().unwrap().note_ids().unwrap().is_empty(), "the note went out");
+    assert_eq!(bot_tags(&t, &bot), [true], "saved with the from-file/web tag");
+    assert_eq!(t.chats.index.get(&chat).unwrap().unwrap().tainted, Some(true), "the record says so");
+    t.chats.close();
+}
+
+#[test]
+fn a_claude_chat_that_is_sent_a_note_later_is_marked_from_then_on() {
+    let (t, _fx, bot) = note_memory_setup("note-later");
+    let chat = bot_text_chat(&t, &bot);
+    let (answer, _) = memory_send(&t, &chat, "go");
+    assert!(answer.is_ok(), "{answer:?}");
+    assert_eq!(bot_tags(&t, &bot), [false], "no note sent: as before");
+    assert_eq!(t.chats.index.get(&chat).unwrap().unwrap().tainted, Some(false));
+    let (answer, _) = memory_send(&t, &chat, "tell me about pasta");
+    assert!(answer.is_ok(), "{answer:?}");
+    assert_eq!(t.chats.index.get(&chat).unwrap().unwrap().tainted, Some(true));
+    t.chats.close();
+}
+
+#[test]
+fn a_saved_claude_chat_that_was_sent_a_note_opens_marked() {
+    let t = FolderSetup::with_memory_tools("note-reopen", serde_json::json!([]));
+    let since = t.chats.epoch();
+    // records as the app wrote them when a note did not count: flag clean, one with a sent note and one with none
+    let (sent, none) = ("77777777-7777-4777-8777-777777777777", "88888888-8888-4888-8888-888888888888");
+    for id in [sent, none] {
+        t.chats.index.put(crate::store::Entry::claude_folder(id, &t.folder).tracked().with_tainted(false)).unwrap();
+        write_folder_session(&t, id, "Saved");
+    }
+    t.chats.index.remember_notes(sent, &["n_0123456789abcdef0123456789abcdef".to_owned()]).unwrap();
+    for (id, marked) in [(sent, true), (none, false)] {
+        t.chats.open(id, since).unwrap();
+        let tools = t.chats.entry(id).unwrap().claude.as_ref().unwrap().memory().unwrap().clone();
+        assert_eq!(tools.tainted(), marked, "{id}");
+        // what a Codex chat reads when it is resumed
+        assert_eq!(t.chats.index.get(id).unwrap().unwrap().tainted_flag(), Some(marked), "{id}");
+    }
+    t.chats.close();
+}

@@ -4886,3 +4886,46 @@ fn i84_a_server_call_outside_a_default_chat_is_declined_with_no_card() {
         assert_eq!(events_named(&t, APPROVAL).len(), 2, "breaks {breaks}: the two file cards only");
     }
 }
+
+// ---- A note sent with a message is outside content for that chat: Codex ----
+
+#[test]
+fn a_codex_save_after_a_note_was_sent_is_tagged() {
+    let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));
+    let fx = Fixture::new();
+    let note = fx.vault.create("", "Memory script", &[], "a note about the memory script").unwrap();
+    fx.grant(&note.id);
+    let t = {
+        let (hub, folder, fx) = (hub.program(), folder.program(), fx.clone());
+        TestApp::build(move |data| {
+            std::fs::create_dir_all(data.join("project")).unwrap();
+            let ws = Workspace::for_tests(&folder, data);
+            crate::app_with(mock_builder(), Chats::with_workspace(&hub, data.join("chats"), Some(ws)).with_notes(fx).with_memory(Memory::at(data)).with_model_memory(Memory::model_at(data)))
+        })
+    };
+    let new = || t.call("chat_new", json!({ "folder": t.project() })).unwrap()["chat"].as_str().unwrap().to_owned();
+    // the fake plays its steps for exactly "memory script", which also finds the note
+    let save = |chat: &str, id: u64| {
+        folder.script(&json!([{ "id": id, "method": "item/tool/call", "params": { "arguments": { "text": format!("save {id}") }, "callId": format!("c{id}"),
+            "namespace": null, "threadId": "$THREAD", "tool": "memory_save", "turnId": "$TURN" } }]));
+        t.call("chat_send", json!({ "chat": chat, "text": "memory script" })).unwrap();
+    };
+    let tags = || {
+        let list = Memory::model_at(&t.data).list(&crate::memory::Scope::Folder(t.project())).unwrap().notes;
+        list.iter().map(|n| (n.text.clone(), n.by.as_ref().unwrap().outside)).collect::<Vec<_>>()
+    };
+    let chats = t.app.state::<Arc<Chats>>();
+    // no note fits: as before
+    let chat = new();
+    fx.access.lock().unwrap().chat_narrow.insert(chat.clone(), vec![]);
+    save(&chat, 700);
+    wait_for(&t.events, |e| e.iter().filter(|(n, _)| *n == DONE).count() == 1);
+    assert_eq!(tags(), [("save 700".to_owned(), false)]);
+    assert!(!chats.entry(&chat).unwrap().memory_chat().unwrap().tainted());
+    // the note goes in with the message: the save of that same turn is tagged, and the record says so
+    let chat = new();
+    save(&chat, 701);
+    wait_for(&t.events, |e| e.iter().filter(|(n, _)| *n == DONE).count() == 2);
+    assert_eq!(tags().last().unwrap(), &("save 701".to_owned(), true), "{:?}", tags());
+    assert!(chats.entry(&chat).unwrap().memory_chat().unwrap().tainted());
+}

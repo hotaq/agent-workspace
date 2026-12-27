@@ -1080,6 +1080,10 @@ impl Chats {
                     session.mark_saved();
                 }
                 self.index.remember_notes(chat, ids)?;
+                // S28: a note is outside content for the chat; marked before the message goes out
+                if !ids.is_empty() && let Some(m) = session.memory() {
+                    m.outside_content();
+                }
                 // past this point the CLI has the message: a later failure is an answer that failed, not a start
                 handed_over.set(true);
                 Ok(())

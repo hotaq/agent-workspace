@@ -791,3 +791,23 @@ fn a_session_of_a_later_segment_finds_its_chat_for_the_mark() {
     assert_eq!(i.set_tainted(EngineId::Claude, &id(5)), Ok(()));
     assert!(i.get(&id(1)).unwrap().unwrap().is_tainted());
 }
+
+#[test]
+fn what_a_row_says_about_outside_content_depends_on_its_note_record() {
+    let (id, folder) = ("01a23c62-33c1-7d61-99f5-000000000099", Path::new("/w"));
+    let clean = |row: Entry| row.with_tainted(false);
+    assert!(!clean(Entry::codex_text(id).tracked()).is_tainted());
+    assert!(!clean(Entry::codex_folder(id, folder).tracked()).is_tainted());
+    assert!(clean(Entry::codex_folder(id, folder)).is_tainted(), "older than the record: not known");
+    // a Claude folder chat is sent no notes: its rows read as before
+    assert!(!clean(Entry::claude_folder(id, folder)).is_tainted());
+    for row in [Entry::codex_text(id), Entry::claude_text(id), Entry::codex_folder(id, folder)] {
+        let mut row = clean(row.tracked());
+        row.sent_notes = Some(row.note_record(&BTreeSet::from(["n_0123456789abcdef0123456789abcdef".to_owned()])));
+        assert!(row.is_tainted(), "was sent a note");
+        row.sent_notes = Some(json!({ "ids": [], "sha256": "0" }));
+        assert!(row.is_tainted(), "a record that does not add up");
+    }
+    // no flag stays no flag: such a chat gets no memory tools again
+    assert_eq!(Entry::codex_folder(id, folder).tracked().tainted_flag(), None);
+}

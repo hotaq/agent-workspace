@@ -81,7 +81,12 @@ impl Entry {
 
     /// The flag as the record means it: a chat that was sent a note holds outside content, whatever an older row says
     pub(crate) fn tainted_flag(&self) -> Option<bool> {
-        self.tainted.map(|t| t || self.note_ids().is_some_and(|ids| !ids.is_empty()))
+        let noted = match self.note_ids() {
+            Some(ids) => !ids.is_empty(),
+            // what it was sent is not known: a record that does not add up, or a Codex folder chat with none
+            None => self.sent_notes.is_some() || (self.engine == EngineId::Codex && self.folder.is_some()),
+        };
+        self.tainted.map(|t| t || noted)
     }
 
     /// S28: the chat's flag as it is when its row is first written

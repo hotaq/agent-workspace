@@ -4966,19 +4966,32 @@ fn a_claude_chat_that_is_sent_a_note_later_is_marked_from_then_on() {
 fn a_saved_claude_chat_that_was_sent_a_note_opens_marked() {
     let t = FolderSetup::with_memory_tools("note-reopen", serde_json::json!([]));
     let since = t.chats.epoch();
-    // records as the app wrote them when a note did not count: flag clean, one with a sent note and one with none
-    let (sent, none) = ("77777777-7777-4777-8777-777777777777", "88888888-8888-4888-8888-888888888888");
-    for id in [sent, none] {
-        t.chats.index.put(crate::store::Entry::claude_folder(id, &t.folder).tracked().with_tainted(false)).unwrap();
-        write_folder_session(&t, id, "Saved");
+    // text chats as the app wrote them when a note did not count: flag clean, with a sent note, with none, with a record that does not add up
+    let (sent, none, broken) = ("77777777-7777-4777-8777-777777777777", "88888888-8888-4888-8888-888888888888", "99999999-9999-4999-8999-999999999999");
+    let session = concat!(
+        r#"{"type":"user","timestamp":"2026-12-07T10:00:00Z","message":{"role":"user","content":"Saved"}}"#, "\n",
+        r#"{"type":"assistant","timestamp":"2026-12-07T10:00:01Z","message":{"role":"assistant","model":"claude-haiku-5-5","content":[{"type":"text","text":"OK"}]}}"#, "\n",
+    );
+    for id in [sent, none, broken] {
+        let mut row = crate::store::Entry::claude_text(id).tracked().with_tainted(false);
+        if id == broken {
+            row.sent_notes = Some(serde_json::json!({ "ids": [], "sha256": "0" }));
+        }
+        t.chats.index.put(row).unwrap();
+        write_session(&t.data, id, session);
     }
-    t.chats.index.remember_notes(sent, &["n_0123456789abcdef0123456789abcdef".to_owned()]).unwrap();
-    for (id, marked) in [(sent, true), (none, false)] {
+    let note = ["n_0123456789abcdef0123456789abcdef".to_owned()];
+    t.chats.index.remember_notes(sent, &note).unwrap();
+    for (id, marked) in [(sent, true), (none, false), (broken, true)] {
         t.chats.open(id, since).unwrap();
         let tools = t.chats.entry(id).unwrap().claude.as_ref().unwrap().memory().unwrap().clone();
         assert_eq!(tools.tainted(), marked, "{id}");
-        // what a Codex chat reads when it is resumed
-        assert_eq!(t.chats.index.get(id).unwrap().unwrap().tainted_flag(), Some(marked), "{id}");
     }
+    // a Codex text chat reads the same record when it is resumed
+    let codex = "01a23c62-33c1-7d61-99f5-000000000077";
+    t.chats.index.put(crate::store::Entry::codex_text(codex).tracked().with_tainted(false)).unwrap();
+    assert_eq!(t.chats.index.get(codex).unwrap().unwrap().tainted_flag(), Some(false));
+    t.chats.index.remember_notes(codex, &note).unwrap();
+    assert_eq!(t.chats.index.get(codex).unwrap().unwrap().tainted_flag(), Some(true));
     t.chats.close();
 }

@@ -36,11 +36,11 @@ Memory is what a bot knows. A rule is what it must do every time.
 
    A line or a sentence out of a longer message is not enough: "delete files" under "Never do this:" would come out as its opposite.
 3. **Everything else is a question.** Text the model worded, or an order inside a longer message, opens one card. Nothing is saved until the owner accepts. "Just this time" and Esc save nothing.
-4. **No question from a chat that received outside content** (the flag memory uses: file, web, command or MCP output; for `rule_add` also a note or a handoff record that was sent to the chat). There, everything decision 2 does not allow is refused. A line in the chat says so and opens the rules in settings.
-5. **Replacing a rule always asks.** The model may name one rule of the same bot that the new one replaces; such a call is never added at once. The card shows both, with Keep old, Keep both and Replace. The app itself does not detect contradictions: when the model names no rule, the new one is added beside the old ones.
+4. **No question from a chat that received outside content** (the flag memory uses: file, web, command or MCP output; for `rule_add` also a note or a handoff record that was sent to the chat). There, everything decision 2 does not allow is refused. A line in the chat says so in fixed words, without the refused text, and opens the rules in settings. This also holds for chats from before this story: a record that lists a sent note, or does not say, counts as outside content.
+5. **Replacing a rule always asks.** The model may name one rule of the same bot that the new one replaces; such a call is never added at once. The card shows both, with Keep old, Keep both and Replace. The app itself does not detect contradictions: when the model names no rule, the new one is added beside the old ones. In a chat with outside content (decision 4) a call that names an old rule is refused, also when its text passes decision 2.
 6. **Shown, saved and told are the same text.** The line shows the whole rule, exactly as typed, never shortened or reworded, because it is the owner's check. Undo is in the line.
 7. **Rust decides which bot.** The tool has no bot, chat or scope argument; the bot comes from the chat's own record, as in S33 (B1).
-8. **Rules reach new chats only, on both engines.** A chat keeps what it was told at its start: Codex by its thread, Claude because `--resume` keeps the first text (S26 probe, P2). So a deleted or undone rule can also stay in chats that had it. The settings page says so. Older Codex chats without the memory tools, and every Codex chat from before this story, have no `rule_add`.
+8. **Rules are for new chats, on both engines.** A chat normally keeps what it was told at its start: Codex by its thread, Claude because `--resume` keeps the first text (S26 probe, P2). So a deleted or undone rule can also stay in chats that had it. Two exceptions: a chat that moves from Codex to Claude gets the current rules, and a Claude chat reopened after a compaction may (from the CLI's help, not tried). The settings page says that chats already started may keep the old rules. Older Codex chats without the memory tools, and every Codex chat from before this story, have no `rule_add`.
 9. **Default** gets rules only. Its other settings stay read-only.
 10. **Limits:** 20 rules a bot, 200 characters a rule, one line each, one `rule_add` a turn (a refused one counts).
 
@@ -91,11 +91,11 @@ Memory is what a bot knows. A rule is what it must do every time.
 ### Settings
 - [ ] Bot settings has a Rules section under Instructions: add, edit, delete with Undo in the row.
 - [ ] Default's settings page has the same section; the rest of that page stays as it is.
-- [ ] The section says that new chats start with these rules and that chats already started keep theirs.
+- [ ] The section says that new chats start with these rules and that chats already started may keep the old ones.
 - [ ] An open settings page and a rule added in a chat at the same time lose nothing.
 - [ ] Every state works by keyboard at 420 and 1200 px. "Rule added" is announced politely with the full rule and does not move focus.
 - [ ] A card takes focus only when the chat is scrolled to its end and the message box is empty, never while the owner types. Esc works only when focus is in the card, and in Edit it goes back to the question.
-- [ ] A rule field may turn a pasted line break into a space before saving, where the owner sees it. Rust still refuses one.
+- [ ] A rule field may turn a pasted line break into a space before saving, where the owner sees it. This is never done to a chat message before the check of decision 2. Rust still refuses one.
 - [ ] Screens follow the pictures the owner approves for this story.
 
 ### In the real app
@@ -134,4 +134,4 @@ Everything stays behind one build switch, off, until PR 5.
 
 ## Log
 - 2026-12-27: created (draft) after the owner chose direction A with rules added at once on a clear order. No app code until Security has reviewed this story and Lead has merged it.
-- 2026-12-27: review round 1 (Security, Dev). Added at once is now the whole message only, with a lasting phrase; replace and Undo are defined; rules reach new chats only on both engines (S26 probe P2; the S33 story says that a reopened Claude chat gets the current instructions, which that probe contradicts); replacing a rule got a PR of its own.
+- 2026-12-27: review round 1 (Security, Dev). Added at once is now the whole message only, with a lasting phrase; replace and Undo are defined; rules are for new chats on both engines (S26 probe P2; the S33 story says that a reopened Claude chat gets the current instructions, which that probe contradicts); replacing a rule got a PR of its own.

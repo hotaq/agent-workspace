@@ -87,11 +87,12 @@ pub fn plain(text: &str) -> String {
             }
             // invisible format characters (Unicode Cf and look-alikes): zero-width space/joiners, word joiner and invisible operators, the
             // byte-order mark, soft hyphen, combining grapheme joiner, Mongolian vowel separator, Hangul fillers, interlinear marks, the
-            // tag block (U+E0000..E007F, "ASCII smuggling": text a reader cannot see but a model reads) and the variation selectors above.
+            // tag block (U+E0000..E007F, "ASCII smuggling": text a reader cannot see but a model reads), the variation selectors above, and the
+            // unassigned characters Unicode shows nothing for (the rest of U+E0000..E0FFF, U+FFF0..FFF8).
             // The visible Cf signs (Arabic number signs, Kaithi number signs) stay
             '\u{00AD}' | '\u{034F}' | '\u{070F}' | '\u{115F}' | '\u{1160}' | '\u{180E}' | '\u{200B}'..='\u{200C}' | '\u{2060}'..='\u{206F}'
-            | '\u{2800}' | '\u{3164}' | '\u{FE00}'..='\u{FE0E}' | '\u{FEFF}' | '\u{FFA0}' | '\u{FFF9}'..='\u{FFFB}' | '\u{13430}'..='\u{1343F}'
-            | '\u{1BCA0}'..='\u{1BCA3}' | '\u{1D173}'..='\u{1D17A}' | '\u{E0000}'..='\u{E007F}' | '\u{E0100}'..='\u{E01EF}'
+            | '\u{2800}' | '\u{3164}' | '\u{FE00}'..='\u{FE0E}' | '\u{FEFF}' | '\u{FFA0}' | '\u{FFF0}'..='\u{FFFB}' | '\u{13430}'..='\u{1343F}'
+            | '\u{1BCA0}'..='\u{1BCA3}' | '\u{1D173}'..='\u{1D17A}' | '\u{E0000}'..='\u{E0FFF}'
             // invisible combining marks (Mn, not Cf): the Mongolian free variation selectors and the Khmer inherent vowels. Any two invisible
             // characters can carry a hidden bit each (Security I4)
             | '\u{17B4}' | '\u{17B5}' | '\u{180B}'..='\u{180D}' | '\u{180F}' => {}
@@ -142,7 +143,8 @@ impl Activity {
                 json!({"tool": tool, "ref": saved.reference, "id": saved.id, "scope": match saved.scope { crate::memory::Scope::All => "all", crate::memory::Scope::Bot(_) => "bot", crate::memory::Scope::Folder(_) => "folder" }, "text": plain(&saved.text), "outside": saved.outside}),
             ),
             ("memory_save", None) if done.proposal.is_some() => return None, // the All-chats card is its own row
-            ("memory_save", None) => ("declined", json!({"tool": tool, "error": done.result["error"], "message": done.result["message"]})),
+            ("rule_add", None) if !done.is_error => return None, // S36: the rule card is its own row
+            ("memory_save" | "rule_add", None) => ("declined", json!({"tool": tool, "error": done.result["error"], "message": done.result["message"]})),
             _ if done.is_error => return None,
             (_, None) => {
                 let count = done.result["results"].as_array().map_or(1, Vec::len);

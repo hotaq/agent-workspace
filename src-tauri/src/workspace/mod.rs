@@ -85,7 +85,7 @@ impl Workspace {
 
     fn memory_link(&self) -> Option<MemoryLink> {
         let stores = self.memory.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        stores.map(|(owner, model)| MemoryLink { owner, model, index: self.record.index() })
+        stores.map(|(owner, model)| MemoryLink { owner, model, index: self.record.index(), rules: self.bots.get().cloned() })
     }
 
     /// A workspace for other modules' tests: any real folder inside `root` (not `root` itself) is a work folder;
@@ -147,7 +147,10 @@ impl Workspace {
             Some(link) => link.index_text(Some(&folder), turns.who_cell().get()),
             None => notes(&folder),
         };
-        let params = thread_start_params(&folder, &crate::memory::after_bot(&turns.who_cell().instructions(), &text), link.is_some()); // S33
+        let mut params = thread_start_params(&folder, &crate::memory::after_bot(&turns.who_cell().instructions(), &text), link.is_some()); // S33
+        if link.as_ref().is_some_and(|l| l.rules_on()) {
+            params["dynamicTools"] = crate::memory::tools::dynamic_tools(true).into(); // S36
+        }
         let started = proc.request("thread/start", params, deadline)?;
         check_effective(&started, &folder)?;
         turns.set_thread_model(&started);

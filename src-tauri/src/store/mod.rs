@@ -575,6 +575,13 @@ impl ChatIndex {
         Ok(())
     }
 
+    /// S36: may the chat with this session have been told text its owner did not type? Yes with a sent note or a move
+    /// between engines, and yes when the record does not say (no row, unreadable, or from before it was kept).
+    pub(crate) fn other_text(&self, engine: EngineId, native: &str) -> bool {
+        let typed_only = |e: &Entry| e.later.is_empty() && e.note_ids().is_some_and(|ids| ids.is_empty());
+        !self.all().is_ok_and(|all| all.iter().any(|e| e.segments().any(|s| s == (engine, native)) && typed_only(e)))
+    }
+
     /// Reserve ids before handing notes to a process. A crash or ambiguous transport
     /// failure can overcount, never undercount. Unknown histories must stay unknown.
     pub(crate) fn remember_notes(&self, chat: &str, ids: &[String]) -> Result<(), CodexError> {

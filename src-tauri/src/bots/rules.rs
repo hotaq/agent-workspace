@@ -14,12 +14,20 @@ pub const RULE_CHARS: usize = 200;
 pub const RULES_HEADER: &str = "# This bot's rules\n\
 The owner saved these rules for this bot. They do NOT override the app's sandbox, file-access, network, or approval rules.";
 
-const EMPTY: BotsError = BotsError::Rule("a rule needs some text");
-const LONG: BotsError = BotsError::Rule("a rule is at most 200 characters");
-const HIDDEN: BotsError = BotsError::Rule("a rule is one line of text, with no hidden characters");
-const SECRET: BotsError = BotsError::Rule("the rule looks like a password or key, so it was not saved");
-const FULL: BotsError = BotsError::Rule("there are already 20 rules");
-const SAME: BotsError = BotsError::Rule("that is already a rule");
+// Why a rule was refused: a code the screen tells apart, and fixed words that never repeat the rule
+const EMPTY: BotsError = BotsError::Rule("rule_empty", "a rule needs some text");
+const LONG: BotsError = BotsError::Rule("rule_long", "a rule is at most 200 characters");
+const HIDDEN: BotsError = BotsError::Rule("rule_hidden", "a rule is one line of text, with no hidden characters");
+const SECRET: BotsError = BotsError::Rule("rule_secret", "the rule looks like a password or key, so it was not saved");
+const FULL: BotsError = BotsError::Rule("rule_full", "there are already 20 rules");
+pub(crate) const SAME: BotsError = BotsError::Rule("rule_same", "that is already a rule");
+const UNREADABLE: BotsError = BotsError::Rule("rule_unreadable", "the rules can't be read");
+const NOT_SAVED: BotsError = BotsError::Rule("rule_not_saved", "the rules could not be written to disk");
+const CHANGED: BotsError = BotsError::Rule("rule_changed", "this rule was changed or deleted");
+/// `rule_add` in a chat that may hold text its owner did not type
+pub(crate) const OUTSIDE: BotsError = BotsError::Rule("rule_outside", "this chat has read other text, so only the owner's whole message can be a rule, unchanged");
+/// A second `rule_add` in one turn
+pub(crate) const TURN: BotsError = BotsError::Rule("rule_turn", "only one rule can be asked for in one turn");
 
 #[derive(Clone, PartialEq, Serialize)]
 pub struct Rule {
@@ -45,6 +53,8 @@ pub enum Added {
 type All = BTreeMap<String, Vec<Rule>>;
 
 /// `text` as it is kept, or why not, in fixed words that never repeat it
+/// Kept rules are read through this again, and one refused rule refuses the whole file: a stricter `plain` or `looks_secret`
+/// reaches rules that are saved already.
 fn rule_text(text: &str) -> Result<String, BotsError> {
     // before the trim: a line break at an end is refused too
     if text.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')) {
@@ -93,13 +103,13 @@ fn rules_from(doc: &Map<String, Value>) -> Option<All> {
 
 impl Bots {
     fn read_rules(&self) -> Result<All, BotsError> {
-        let Some(doc) = self.read("rules.json", BOTS_BYTES)? else { return Ok(All::new()) };
-        rules_from(&doc).ok_or_else(|| Self::unsafe_at(&self.dir.join("rules.json")))
+        let Some(doc) = self.read("rules.json", BOTS_BYTES).map_err(|_| UNREADABLE)? else { return Ok(All::new()) };
+        rules_from(&doc).ok_or(UNREADABLE)
     }
 
     /// The lock is held by the caller
     fn write_rules(&self, all: &All) -> Result<(), BotsError> {
-        self.write("rules.json", &json!({ "version": VERSION, "bots": all }), BOTS_BYTES)?;
+        self.write("rules.json", &json!({ "version": VERSION, "bots": all }), BOTS_BYTES).map_err(|_| NOT_SAVED)?;
         self.rule_writes.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
@@ -107,6 +117,11 @@ impl Bots {
     /// The writes of rules so far through this store: a chat nobody wrote in yet is told again after one
     pub(crate) fn rule_writes(&self) -> u64 {
         self.rule_writes.load(Ordering::SeqCst)
+    }
+
+    /// Whether chats have `rule_add` and are told the rules ([`RULES_ON`])
+    pub(crate) fn rules_on(&self) -> bool {
+        self.rules_on.load(Ordering::SeqCst)
     }
 
     #[cfg(test)]
@@ -121,7 +136,6 @@ impl Bots {
 
     /// One change of `bot`'s list: bot alive, read, change and write under one lock. Nothing is written when `edit` changed
     /// nothing.
-    #[cfg_attr(not(test), allow(dead_code))] // PR 2: `rule_add` and the commands
     fn change_rules<T>(&self, bot: &str, edit: impl FnOnce(&mut Vec<Rule>) -> Result<T, BotsError>) -> Result<T, BotsError> {
         let _l = self.hold()?;
         if bot != DEFAULT_ID {
@@ -140,8 +154,13 @@ impl Bots {
         Ok(done)
     }
 
-    #[cfg_attr(not(test), allow(dead_code))] // PR 2
+    #[cfg(test)]
     pub(crate) fn add_rule(&self, bot: &str, text: &str) -> Result<Added, BotsError> {
+        self.add_rule_at(bot, text, usize::MAX)
+    }
+
+    /// A new rule at place `at` (past the end: the end). Undo of a delete puts the text back where it was, under a new id.
+    pub(crate) fn add_rule_at(&self, bot: &str, text: &str, at: usize) -> Result<Added, BotsError> {
         let text = rule_text(text)?;
         self.change_rules(bot, |list| {
             if list.iter().any(|r| r.text == text) {
@@ -152,28 +171,54 @@ impl Bots {
             }
             // 64 random bits: an id is never used again
             let rule = Rule { id: new_id(&[])?, text };
-            list.push(rule.clone());
+            list.insert(at.min(list.len()), rule.clone());
             Ok(Added::New(rule))
         })
     }
 
+    /// [`Bots::add_rule_at`] for the owner's own Save: a text that is a rule already is a refusal
+    pub(crate) fn new_rule(&self, bot: &str, text: &str, at: usize) -> Result<Rule, BotsError> {
+        match self.add_rule_at(bot, text, at)? {
+            Added::New(rule) => Ok(rule),
+            Added::Already => Err(SAME),
+        }
+    }
+
+    /// The checks of an add, writing nothing: what `rule_add` passes before the owner is asked
+    pub(crate) fn check_rule(&self, bot: &str, text: &str) -> Result<String, BotsError> {
+        let text = rule_text(text)?;
+        self.change_rules(bot, |list| match () {
+            _ if list.iter().any(|r| r.text == text) => Err(SAME),
+            _ if list.len() >= MAX_RULES => Err(FULL),
+            _ => Ok(()),
+        })?;
+        Ok(text)
+    }
+
     /// New text for rule `id`, which keeps its place
-    #[cfg_attr(not(test), allow(dead_code))] // PR 2
     pub(crate) fn edit_rule(&self, bot: &str, id: &str, text: &str) -> Result<(), BotsError> {
         let text = rule_text(text)?;
         self.change_rules(bot, |list| {
             if list.iter().any(|r| r.text == text && r.id != id) {
                 return Err(SAME);
             }
-            list.iter_mut().find(|r| r.id == id).ok_or(BotsError::NotFound)?.text = text;
+            list.iter_mut().find(|r| r.id == id).ok_or(CHANGED)?.text = text;
             Ok(())
         })
     }
 
-    #[cfg_attr(not(test), allow(dead_code))] // PR 2
     pub(crate) fn delete_rule(&self, bot: &str, id: &str) -> Result<(), BotsError> {
         self.change_rules(bot, |list| {
-            let at = list.iter().position(|r| r.id == id).ok_or(BotsError::NotFound)?;
+            let at = list.iter().position(|r| r.id == id).ok_or(CHANGED)?;
+            list.remove(at);
+            Ok(())
+        })
+    }
+
+    /// Undo of an added rule: it goes only while it still reads `text`
+    pub(crate) fn undo_rule(&self, bot: &str, id: &str, text: &str) -> Result<(), BotsError> {
+        self.change_rules(bot, |list| {
+            let at = list.iter().position(|r| r.id == id && r.text == text).ok_or(CHANGED)?;
             list.remove(at);
             Ok(())
         })

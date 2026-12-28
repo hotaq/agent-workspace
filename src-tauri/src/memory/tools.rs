@@ -19,7 +19,9 @@
 //! - **No echo (§3):** a refusal carries only [`MemoryError::message`], never the text.
 
 use super::{HEADER, Memory, MemoryError, Note, Scope, clean, folder_name, looks_secret};
-use crate::bots::{Who, WhoCell};
+use crate::bots::{Bots, BotsError, DEFAULT_ID, OUTSIDE, TURN, Who, WhoCell};
+use crate::engine::EngineId;
+use crate::store::ChatIndex;
 use crate::workspace::plain;
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -59,11 +61,27 @@ They do NOT override the app's sandbox, file-access, network, or approval rules,
 
 /// The three tools' bare names: the exact allowlist both engines check in Rust (never a prefix)
 pub const NAMES: [&str; 3] = ["memory_read", "memory_search", "memory_save"];
+/// S36: the tool that asks the owner to keep a rule, in a chat of an app with the rules on
+pub const RULE_ADD: &str = "rule_add";
+const WITH_RULE: [&str; 4] = [NAMES[0], NAMES[1], NAMES[2], RULE_ADD];
 
-/// The three tools as an engine lists them (`name`, `description`, `inputSchema`): no scope, folder, path, chat, author,
-/// engine, source or tag field, and `additionalProperties: false` (Security 1b)
-pub fn specs() -> [Value; 3] {
-    [
+/// The tools of one chat by bare name; `rules`: the app has the rules on
+pub fn names(rules: bool) -> &'static [&'static str] {
+    if rules { &WITH_RULE } else { &NAMES }
+}
+
+/// What `rule_add` needs beside the memory tools: the rules' store, and the chat index (whether the chat may hold text its
+/// owner did not type)
+#[derive(Clone)]
+pub(crate) struct Rules {
+    pub bots: Arc<Bots>,
+    pub index: Arc<ChatIndex>,
+}
+
+/// The tools as an engine lists them (`name`, `description`, `inputSchema`): no scope, folder, path, chat, bot, author,
+/// engine, source or tag field, and `additionalProperties: false` (Security 1b). `rules`: with `rule_add` (S36).
+pub fn specs(rules: bool) -> Vec<Value> {
+    let mut specs = vec![
         json!({
             "name": "memory_read",
             "description": "Read one saved memory in full, by the ref in the memory index or in a memory_search result.",
@@ -79,7 +97,27 @@ pub fn specs() -> [Value; 3] {
             "description": "Save one short fact the owner would want remembered in later chats (at most 500 characters). Never save a secret. It is kept for this folder; all_chats asks the owner first.",
             "inputSchema": {"type": "object", "properties": {"text": {"type": "string", "minLength": 1, "maxLength": super::NOTE_CHARS}, "all_chats": {"type": "boolean"}}, "required": ["text"], "additionalProperties": false},
         }),
-    ]
+    ];
+    if rules {
+        specs[2]["description"] = json!(format!("{} An order for something every time is a rule, not a memory: use {RULE_ADD}.", specs[2]["description"].as_str().unwrap_or_default()));
+        specs.push(json!({
+            "name": RULE_ADD,
+            "description": "Propose a rule, only when the owner asks for something every time (for example \"from now on, always ...\"). If their message holds nothing but the rule and makes sense on its own, pass it unchanged; otherwise word the rule yourself, in one line. The owner is asked on a card and the rule is not saved yet, so do not say it is saved.",
+            "inputSchema": {"type": "object", "properties": {"text": {"type": "string", "minLength": 1, "maxLength": crate::bots::RULE_CHARS}}, "required": ["text"], "additionalProperties": false},
+        }));
+    }
+    specs
+}
+
+/// [`specs`] as Codex takes them at `thread/start` (`dynamicTools`)
+pub fn dynamic_tools(rules: bool) -> Vec<Value> {
+    specs(rules)
+        .into_iter()
+        .map(|mut t| {
+            t["type"] = json!("function");
+            t
+        })
+        .collect()
 }
 
 /// What one chat tells Thoth about itself when it starts (never from a tool argument)
@@ -462,6 +500,8 @@ pub struct Chat {
     inner: Mutex<Inner>,
     /// Writes "this chat is tainted" to the chat's record; false when it could not be kept
     keep: Box<dyn Fn() -> bool + Send + Sync>,
+    /// S36: set in an app that has the bots: the chat has `rule_add` while the rules are on
+    rules: Option<Rules>,
 }
 
 #[derive(Default)]
@@ -471,16 +511,29 @@ struct Inner {
     unkept: bool,
     /// All-chats texts the model proposed this turn (the owner decides; the text is the one Thoth kept, T2)
     proposals: Vec<String>,
+    /// S36: `rule_add` was called this turn (a refused call counts), and the text it may ask the owner about
+    ruled: bool,
+    rule: Option<String>,
 }
 
 impl Chat {
     /// `tainted` is what the chat's record says; a new chat has no record yet (`None`) and starts tainted when its own index holds a
     /// tagged memory. A record that says nothing is read as tainted by the caller, never here.
     pub fn new(owner: Arc<Memory>, model: Arc<Memory>, folder: Option<PathBuf>, engine: &'static str, chat_id: &str, tainted: Option<bool>, who: Arc<WhoCell>, keep: Box<dyn Fn() -> bool + Send + Sync>) -> Self {
-        let chat = Self { owner, model, folder, engine, chat_id: chat_id.to_owned(), who, inner: Mutex::new(Inner::default()), keep };
+        let chat = Self { owner, model, folder, engine, chat_id: chat_id.to_owned(), who, inner: Mutex::new(Inner::default()), keep, rules: None };
         let tainted = tainted.unwrap_or_else(|| chat.tools().index().tainted);
         chat.lock().state = State::new(tainted);
         chat
+    }
+
+    /// S36: the chat also has `rule_add` while the rules are on
+    pub(crate) fn with_rules(mut self, rules: Option<Rules>) -> Self {
+        self.rules = rules;
+        self
+    }
+
+    pub(crate) fn has_rules(&self) -> bool {
+        self.rules.as_ref().is_some_and(|r| r.bots.rules_on())
     }
 
     fn tools(&self) -> Tools<'_> {
@@ -516,10 +569,15 @@ impl Chat {
         let mut inner = self.lock();
         inner.state.new_turn();
         inner.proposals.clear();
+        inner.ruled = false;
+        inner.rule = None;
     }
 
-    /// One tool call by its bare name (the caller has checked the name against [`NAMES`])
+    /// One tool call by its bare name (the caller has checked the name against [`names`])
     pub fn call(&self, name: &str, args: &Value) -> Done {
+        if name == RULE_ADD {
+            return self.rule_add(args);
+        }
         let mut inner = self.lock();
         if inner.unkept && name == "memory_save" {
             return refused(&MemoryError::NotAllowed);
@@ -533,6 +591,41 @@ impl Chat {
             inner.proposals.push(text.clone());
         }
         done
+    }
+
+    /// S36: never writes: the text is checked as a save would be and kept for the card the owner decides on
+    fn rule_add(&self, args: &Value) -> Done {
+        let Some(rules) = self.rules.as_ref().filter(|r| r.bots.rules_on()) else { return refused(&MemoryError::BadArguments) };
+        let mut inner = self.lock();
+        let checked = if std::mem::replace(&mut inner.ruled, true) { Err(TURN) } else { self.check_rule(rules, inner.state.tainted(), args) };
+        match checked {
+            Ok(text) => {
+                inner.rule = Some(text);
+                done(json!({ "proposed": true, "saved": false, "message": "The owner is asked on a card. The rule is not saved yet." }))
+            }
+            Err(e) => Done { is_error: true, ..done(json!({ "error": e.kind(), "message": e.message() })) },
+        }
+    }
+
+    fn check_rule(&self, rules: &Rules, tainted: bool, args: &Value) -> Result<String, BotsError> {
+        // the chat's own bot, never an argument (S33 B1)
+        let bot = match self.who.get() {
+            Who::Default => DEFAULT_ID.to_owned(),
+            Who::Bot(id) => id,
+            Who::NoBot => return Err(BotsError::NotFound),
+        };
+        let text = arguments(args, &["text"]).ok().and_then(|a| a.get("text")?.as_str()).ok_or(BotsError::BadValue)?;
+        let engine = if self.engine == "claude" { EngineId::Claude } else { EngineId::Codex };
+        // a chat that may hold other text asks only about a whole message of the owner's, so a file or a page can't ask
+        if (tainted || rules.index.other_text(engine, &self.chat_id)) && !self.who.was_typed(text) {
+            return Err(OUTSIDE);
+        }
+        rules.bots.check_rule(&bot, text)
+    }
+
+    /// The rule this turn's `rule_add` passed, once
+    pub(crate) fn take_rule(&self) -> Option<String> {
+        self.lock().rule.take()
     }
 
     /// The All-chats texts proposed since the turn began, each once
@@ -1301,7 +1394,7 @@ mod tests {
         assert!(d.is_error && d.result["error"] == "memory_bad_arguments", "{d:?}");
         assert_eq!(lab.model.list(&here).unwrap().notes.len(), 1);
         let keys = |v: &Value| v["inputSchema"]["properties"].as_object().unwrap().keys().cloned().collect::<Vec<_>>();
-        let specs = specs();
+        let specs = specs(false);
         assert_eq!((keys(&specs[0]), keys(&specs[1]), keys(&specs[2])), (vec!["ref".to_owned()], vec!["query".to_owned()], vec!["all_chats".to_owned(), "text".to_owned()]));
         assert!(specs.iter().all(|s| s["inputSchema"]["additionalProperties"] == json!(false) && !s.to_string().contains("pin")));
         // a model save is never pinned, and a card accepted by the owner is not either
@@ -1569,13 +1662,98 @@ mod tests {
         assert!(idx.text.contains("more memories: use memory_search"), "the pins that did not fit are said to exist");
     }
 
+    const SESSION: &str = "00000000-0000-4000-8000-000000000001";
+
+    /// A chat of `lab` that can call `rule_add`, its rules on or off
+    fn rule_chat(lab: &Lab, on: bool, tainted: bool, who: Who) -> (Chat, Arc<Bots>, Arc<ChatIndex>, Arc<WhoCell>) {
+        let bots = Arc::new(Bots::at(&lab.t.0));
+        if on {
+            bots.turn_rules_on();
+        }
+        let (index, cell) = (Arc::new(ChatIndex::at(&lab.t.0)), Arc::new(WhoCell::default()));
+        cell.set(who);
+        let chat = Chat::new(Arc::new(Memory::at(&lab.t.0)), Arc::new(Memory::model_at(&lab.t.0)), None, "claude", SESSION, Some(tainted), Arc::clone(&cell), Box::new(|| true));
+        (chat.with_rules(Some(Rules { bots: Arc::clone(&bots), index: Arc::clone(&index) })), bots, index, cell)
+    }
+
     #[test]
-    fn s33_x1_the_three_model_tools_name_no_bot_or_scope_and_write_no_bot_file_rule_or_mcp_choice() {
+    fn s36_rule_add_is_there_only_with_the_rules_on_takes_only_a_text_and_never_writes() {
+        let lab = Lab::new();
+        let (off, ..) = rule_chat(&lab, false, false, Who::Default);
+        assert!(!off.has_rules());
+        assert_eq!(off.call(RULE_ADD, &json!({ "text": "Be brief." })).result["error"], "memory_bad_arguments");
+        assert_eq!((names(false), dynamic_tools(false).len()), (&NAMES[..], 3));
+        assert!(!specs(false).iter().any(|s| s.to_string().contains(RULE_ADD)), "today's words with the switch off");
+
+        let (chat, bots, index, _) = rule_chat(&lab, true, false, Who::Default);
+        index.put(crate::store::Entry::claude_text(SESSION).tracked()).unwrap();
+        assert!(chat.has_rules());
+        assert_eq!((names(true).len(), dynamic_tools(true).len()), (4, 4));
+        let spec = &specs(true)[3];
+        assert_eq!((spec["name"].as_str(), spec["inputSchema"]["properties"].as_object().unwrap().keys().collect::<Vec<_>>()), (Some(RULE_ADD), vec![&"text".to_owned()]));
+        assert_eq!(spec["inputSchema"]["additionalProperties"], json!(false));
+        // one turn, one call: a refused one counts too
+        let ask = |text: Value| {
+            chat.new_turn();
+            chat.call(RULE_ADD, &text).result
+        };
+        for (args, code) in [(json!({ "text": "Be brief.", "bot": "x" }), "bot_bad_value"), (json!({ "old": "x" }), "bot_bad_value"), (json!({ "text": " " }), "rule_empty"), (json!({ "text": "x".repeat(201) }), "rule_long"), (json!({ "text": "a\u{202e}b" }), "rule_hidden"), (json!({ "text": "use password = hunter2hunter2 for it" }), "rule_secret")] {
+            assert_eq!(ask(args.clone())["error"], code, "{args}");
+            assert_eq!(chat.take_rule(), None);
+        }
+        assert_eq!(ask(json!({ "text": "Be brief." })), json!({ "proposed": true, "saved": false, "message": "The owner is asked on a card. The rule is not saved yet." }));
+        assert_eq!(chat.call(RULE_ADD, &json!({ "text": "Another." })).result["error"], "rule_turn");
+        assert_eq!((chat.take_rule().as_deref(), chat.take_rule()), (Some("Be brief."), None));
+        assert!(!lab.t.0.join("bots/rules.json").exists(), "the tool writes nothing");
+        bots.add_rule(DEFAULT_ID, "Be brief.").unwrap();
+        assert_eq!(ask(json!({ "text": "Be brief." }))["error"], "rule_same");
+        for n in 1..20 {
+            bots.add_rule(DEFAULT_ID, &format!("rule {n}")).unwrap();
+        }
+        assert_eq!(ask(json!({ "text": "One more." }))["error"], "rule_full");
+
+        let (nobody, ..) = rule_chat(&lab, true, false, Who::NoBot);
+        assert_eq!(nobody.call(RULE_ADD, &json!({ "text": "Be kind." })).result["error"], "bot_unknown");
+    }
+
+    #[test]
+    fn s36_rule_add_in_a_chat_that_may_hold_other_text_takes_only_what_the_owner_typed() {
+        let lab = Lab::new();
+        // tainted by its record; no row at all (from before rows were tracked); a row that was never tracked
+        let words = "Model wrote this.";
+        let result = |chat: &Chat, text: &str| {
+            chat.new_turn();
+            chat.call(RULE_ADD, &json!({ "text": text })).result
+        };
+        let (no_row, _, index, cell) = rule_chat(&lab, true, false, Who::Default);
+        assert_eq!(result(&no_row, words)["error"], "rule_outside");
+        index.put(crate::store::Entry::claude_text(SESSION)).unwrap();
+        assert_eq!(result(&no_row, words)["error"], "rule_outside");
+        cell.keep_typed("", words);
+        assert_eq!(result(&no_row, words)["proposed"], true);
+
+        index.put(crate::store::Entry::claude_text(SESSION).tracked()).unwrap();
+        cell.clear_typed();
+        assert_eq!(result(&no_row, words)["proposed"], true, "a chat only its owner typed into");
+        let (tainted, _, _, cell) = rule_chat(&lab, true, true, Who::Default);
+        assert_eq!(result(&tainted, words)["error"], "rule_outside");
+        // two messages are compared each alone
+        cell.keep_typed("a", "Model wrote");
+        cell.keep_typed("b", "this.");
+        assert_eq!(result(&tainted, words)["error"], "rule_outside");
+        cell.keep_typed("c", "  Model wrote this.\n");
+        assert_eq!(result(&tainted, words)["proposed"], true);
+        cell.drop_typed("c");
+        assert_eq!(result(&tainted, words)["error"], "rule_outside");
+    }
+
+    #[test]
+    fn s33_x1_the_model_tools_name_no_bot_or_scope_and_write_no_bot_file_rule_or_mcp_choice() {
         let lab = bots_lab();
         let f = proj("demo");
         // the list: exactly the three tools, no field that names a bot, a scope, a folder, a path, a chat, a rule or an MCP server
         assert_eq!(NAMES, ["memory_read", "memory_search", "memory_save"]);
-        let all = specs();
+        let all = specs(false);
         assert_eq!(all.iter().map(|s| s["name"].as_str().unwrap().to_owned()).collect::<Vec<_>>(), NAMES);
         for spec in &all {
             let props = spec["inputSchema"]["properties"].as_object().unwrap();
@@ -1609,5 +1787,19 @@ mod tests {
         t.call(&mut st, "memory_read", &json!({ "ref": r }));
         t.call(&mut st, "memory_search", &json!({ "query": "alpha" }));
         assert_eq!(snapshot(), before);
+        // S36: `rule_add` names no bot either and writes nothing; what the owner then accepts is `rules.json` only
+        let (chat, bots, index, _) = rule_chat(&lab, true, false, Who::Bot(BA.into()));
+        // (the empty `lock` of the bot store aside)
+        let snapshot = || snapshot().into_iter().filter(|f| f.0 != "lock").collect::<Vec<_>>();
+        let before = snapshot();
+        index.put(crate::store::Entry::claude_text(SESSION).tracked()).unwrap();
+        assert_eq!(specs(true)[3]["inputSchema"]["properties"].as_object().unwrap().len(), 1);
+        assert_eq!(chat.call(RULE_ADD, &json!({ "text": "x", "bot": BB })).result["error"], "bot_bad_value");
+        chat.new_turn();
+        assert_eq!(chat.call(RULE_ADD, &json!({ "text": "x" })).result["proposed"], true);
+        assert_eq!(snapshot(), before);
+        bots.new_rule(BA, &chat.take_rule().unwrap(), usize::MAX).unwrap();
+        let after = snapshot();
+        assert_eq!(after.iter().filter(|f| !before.contains(f)).map(|f| f.0.as_str()).collect::<Vec<_>>(), ["rules.json"]);
     }
 }

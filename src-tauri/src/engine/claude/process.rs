@@ -352,6 +352,9 @@ impl Transport {
     /// S28: this chat has the three memory tools; Rust runs them in the `tools/call` handler, and the decoder holds the CLI to them
     pub(super) fn with_memory(mut self, chat: Arc<crate::memory::tools::Chat>) -> Self {
         self.decoder.set_memory();
+        if chat.has_rules() {
+            self.decoder.set_rules(); // S36
+        }
         self.memory = Some(chat);
         self
     }
@@ -761,7 +764,7 @@ impl Transport {
         let denied = |reason: &str| Ok(super::protocol::tool_denied(id, reason, false));
         // S28: one of the three memory tools of `thoth`: allowed here with no card (the exact names, never a prefix); the call itself
         // runs in Rust only against this allow. Any other tool of `thoth` goes on to the commands gate below
-        if let Some(bare) = mcp::memory_bare(tool).filter(|_| self.memory.is_some()) {
+        if let Some(bare) = mcp::memory_bare(tool, self.memory.as_ref().is_some_and(|c| c.has_rules())).filter(|_| self.memory.is_some()) {
             let Some(use_id) = use_id.filter(|u| mcp::valid_use_id(u)) else {
                 return denied(mcp::DENY_REQUEST);
             };
@@ -925,7 +928,7 @@ impl Transport {
             }
             return mcp_refused(request_id, "no such server");
         }
-        let (id, call, use_id) = match mcp::step_with(message, outer_use_id, self.commands.is_some(), self.memory.is_some()) {
+        let (id, call, use_id) = match mcp::step_with(message, outer_use_id, self.commands.is_some(), self.memory.is_some(), self.memory.as_ref().is_some_and(|c| c.has_rules())) {
             mcp::Step::Reply(reply) => return mcp_response(request_id, &reply),
             mcp::Step::Call { id, call, use_id } => (id, call, use_id),
             // S28: a memory tool runs here, in Rust, only on the allow the request left, and its row goes out before the result does

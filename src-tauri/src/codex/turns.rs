@@ -76,6 +76,8 @@ pub(super) struct TurnState {
     /// Steers Codex has shown, by client id (ids are unique in the app's life, see [`steer_client_id`], so this is
     /// never cleared): how many agent messages of the turn had text before it
     pub(super) shown: HashMap<String, usize>,
+    /// S36: the running turn's steers Codex has not shown yet, by client id: a text counts as typed only once shown
+    pub(super) steering: HashMap<String, String>,
     /// The highest label begun so far
     pub(super) last_label: u64,
     /// A Stop for a label that had not begun yet (it came in before its send): that turn begins stopped
@@ -171,6 +173,7 @@ impl Turns {
         // a Stop for this turn came in before it began: it begins stopped and nothing is sent
         t.stop_asked = label != 0 && label <= t.stop_upto;
         t.ending = false;
+        self.who.clear_typed(); // S36: the owner's messages of one turn only
         t.deadline = Some(Instant::now() + timeout);
         Ok(TurnGuard { turns: self.clone(), number: t.count })
     }
@@ -425,6 +428,8 @@ impl Drop for TurnGuard {
             t.stop_asked = false;
             t.ending = false;
             t.deadline = None;
+            t.steering.clear();
+            self.turns.who.clear_typed();
         }
         self.turns.changed.notify_all();
     }

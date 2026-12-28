@@ -188,7 +188,9 @@ impl Chats {
         // S28: with both stores the chats have the three memory tools; a chat that held outside content is written to its record by session id
         if let Some((owner, model)) = self.memory_stores() {
             let index = Arc::clone(&self.index);
+            let rules = self.bots.clone().map(|bots| crate::memory::tools::Rules { bots, index: Arc::clone(&self.index) });
             engine.set_memory(crate::engine::claude::MemoryLink {
+                rules,
                 owner,
                 model,
                 keep: Arc::new(move |native| index.set_tainted(EngineId::Claude, native).is_ok()),
@@ -912,6 +914,8 @@ impl Chats {
                 drop(app.emit(DONE, DonePayload { chat: chat.into(), turn, text: a.text.clone(), parts: a.parts.clone() }));
                 self.keep_claude_turn(chat, entry, text, &a);
                 self.offer(entry, expiries, chat, turn, notes, tools.is_some(), |s| drop(app.emit(SUGGESTION, s)));
+                let rule = tools.as_ref().and_then(|t| t.take_rule()); // S36
+                self.offer_rule(entry, expiries, chat, turn, rule, |s| drop(app.emit(SUGGESTION, s)));
                 Ok(a)
             }
             Err(payload) => {
@@ -1067,7 +1071,7 @@ impl Chats {
                         }
                         None => {
                             let row = match session.folder() {
-                                Some(folder) => crate::store::Entry::claude_folder(chat, folder),
+                                Some(folder) => crate::store::Entry::claude_folder(chat, folder).tracked(),
                                 None => crate::store::Entry::claude_text(chat).tracked(),
                             };
                             self.index.put(match session.memory() {

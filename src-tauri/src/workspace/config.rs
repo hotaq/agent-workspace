@@ -336,10 +336,7 @@ pub(super) fn thread_start_params(folder: &Path, notes: &str, tools: bool) -> Va
     });
     if tools {
         // the three tools as Codex's `dynamicTools` lists them (`type: function`, probed on 0.169.0 in a folder process: docs/probes/S28-memory-tools.md)
-        p["dynamicTools"] = crate::memory::tools::specs().into_iter().map(|mut t| {
-            t["type"] = json!("function");
-            t
-        }).collect();
+        p["dynamicTools"] = crate::memory::tools::dynamic_tools(false).into();
     }
     p
 }

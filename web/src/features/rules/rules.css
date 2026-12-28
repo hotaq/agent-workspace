@@ -1,0 +1,40 @@
+/* S36: a bot's rules. The chat line is the memory line (.mem-step) and its card the flat question (.ask-line); the section
+   takes the Memory page's rows and panel. This file adds only what differs. Tokens only. */
+.step.rule-line { margin-top: var(--s4); margin-bottom: var(--s2); }
+.rule-line .sum { flex-wrap: wrap; gap: 0 var(--s2); }
+.rule-line .tgt.say { flex: 1 1 0; min-width: 0; overflow-wrap: anywhere; }
+.step.rule-line .verb.wrap { flex: 1 1 0; }
+.rule-line .meta { margin-left: auto; }
+.rule-line .warn { order: 3; flex-basis: 100%; padding-left: calc(var(--icon) + var(--s2)); font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--ink-2); white-space: normal; }
+.rule-line .mini:disabled { opacity: .5; }
+
+/* old and new, one under the other */
+.step.rule-line .tgt.two { display: grid; grid-template-columns: max-content 1fr; gap: var(--s1) var(--s2); order: 2; flex-basis: 100%; padding: var(--s1) 0 var(--s1) calc(var(--icon) + var(--s2)); }
+.rule-line .two i { font-style: normal; color: var(--ink-2); }
+
+.rule-box { order: 2; flex-basis: 100%; margin: var(--s1) 0 var(--s2); padding-left: calc(var(--icon) + var(--s2)); }
+.rule-box .field { display: block; width: 100%; padding: var(--s2) var(--s3); border: 0; border-radius: var(--r-action); background: var(--sel); color: var(--ink); box-shadow: inset 0 0 0 1px var(--field-focus); font: var(--w-regular) var(--text-ui) / 1.5 var(--font-ui); resize: none; outline: none; field-sizing: content; }
+.rule-box .field[aria-invalid="true"] { box-shadow: inset 0 0 0 1px var(--err); }
+
+/* these two cards end in one row: the note, then the buttons */
+.rule-line:is(.rule-swap, .rule-edit) .meta { order: 4; }
+.rule-line:is(.rule-swap, .rule-edit) .warn { flex: 1 1 0; align-self: center; margin: 0; }
+.rule-line.rule-edit .warn.bad { flex-basis: 100%; margin-bottom: var(--s1); }
+
+@media (max-width: 560px) {
+  .step.rule-line .tgt.say { order: 2; flex-basis: 100%; padding: var(--s1) 0 var(--s1) calc(var(--icon) + var(--s2)); }
+  .step.rule-line:not(.ask-line) .tgt.say { padding-top: 0; }
+  .rule-line.ask-line .warn { flex: 1 1 100%; }
+  .rule-line:is(.rule-swap, .rule-edit) .warn { margin: 0 0 var(--s1); }
+  .rule-line.ask-line .meta { margin-left: 0; }
+}
+
+/* Bot settings */
+.settings .bot-settings .mem-panel .field { min-height: 0; background: var(--soft); box-shadow: inset 0 0 0 1px var(--field-focus); field-sizing: content; }
+.settings .bot-settings .mem-panel .field[aria-invalid="true"] { box-shadow: inset 0 0 0 1px var(--err); }
+.bot-settings .mem-panel .act:disabled, .rule-full .act { opacity: .5; cursor: default; }
+.rule-err { margin: var(--s2) 0 var(--s4); color: var(--err); font: var(--w-regular) var(--text-ui) / 1.5 var(--font-ui); }
+.mem-panel .rule-err { margin-bottom: 0; }
+.rule-full { display: flex; align-items: center; gap: var(--s3); margin-top: var(--s4); }
+.bot-settings .rule-full .why { margin: 0; }
+.bot-settings .why.rule-when { margin: var(--s4) 0 0; }

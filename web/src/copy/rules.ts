@@ -1,0 +1,67 @@
+// The words of a bot's rules (S36, docs/stories/S36-bot-rules.md): the chat line, the cards and the Rules section.
+// They follow the pictures the owner approved on 2026-12-28; `bot` is the bot's name, shown as plain text.
+
+const over = (n: number) => `${n} ${n === 1 ? "character" : "characters"} too long.`;
+
+export const R = {
+  /** the name of the field a rule is typed in */
+  field: "Rule",
+  add: "Add rule",
+  cancel: "Cancel",
+  undo: "Undo",
+
+  chat: {
+    ask: "Make this a rule?",
+    askNote: (bot: string) => `${bot} will follow it in every new chat.`,
+    dontAdd: "Don’t add",
+    edit: "Edit",
+    tooLong: (n: number) => `${over(n)} Make it shorter to add it.`,
+    swap: "Replace the old rule?",
+    swapNote: (bot: string) => `${bot} may not be able to follow both. Your choice applies to every new chat.`,
+    old: "Old",
+    new: "New",
+    keepOld: "Keep old",
+    keepBoth: "Keep both",
+    replace: "Replace",
+    /** What a line says before the rule's own text */
+    done: {
+      added: "Rule added",
+      replaced: "Rule replaced",
+      removed: "Rule removed",
+      notAdded: "Not a rule",
+      already: "Already a rule",
+      back: "Old rule is back",
+      kept: "Old rule kept",
+    },
+    removedNote: "New chats won’t follow it.",
+    openRules: "Open rules",
+    /** Why nothing was saved; never the refused text */
+    problem: {
+      tooLong: () => "Rule not added. It’s longer than 200 characters.",
+      outside: () => "Rule not added. This chat has read other text, such as a file or web page. You can add the rule yourself.",
+      full: (bot: string) => `Rule not added. ${bot} already has 20 rules.`,
+      unreadable: (bot: string) => `Rule not added. Thoth can’t read ${bot}’s rules.`,
+      secret: () => "Rule not added. It looks like a password or key.",
+      hidden: () => "Rule not added. It has hidden characters.",
+      stale: () => "Rule not replaced. The old rule was changed or deleted, so nothing was saved.",
+      notUndone: () => "Not undone. This rule was changed or deleted.",
+      startedWithout: (bot: string) => `This chat started without ${bot}’s rules. Thoth can’t read them.`,
+    },
+  },
+
+  settings: {
+    title: "Rules",
+    why: (bot: string) => `What ${bot} must do in every chat. What it only needs to know goes in Memory.`,
+    when: "New chats start with these. Chats already started may keep the old ones.",
+    none: "No rules yet. Add one here, or say “from now on…” in a chat.",
+    delete: "Delete",
+    save: "Save",
+    deleted: "Rule deleted",
+    full: "20 of 20 rules. Delete one to add another.",
+    tooLong: (n: number) => `${over(n)} Make it shorter to save it.`,
+    unreadable: (bot: string) => `Thoth can’t read ${bot}’s rules. New chats start without them until this is fixed.`,
+    tryAgain: "Try again",
+    /** Takes the place of BS.defaultLead when the section is switched on (PR 5) */
+    defaultLead: "Default is the bot Thoth starts with. You can change its rules and its place in the list.",
+  },
+};

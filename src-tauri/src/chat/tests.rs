@@ -5141,7 +5141,11 @@ fn s36_the_unread_rules_of_a_codex_chat_are_said_by_the_thread_its_first_message
         for _ in 0..2 {
             t.call("chat_send", json!({ "chat": chat, "text": "say:ok" })).unwrap();
         }
-        events_named(&t, RULES_UNREAD).iter().filter(|e| e["chat"] == chat).count()
+        // said before the first answer is done, not after it
+        let seen: Vec<&str> = t.events.lock().unwrap().iter().filter(|(n, p)| p["chat"] == chat && [RULES_UNREAD, DONE].contains(n)).map(|(n, _)| *n).collect();
+        let unread = seen.iter().filter(|n| **n == RULES_UNREAD).count();
+        assert!(seen.contains(&DONE) && (unread == 0 || seen[0] == RULES_UNREAD), "{seen:?}");
+        unread
     };
     broken();
     for args in [json!({}), json!({ "folder": t.project() }), json!({ "bot": bot, "noFolder": true }), json!({ "bot": bot, "folder": t.project() })] {

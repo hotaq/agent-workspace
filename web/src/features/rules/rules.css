@@ -6,6 +6,10 @@
 .step.rule-line .verb.wrap { flex: 1 1 0; }
 .rule-line .meta { margin-left: auto; }
 .rule-line .warn { order: 3; flex-basis: 100%; padding-left: calc(var(--icon) + var(--s2)); font: var(--w-regular) var(--text-small) / var(--lh-small) var(--font-ui); color: var(--ink-2); white-space: normal; }
+/* a failed Save or Undo is red on the card and on the chat line alike */
+.rule-line .warn.bad { color: var(--err); }
+/* focus moves to the line after Undo: the ring stands clear of its icon */
+.step.rule-line:focus-visible { outline-offset: var(--s1); border-radius: var(--r-s); }
 .rule-line .mini:disabled { opacity: .5; }
 
 /* old and new, one under the other */

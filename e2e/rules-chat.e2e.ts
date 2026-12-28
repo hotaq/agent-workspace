@@ -81,6 +81,7 @@ for (const width of [420, 1200]) {
     await expect(field).toHaveValue("ใช้รหัส demo-sample-key ทุกครั้งที่ทดสอบ");
     await expect(card.getByRole("alert")).toHaveText("Rule not added. It looks like a password or key.");
     await fits(page, width, "04-refused");
+    const red = await card.locator(".bad").evaluate((e) => getComputedStyle(e).color);
 
     await field.fill(THAI);
     await tab(page);
@@ -95,11 +96,26 @@ for (const width of [420, 1200]) {
 
     await lines.getByRole("button", { name: "Undo" }).focus();
     await page.keyboard.press("Enter");
+    await settle(page, "rule_undo", false, { kind: "rule_not_saved", message: "x" });
+    await expect(lines.locator(".bad")).toHaveText("Not undone. Try again.");
+    await expect(lines.locator(".bad")).toHaveCSS("color", red);
+    await page.keyboard.press("Enter");
     expect(await argsOf(page, "rule_undo")).toEqual({ chat: "c1", id: "r1", text: THAI });
     await settle(page, "rule_undo", true);
     await expect(lines).toHaveText([`Rule removed“${THAI}”New chats won’t follow it.`]);
     await expect(lines).toBeFocused();
     await fits(page, width, "06-removed");
+  });
+
+  test(`${width} px: a replace shows two rules of 200 characters in full`, async ({ page }) => {
+    const rest = [...LONG].slice(0, 199).join("");
+    const { card } = await asked(page, width, [{ suggestionId: "s1", text: `ข${rest}`, replaces: { id: "r0", text: `ก${rest}` } }]);
+    await expect(card).toContainText(`ก${rest}`);
+    await expect(card).toContainText(`ข${rest}`);
+    await expect(card).toContainText("Your choice applies to every new chat.");
+    // nothing is cut off: no ellipsis, and the text takes the height it needs
+    for (const el of await card.locator(".tgt.two, .tgt.two > span").all()) expect(await el.evaluate((e) => e.scrollWidth <= e.clientWidth + 1 && e.scrollHeight <= e.clientHeight + 1 && getComputedStyle(e).whiteSpace)).toBe("normal");
+    await fits(page, width, "16-replace-long");
   });
 
   test(`${width} px: replace, keep old and keep both, by keyboard`, async ({ page }) => {

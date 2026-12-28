@@ -22,9 +22,11 @@ use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 
 mod home;
 pub(crate) use home::{in_bot_folders, no_home, owners_servers};
+mod rules;
 
 /// The id of the bot made by the code (never in `bots.json`)
 pub const DEFAULT_ID: &str = "default";
@@ -143,6 +145,8 @@ pub enum BotsError {
     TooMany,
     NotFound,
     Deleting,
+    /// S36: why a rule was not saved, in fixed words
+    Rule(&'static str),
     /// A file or folder of the store is not what the app writes (the path to look at)
     Unsafe(PathBuf),
 }
@@ -156,6 +160,7 @@ impl BotsError {
             Self::BadValue => "bot_bad_value",
             Self::TooMany => "bot_too_many",
             Self::NotFound | Self::Deleting => "bot_unknown",
+            Self::Rule(_) => "rule_refused",
             Self::Unsafe(_) => "bot_unsafe",
         }
     }
@@ -169,6 +174,7 @@ impl BotsError {
             Self::BadValue => "a bot setting is not one the app takes",
             Self::TooMany => "there are as many bots, pins, folders or chats as the app keeps",
             Self::NotFound | Self::Deleting => "that bot is not available",
+            Self::Rule(why) => why,
             Self::Unsafe(_) => "a bots file is not one the app wrote, so it was left as it is",
         }
     }
@@ -392,13 +398,16 @@ pub struct Bots {
     /// S35: where bot folders are made (`<home>/Thoth/Bots`)
     home: Option<PathBuf>,
     lock: Mutex<()>,
+    /// S36: the build switch ([`rules::RULES_ON`]; a test turns it on) and the writes of rules so far
+    rules_on: AtomicBool,
+    rule_writes: AtomicU64,
     #[cfg(test)]
     pub(crate) fail_write: std::sync::atomic::AtomicBool,
 }
 
 impl Bots {
     pub fn at(app_data: &Path) -> Self {
-        Self { dir: app_data.join("bots"), home: None, lock: Mutex::new(()), #[cfg(test)] fail_write: Default::default() }
+        Self { dir: app_data.join("bots"), home: None, lock: Mutex::new(()), rules_on: AtomicBool::new(rules::RULES_ON), rule_writes: AtomicU64::new(0), #[cfg(test)] fail_write: Default::default() }
     }
 
     fn unsafe_at(p: &Path) -> BotsError {
@@ -652,13 +661,19 @@ impl Bots {
     }
 
     /// What a new chat of `who` is told for its bot (S33 I2): [`INSTRUCTIONS_HEADER`], then the instructions as the strict
-    /// read gives them (cleaned, capped, no secret). Empty for Default, `NoBot`, or a bot with none written.
+    /// read gives them (cleaned, capped, no secret), then its rules (S36). Default has rules only. Empty for `NoBot`, or with
+    /// neither.
     pub fn told(&self, who: &Who) -> String {
-        let Who::Bot(id) = who else { return String::new() };
-        match self.find(id) {
-            Ok(b) if !b.instructions.is_empty() => format!("{INSTRUCTIONS_HEADER}\n\n{}", b.instructions),
-            _ => String::new(),
-        }
+        let (id, instructions) = match who {
+            Who::Default => (DEFAULT_ID, String::new()),
+            Who::Bot(id) => match self.find(id) {
+                Ok(b) => (id.as_str(), b.instructions),
+                Err(_) => return String::new(),
+            },
+            Who::NoBot => return String::new(),
+        };
+        let block = if instructions.is_empty() { instructions } else { format!("{INSTRUCTIONS_HEADER}\n\n{instructions}") };
+        crate::memory::after_bot(&block, &self.rules_block(id))
     }
 
     pub(crate) fn find(&self, bot: &str) -> Result<Bot, BotsError> {
@@ -807,6 +822,7 @@ impl Bots {
         self.drop_chat_mcp(chats)?;
         let _l = self.hold()?;
         self.forget_home(id)?;
+        self.forget_rules(id)?; // S36
         let mut seen = self.seen()?;
         let before = seen.len();
         seen.retain(|chat, _| !chats.contains(chat));

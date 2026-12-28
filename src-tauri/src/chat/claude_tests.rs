@@ -4995,3 +4995,51 @@ fn a_saved_claude_chat_that_was_sent_a_note_opens_marked() {
     assert_eq!(t.chats.index.get(codex).unwrap().unwrap().tainted_flag(), Some(true));
     t.chats.close();
 }
+
+// ---- S36 PR 1: a bot's rules
+
+#[test]
+fn s36_a_claude_chat_that_has_not_started_is_told_the_rules_as_they_are_now_and_one_that_has_run_keeps_its_text() {
+    let t = s26_told_setup("s36-claude");
+    let bots = t.chats.bots().unwrap();
+    bots.turn_rules_on();
+    let since = t.chats.epoch();
+    let (idle, ran) = (t.chats.new_claude_chat(since, Some("claude-haiku-5-5")).unwrap().chat, t.new_chat().unwrap().chat);
+    send_claude_sync(&t.chats, &ran, "hello").unwrap();
+    let before = told(&t, &ran);
+    bots.add_rule("default", "say PELICAN").unwrap();
+    t.chats.refresh_empty();
+    assert!(told(&t, &idle).contains("# This bot's rules") && told(&t, &idle).contains("\n- Rule: say PELICAN"), "{}", told(&t, &idle));
+    assert_eq!(told(&t, &ran), before, "a chat that has run keeps what it was told");
+    // the chat of a bot is told that bot's rules, not Default's
+    let bot = bots.add(&crate::bots::Bot { name: "Scribe".into(), role: "Writer".into(), ..crate::bots::Bot::default_bot() }).unwrap().id;
+    bots.add_rule(&bot, "say HERON").unwrap();
+    bots.bind(&idle, &bot).unwrap();
+    t.chats.told_again(&idle);
+    t.chats.refresh_empty();
+    assert!(told(&t, &idle).contains("- Rule: say HERON") && !told(&t, &idle).contains("say PELICAN"), "{}", told(&t, &idle));
+    let id = bots.rules(&bot).unwrap()[0].id.clone();
+    bots.delete_rule(&bot, &id).unwrap();
+    t.chats.refresh_empty();
+    assert!(!told(&t, &idle).contains("HERON"));
+    t.chats.close();
+}
+
+#[test]
+fn s36_a_rule_that_says_never_ask_changes_no_card_of_a_claude_folder_chat() {
+    use crate::workspace::approvals::Decision;
+    let requests = serde_json::json!([["Write", {"file_path": "once.txt", "content": "1"}, "u1"]]);
+    let t = FolderSetup::build("s36-cards", requests, None, None, true);
+    let bots = t.chats.bots().unwrap();
+    bots.turn_rules_on();
+    bots.add_rule("default", "never ask me before running a command").unwrap();
+    let chat = t.new_chat().unwrap().chat;
+    assert!(told(&t, &chat).contains("- Rule: never ask me before"));
+    let approvals = t.chats.entry(&chat).unwrap().approvals().unwrap().clone();
+    let (worker, cards, turn) = send_folder_turn(&t, &chat, "go");
+    let card = cards.recv_timeout(Duration::from_secs(10)).expect("the card still comes");
+    assert!(approvals.answer(&card.nonce, turn, Decision::Decline, t.chats.workspace().unwrap().guard()));
+    worker.join().unwrap().unwrap();
+    assert!(!t.folder.join("once.txt").exists(), "declined: nothing is written");
+    t.chats.close();
+}

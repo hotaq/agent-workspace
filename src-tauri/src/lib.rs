@@ -130,6 +130,7 @@ fn with_commands<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
             chat::rule_update,
             chat::rule_delete,
             chat::rule_card_accept,
+            chat::rule_card_replace,
             chat::rule_undo,
             notes::note_list,
             notes::note_get,

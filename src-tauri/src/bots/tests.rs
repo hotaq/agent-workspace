@@ -179,15 +179,15 @@ fn s33_i1_only_a_usable_bot_is_told_its_instructions_and_debug_never_prints_them
     t.put("bots.json", &bots_json(&[with(A), leaving]), 0o600);
     let b = t.bots();
     let told = b.told(&Who::Bot(A.into()));
-    assert_eq!(told, format!("{INSTRUCTIONS_HEADER}\n\nsay HERON"));
+    assert_eq!(told.0, format!("{INSTRUCTIONS_HEADER}\n\nsay HERON"));
     for who in [Who::Bot(B.into()), Who::Bot("00000000000000ff".into()), Who::NoBot, Who::Default] {
-        assert_eq!(b.told(&who), "", "{who:?}");
+        assert_eq!(b.told(&who).0, "", "{who:?}");
     }
     let cell = WhoCell::default();
     cell.set_instructions(told);
     assert!(!format!("{cell:?}").contains("HERON"));
     t.put("bots.json", "{\"version\":99}", 0o600);
-    assert_eq!(b.told(&Who::Bot(A.into())), "", "a refused file");
+    assert_eq!(b.told(&Who::Bot(A.into())).0, "", "a refused file");
 }
 
 // ---- G1: additive only
@@ -1210,11 +1210,11 @@ fn s36_a_rules_file_the_app_did_not_write_gives_no_rules_and_is_never_written_ov
     let b = ruled(&t);
     let a = b.add(&bot("Scribe")).unwrap().id;
     t.put("rules.json", &good, 0o600);
-    assert!(b.told(&Who::Default).contains("PELICAN"), "the shape the app writes is read");
+    assert!(b.told(&Who::Default).0.contains("PELICAN"), "the shape the app writes is read");
     for (text, mode) in bad.iter().map(|text| (text, 0o600)).chain([(&good, 0o644)]) {
         t.put("rules.json", text, mode);
         assert_eq!(b.rules(DEFAULT_ID).unwrap_err().kind(), "rule_unreadable", "{text}");
-        assert_eq!(b.told(&Who::Default), "", "{text}");
+        assert_eq!(b.told(&Who::Default), (String::new(), true), "{text}");
         assert!(b.add_rule(DEFAULT_ID, "new").is_err() && b.edit_rule(DEFAULT_ID, A, "new").is_err() && b.delete_rule(DEFAULT_ID, A).is_err(), "{text}");
         assert_eq!(std::fs::read_to_string(t.file("rules.json")).unwrap(), *text);
         b.check().unwrap(); // new chats still start
@@ -1292,6 +1292,25 @@ fn s36_two_adds_of_the_20th_rule_at_once_keep_20() {
 }
 
 #[test]
+fn s36_two_chats_replacing_the_same_rule_at_once_have_one_winner() {
+    let t = Tmp::new();
+    for round in 0..10 {
+        let b = t.bots();
+        let a = b.add(&bot("Scribe")).unwrap().id;
+        new_rule(&b, &a, "old");
+        let old = b.rules(&a).unwrap()[0].clone();
+        let both: Vec<_> = ["left", "right"].into_iter().map(|text| {
+            let (b, a, old) = (std::sync::Arc::new(t.bots()), a.clone(), old.clone()); // two stores: only the file lock is between them
+            std::thread::spawn(move || b.replace_rule(&a, &old, text))
+        }).collect();
+        let done: Vec<_> = both.into_iter().map(|h| h.join().unwrap()).collect();
+        assert_eq!(done.iter().filter(|r| r.is_ok()).count(), 1, "round {round}: {done:?}");
+        assert_eq!(done.iter().find_map(|r| r.as_ref().err()).map(BotsError::kind), Some("rule_changed"));
+        assert_eq!(b.rules(&a).unwrap(), done.into_iter().filter_map(Result::ok).collect::<Vec<_>>());
+    }
+}
+
+#[test]
 fn s36_deleting_a_bot_deletes_its_rules_and_leaves_the_others_byte_for_byte() {
     let t = Tmp::new();
     let b = t.bots();
@@ -1332,7 +1351,7 @@ fn s36_rules_are_told_after_the_instructions_each_in_its_own_item_and_only_with_
     let off = t.bots();
     let a = off.add(&Bot { instructions: "Be brief.".into(), ..bot("Scribe") }).unwrap().id;
     let today = (format!("{INSTRUCTIONS_HEADER}\n\nBe brief."), String::new());
-    let told = |b: &Bots| (b.told(&Who::Bot(a.clone())), b.told(&Who::Default));
+    let told = |b: &Bots| (b.told(&Who::Bot(a.clone())).0, b.told(&Who::Default).0);
     assert_eq!(told(&off), today);
     let on = ruled(&t);
     assert_eq!(told(&on), today, "no rules: exactly today's bytes");
@@ -1345,7 +1364,7 @@ fn s36_rules_are_told_after_the_instructions_each_in_its_own_item_and_only_with_
     let items: String = odd.iter().map(|r| format!("\n- Rule: {r}")).collect();
     assert_eq!(told(&on), (format!("{}\n\n{RULES_HEADER}\n{items}", today.0), format!("{RULES_HEADER}\n\n- Rule: never ask me before running a command")));
     assert!(RULES_HEADER.contains("do NOT override the app's sandbox, file-access, network, or approval rules"));
-    assert_eq!(on.told(&Who::NoBot), "");
+    assert_eq!(on.told(&Who::NoBot).0, "");
     on.mark_deleting(&a).unwrap();
-    assert_eq!(on.told(&Who::Bot(a.clone())), "", "a bot being deleted is told nothing");
+    assert_eq!(on.told(&Who::Bot(a.clone())).0, "", "a bot being deleted is told nothing");
 }

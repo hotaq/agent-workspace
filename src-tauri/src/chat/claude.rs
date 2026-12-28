@@ -469,7 +469,9 @@ impl Chats {
         self.index.check_room_claude().map_err(fail)?;
         let engine = self.claude_engine(since).map_err(fail)?;
         let turn = Arc::new(Turns::default());
-        let session = engine.new_session(model, self.claude_start_effort(model).as_deref(), turn.clone(), self.claude_instructions(None)).map_err(|e| {
+        let (text, _, rules_unread) = self.claude_told(None, &crate::bots::Who::Default);
+        turn.set_rules_unread(rules_unread); // S36
+        let session = engine.new_session(model, self.claude_start_effort(model).as_deref(), turn.clone(), text).map_err(|e| {
             self.invalidate_claude_status();
             start_error(e)
         })?;
@@ -514,7 +516,9 @@ impl Chats {
         self.index.check_room(&real).map_err(fail)?;
         let engine = self.claude_engine(since).map_err(fail)?;
         let turn = Arc::new(Turns::default());
-        let session = engine.new_folder_session(model, self.claude_start_effort(model).as_deref(), &real, turn.clone(), self.claude_instructions(Some(&real))).map_err(|e| {
+        let (text, _, rules_unread) = self.claude_told(Some(&real), &crate::bots::Who::Default);
+        turn.set_rules_unread(rules_unread); // S36
+        let session = engine.new_folder_session(model, self.claude_start_effort(model).as_deref(), &real, turn.clone(), text).map_err(|e| {
             self.invalidate_claude_status();
             match e {
                 CodexError::Busy => error(
@@ -697,7 +701,8 @@ impl Chats {
         // S33 I3: told what its own bot may see (a chat with no bot right sees no notes), text and taint from one read
         let who = self.bot_of(&row.chat);
         self.serve(&turn, &who);
-        let (told, told_tainted) = self.claude_told(None, &who);
+        let (told, told_tainted, rules_unread) = self.claude_told(None, &who);
+        turn.set_rules_unread(rules_unread); // S36
         let session = engine.new_session(model, self.claude_start_effort(model).as_deref(), turn.clone(), told).map_err(|e| {
             self.invalidate_claude_status();
             in_chat(start_error(e))
@@ -853,7 +858,13 @@ impl Chats {
                 // S33 I3: a reopened chat is told its own bot's notes (and no notes without a bot right), taint raised by what it is told
                 let who = self.bot_of(chat);
                 self.serve(&turn, &who);
-                let (told, told_tainted) = self.claude_told(folder.as_deref(), &who);
+                let (told, told_tainted, rules_unread) = self.claude_told(folder.as_deref(), &who);
+                // S36: the CLI keeps the chat's first text on a resume; this one counts after a compaction (S26 P2)
+                if saved.compacted {
+                    turn.set_rules_unread(rules_unread);
+                } else {
+                    turn.set_rules_unread_once_compacted(rules_unread);
+                }
                 let session = engine
                     .open_lazy_session(&native, &saved.model, folder.as_deref(), turn.clone(), told, tainted || told_tainted)
                     .map_err(in_chat)?;

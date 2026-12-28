@@ -258,12 +258,13 @@ impl Bots {
 
     /// The rules part of what a new chat of `bot` is told: empty with the switch off, with none saved, or while the file is
     /// refused. "Rule: " comes first on each, so a rule that starts like a heading, list, code fence or tag is only words
-    /// inside its own item.
-    pub(super) fn rules_block(&self, bot: &str) -> String {
+    /// inside its own item. With it, from the same read: is the block empty because the file is refused? The screen is told.
+    pub(super) fn rules_block(&self, bot: &str) -> (String, bool) {
         if !self.rules_on.load(Ordering::SeqCst) {
-            return String::new();
+            return Default::default();
         }
-        let items: String = self.rules(bot).unwrap_or_default().iter().map(|r| format!("\n- Rule: {}", r.text)).collect();
-        if items.is_empty() { items } else { format!("{RULES_HEADER}\n{items}") }
+        let Ok(rules) = self.rules(bot) else { return (String::new(), true) };
+        let items: String = rules.iter().map(|r| format!("\n- Rule: {}", r.text)).collect();
+        (if items.is_empty() { items } else { format!("{RULES_HEADER}\n{items}") }, false)
     }
 }

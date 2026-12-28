@@ -35,6 +35,10 @@ pub struct Turns {
     who: Arc<crate::bots::WhoCell>,
     /// S33: the model `thread/start` said the chat's newest thread runs on
     model: Mutex<Option<String>>,
+    /// S36: the chat started without its bot's rules, as `rules.json` can't be read: the screen is still to be told
+    rules_unread: AtomicBool,
+    /// S36: the same for a reopened Claude chat, which keeps its first text until it is compacted
+    unread_once_compacted: AtomicBool,
 }
 
 /// The phases of [`Turns`], for tests and docs
@@ -121,6 +125,28 @@ impl Turns {
 
     pub(crate) fn set_thread_model(&self, started: &serde_json::Value) {
         *self.model.lock().unwrap_or_else(|e| e.into_inner()) = started["model"].as_str().map(str::to_owned);
+    }
+
+    /// S36: the chat's start instructions were built, with its rules or (`unread`) without them
+    pub(crate) fn set_rules_unread(&self, unread: bool) {
+        self.rules_unread.store(unread, SeqCst);
+    }
+
+    /// S36: as [`Turns::set_rules_unread`], for text that reaches the chat only once it is compacted
+    pub(crate) fn set_rules_unread_once_compacted(&self, unread: bool) {
+        self.unread_once_compacted.store(unread, SeqCst);
+    }
+
+    /// S36: the chat was compacted: text that waited for it is what the chat has now
+    pub(crate) fn compacted(&self) {
+        if self.unread_once_compacted.swap(false, SeqCst) {
+            self.set_rules_unread(true);
+        }
+    }
+
+    /// S36: is the screen still to be told that the chat started without its rules? Yes only once a start
+    pub(crate) fn take_rules_unread(&self) -> bool {
+        self.rules_unread.swap(false, SeqCst)
     }
 
     /// S28: a new thread of the chat has its own memory tools (or none)

@@ -96,6 +96,8 @@ pub const CONTEXT: &str = "chat://context";
 pub const COMPACTED: &str = "chat://compacted";
 /// A chat moved to another engine (`chat_engine_switch`)
 pub const ENGINE: &str = "chat://engine";
+/// S36: a chat started without its bot's rules, as they can't be read: `{ chat }`, no path and nothing from the file
+pub const RULES_UNREAD: &str = "chat://rules-unread";
 
 /// More open cards of one kind (memory, rule) than this in one chat: the oldest of that kind expire
 const MAX_OPEN_SUGGESTIONS: usize = 9;
@@ -463,20 +465,22 @@ impl Chats {
     /// What a new Claude chat is told, in one string for one private file: the suggestion line, the saved notes (all chats, plus `folder`'s in a
     /// folder chat) and the owner's `CLAUDE.md` when it can be sent ([`crate::memory::claude_text`]). `None` when there is
     /// nothing, so no file is made and no flag is passed
+    #[cfg(test)]
     pub(crate) fn claude_instructions(&self, folder: Option<&Path>) -> Option<String> {
         self.claude_told(folder, &crate::bots::Who::Default).0
     }
 
     /// What a new Claude chat is told, and whether that index holds a tagged memory (the chat then starts tainted: S28), from one read
     /// `who` (S33): the chat's bot; its memories are listed between All chats and the folder, and `NoBot` gets no memories at all.
-    pub(crate) fn claude_told(&self, folder: Option<&Path>, who: &crate::bots::Who) -> (Option<String>, bool) {
+    /// Last: the bot's rules were left out because `rules.json` can't be read (S36)
+    pub(crate) fn claude_told(&self, folder: Option<&Path>, who: &crate::bots::Who) -> (Option<String>, bool, bool) {
         let file = self.claude_home.as_deref().and_then(crate::memory::claude_file);
         // the suggestion line only where the chat has a store to save into (S26 PR 2) and no memory tools (S28)
         let line = if self.memory.is_some() && self.memory_stores().is_none() { crate::memory::suggest::INSTRUCTION } else { "" };
-        let bot = self.bot_told(who); // S33 I2: before the memory index
+        let (bot, rules_unread) = self.bot_told(who); // S33 I2: before the memory index
         let (memory, tainted) = self.memory_told(folder, who);
         let text = crate::memory::claude_text(line, &crate::memory::after_bot(&bot, &memory), file.as_ref());
-        ((!text.is_empty()).then_some(text), tainted)
+        ((!text.is_empty()).then_some(text), tainted, rules_unread)
     }
 
     /// The memory text a new chat of `who` in `folder` is told, and whether it starts tainted. With the memory tools it is the short
@@ -519,8 +523,8 @@ impl Chats {
     }
 
     /// S33: the bot block `who`'s new chats are told ([`crate::bots::Bots::told`])
-    fn bot_told(&self, who: &crate::bots::Who) -> String {
-        self.bots.as_ref().map_or_else(String::new, |b| b.told(who))
+    fn bot_told(&self, who: &crate::bots::Who) -> (String, bool) {
+        self.bots.as_ref().map_or_else(Default::default, |b| b.told(who))
     }
 
     /// S33: `turns` serves `who`, the chat's bot from its own record: its memory tools, and what a thread it starts is told
@@ -551,8 +555,10 @@ impl Chats {
             self.serve(&entry.turn, &who);
             match &entry.claude {
                 Some(claude) => {
-                    let (text, tainted) = self.claude_told(claude.folder(), &who);
-                    claude.retell(text, tainted)
+                    let (text, tainted, rules_unread) = self.claude_told(claude.folder(), &who);
+                    if claude.retell(text, tainted) {
+                        entry.turn.set_rules_unread(rules_unread);
+                    }
                 }
                 None if !entry.turn.saved() => self.release(&key),
                 None => {}

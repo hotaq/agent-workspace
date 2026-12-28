@@ -513,10 +513,10 @@ impl ClaudeSession {
     /// at creation, nothing sent yet) is stopped when idle, so the first send starts one with the new text. A chat that has
     /// run keeps what it was told.
     /// `tainted`: the new index holds a tagged memory, so the chat starts tainted like a new chat that was told it (raised only,
-    /// never lowered), before the text changes.
-    pub(crate) fn retell(&self, text: Option<String>, tainted: bool) {
+    /// never lowered), before the text changes. False: the chat has run and keeps its text.
+    pub(crate) fn retell(&self, text: Option<String>, tainted: bool) -> bool {
         if self.saved.load(Ordering::SeqCst) {
-            return;
+            return false;
         }
         if let (true, Some(memory)) = (tainted, &self.memory) {
             memory.start_tainted();
@@ -525,6 +525,7 @@ impl ClaudeSession {
         if self.has_process() {
             self.evict_if_idle();
         }
+        true
     }
 
     /// S28: the chat's memory tools; none when it has none

@@ -110,9 +110,10 @@ Memory is what a bot knows. A rule is what it must do every time.
 
 ## Tasks
 Everything stays behind one build switch, off, until PR 5.
-- [ ] PR 1, Rust: the store, what a chat is told, bot delete. CI + Tester + Security.
-- [ ] PR 2, Rust: `rule_add` for both engines, the card, the typed-message check for chats with outside content, Undo, commands. A call that names an old rule is refused. Needs #387 (merged). CI + Tester + Security.
-- [ ] PR 3, Rust: replacing a rule. CI + Tester + Security.
+- [x] PR 1, Rust: the store, what a chat is told, bot delete. CI + Tester + Security.
+- [x] PR 2, Rust: `rule_add` for both engines, the card, the typed-message check for chats with outside content, Undo, commands. A call that names an old rule is refused. Needs #387 (merged). CI + Tester + Security.
+- [x] PR 3, Rust: replacing a rule. CI + Tester + Security.
+- [ ] PR 3b, Rust: a blank `replaces` counts as none; `chat://rules-unread` when a chat starts while the rules can't be read, and the existing rule's text on a `rule_same` activity row (PR 5 shows both). CI + Tester + Security.
 - [ ] PR 4, web: the chat line and the cards. CI + Tester + UX/UI.
 - [ ] PR 5, web: settings, Default's rules, switch on, real-app check. CI + Tester + UX/UI + Security.
 

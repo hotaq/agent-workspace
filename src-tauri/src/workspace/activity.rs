@@ -144,7 +144,13 @@ impl Activity {
             ),
             ("memory_save", None) if done.proposal.is_some() => return None, // the All-chats card is its own row
             ("rule_add", None) if !done.is_error => return None, // S36: the rule card is its own row
-            ("memory_save" | "rule_add", None) => ("declined", json!({"tool": tool, "error": done.result["error"], "message": done.result["message"]})),
+            ("memory_save" | "rule_add", None) => {
+                let mut detail = json!({"tool": tool, "error": done.result["error"], "message": done.result["message"]});
+                if let Some(rule) = &done.same_rule {
+                    detail["text"] = json!(plain(rule)); // S36: `Already a rule "…"`
+                }
+                ("declined", detail)
+            }
             _ if done.is_error => return None,
             (_, None) => {
                 let count = done.result["results"].as_array().map_or(1, Vec::len);

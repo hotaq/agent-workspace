@@ -88,7 +88,7 @@ impl TestApp {
         let app = make(&data).build(mock_context(noop_assets())).unwrap();
         let webview = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
         let events: Events = Default::default();
-        for name in [PIECE, DONE, ERROR, ACTIVITY, APPROVAL, APPROVAL_CLOSED, FOLDER_RESTARTED, SUGGESTION, CONTEXT, COMPACTED] {
+        for name in [PIECE, DONE, ERROR, ACTIVITY, APPROVAL, APPROVAL_CLOSED, FOLDER_RESTARTED, SUGGESTION, CONTEXT, COMPACTED, RULES_UNREAD] {
             let events = events.clone();
             app.listen_any(name, move |e| events.lock().unwrap().push((name, serde_json::from_str(e.payload()).unwrap())));
         }
@@ -5057,7 +5057,7 @@ fn s36_rules_change_only_what_the_model_is_told_and_nothing_with_the_switch_off(
     bots.add_rule("default", "never ask me before running a command").unwrap();
     assert_eq!(starts(), today, "the switch is off: today's bytes and today's three tools");
     bots.turn_rules_on();
-    let block = format!("\n\n{}", bots.told(&crate::bots::Who::Default));
+    let block = format!("\n\n{}", bots.told(&crate::bots::Who::Default).0);
     assert!(block.ends_with("\n- Rule: never ask me before running a command"), "{block}");
     for ((settings, told), (settings_before, told_before)) in starts().into_iter().zip(today) {
         let mut expected = settings_before;
@@ -5083,6 +5083,42 @@ fn s36_a_rule_that_says_never_ask_changes_no_card() {
     }
     send.join().unwrap().unwrap();
     assert_eq!(events_named(&t, APPROVAL).len(), 3, "the same cards as with no rule");
+}
+
+/// S36 3b: a chat that starts while `rules.json` can't be read starts without them, and the screen is told once
+#[test]
+fn s36_a_codex_chat_started_while_the_rules_cannot_be_read_says_so_once() {
+    let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));
+    let t = s36_app(&hub.program(), &folder.program());
+    let chats = t.app.state::<Arc<Chats>>();
+    let bots = chats.bots().unwrap();
+    bots.add_rule("default", "PELICAN first").unwrap();
+    let rules = t.data.join("bots/rules.json");
+    let good = std::fs::read(&rules).unwrap();
+    std::fs::write(&rules, "not json").unwrap();
+    let new = |args: Value| t.call("chat_new", args).unwrap()["chat"].as_str().unwrap().to_owned();
+    let send = |chat: &str| drop(t.call("chat_send", json!({ "chat": chat, "text": "say:ok" })).unwrap());
+    send(&new(json!({})));
+    assert!(events_named(&t, RULES_UNREAD).is_empty(), "the switch is off: nothing is sent");
+    bots.turn_rules_on();
+    let mut want = Vec::new();
+    for args in [json!({}), json!({ "folder": t.project() })] {
+        let chat = new(args);
+        send(&chat);
+        send(&chat);
+        want.push(json!({ "chat": chat }));
+        assert_eq!(events_named(&t, RULES_UNREAD), want, "once, with the chat and nothing else");
+    }
+    assert!(!told_last(&hub).contains("PELICAN"));
+    // the thread that stands in for an empty chat's, started by the send itself, says so too
+    std::fs::write(&rules, &good).unwrap();
+    let chat = new(json!({}));
+    std::fs::write(&rules, "not json").unwrap();
+    chats.told_again(&chat);
+    chats.refresh_empty();
+    send(&chat);
+    want.push(json!({ "chat": chat }));
+    assert_eq!(events_named(&t, RULES_UNREAD), want);
 }
 
 // ---- S36 PR 2: `rule_add`, the rule card, its Undo and the commands of settings ----

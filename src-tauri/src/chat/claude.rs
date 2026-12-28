@@ -906,15 +906,18 @@ impl Chats {
         match answer {
             Ok(a) => {
                 // the same split as a Codex answer: the block is cut from what is shown and kept, the notes become cards
-                let (parts, notes) = match &tools {
-                    Some(tools) => (a.parts, tools.take_proposals()),
-                    None => Chats::split_answer(a.parts),
+                // S36: the rule is taken here too, before DONE, after which the next turn may clear it
+                let (parts, notes, rule) = match &tools {
+                    Some(tools) => (a.parts, tools.take_proposals(), tools.take_rule()),
+                    None => {
+                        let (parts, notes) = Chats::split_answer(a.parts);
+                        (parts, notes, None)
+                    }
                 };
                 let a = Answer::new(a.turn, parts);
                 drop(app.emit(DONE, DonePayload { chat: chat.into(), turn, text: a.text.clone(), parts: a.parts.clone() }));
                 self.keep_claude_turn(chat, entry, text, &a);
                 self.offer(entry, expiries, chat, turn, notes, tools.is_some(), |s| drop(app.emit(SUGGESTION, s)));
-                let rule = tools.as_ref().and_then(|t| t.take_rule()); // S36
                 self.offer_rule(entry, expiries, chat, turn, rule, |s| drop(app.emit(SUGGESTION, s)));
                 Ok(a)
             }

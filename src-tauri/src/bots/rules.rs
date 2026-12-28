@@ -25,7 +25,7 @@ const UNREADABLE: BotsError = BotsError::Rule("rule_unreadable", "the rules can'
 const NOT_SAVED: BotsError = BotsError::Rule("rule_not_saved", "the rules could not be written to disk");
 const CHANGED: BotsError = BotsError::Rule("rule_changed", "this rule was changed or deleted");
 /// `rule_add` in a chat that may hold text its owner did not type
-pub(crate) const OUTSIDE: BotsError = BotsError::Rule("rule_outside", "this chat has read other text, so only the owner's whole message can be a rule, unchanged");
+pub(crate) const OUTSIDE: BotsError = BotsError::Rule("rule_outside", "this chat has read other text, so only the owner's whole message can be a rule, unchanged, and no rule can be replaced");
 /// A second `rule_add` in one turn
 pub(crate) const TURN: BotsError = BotsError::Rule("rule_turn", "only one rule can be asked for in one turn");
 
@@ -184,15 +184,31 @@ impl Bots {
         }
     }
 
-    /// The checks of an add, writing nothing: what `rule_add` passes before the owner is asked
-    pub(crate) fn check_rule(&self, bot: &str, text: &str) -> Result<String, BotsError> {
+    /// The checks of an add or a replace, writing nothing: what `rule_add` passes before the owner is asked. `replaces` is
+    /// the text of the rule of `bot` that the new one takes the place of; a full list is no refusal then.
+    pub(crate) fn check_rule(&self, bot: &str, text: &str, replaces: Option<&str>) -> Result<(String, Option<Rule>), BotsError> {
         let text = rule_text(text)?;
-        self.change_rules(bot, |list| match () {
+        let old = self.change_rules(bot, |list| match replaces {
             _ if list.iter().any(|r| r.text == text) => Err(SAME),
-            _ if list.len() >= MAX_RULES => Err(FULL),
-            _ => Ok(()),
+            Some(old) => list.iter().find(|r| r.text == old.trim()).cloned().map(Some).ok_or(CHANGED),
+            None if list.len() >= MAX_RULES => Err(FULL),
+            None => Ok(None),
         })?;
-        Ok(text)
+        Ok((text, old))
+    }
+
+    /// The owner's Replace: `old` goes and `text` takes its place under an id of its own, in one write, only while `old`
+    /// still has its id and its text
+    pub(crate) fn replace_rule(&self, bot: &str, old: &Rule, text: &str) -> Result<Rule, BotsError> {
+        let text = rule_text(text)?;
+        self.change_rules(bot, |list| {
+            let at = list.iter().position(|r| r == old).ok_or(CHANGED)?;
+            if list.iter().any(|r| r.text == text) {
+                return Err(SAME);
+            }
+            list[at] = Rule { id: new_id(&[])?, text };
+            Ok(list[at].clone())
+        })
     }
 
     /// New text for rule `id`, which keeps its place
@@ -215,11 +231,16 @@ impl Bots {
         })
     }
 
-    /// Undo of an added rule: it goes only while it still reads `text`
-    pub(crate) fn undo_rule(&self, bot: &str, id: &str, text: &str) -> Result<(), BotsError> {
+    /// Undo of an added rule: it goes only while it still reads `text`. After a replace, `old` is the text it took the
+    /// place of: that comes back there, under a new id, in the same write (not twice if it is a rule again already).
+    pub(crate) fn undo_rule(&self, bot: &str, id: &str, text: &str, old: Option<&str>) -> Result<(), BotsError> {
+        let old = old.map(rule_text).transpose()?;
         self.change_rules(bot, |list| {
             let at = list.iter().position(|r| r.id == id && r.text == text).ok_or(CHANGED)?;
-            list.remove(at);
+            match old {
+                Some(old) if !list.iter().any(|r| r.text == old) => list[at] = Rule { id: new_id(&[])?, text: old },
+                _ => drop(list.remove(at)),
+            }
             Ok(())
         })
     }

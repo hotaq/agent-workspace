@@ -1227,6 +1227,50 @@ fn s36_a_rules_file_the_app_did_not_write_gives_no_rules_and_is_never_written_ov
 }
 
 #[test]
+fn s36_a_replace_is_one_write_of_an_unchanged_rule_and_undo_puts_the_old_one_back() {
+    let t = Tmp::new();
+    let b = t.bots();
+    for i in 0..MAX_RULES {
+        new_rule(&b, DEFAULT_ID, &format!("rule {i}"));
+    }
+    let at = |i: usize| b.rules(DEFAULT_ID).unwrap()[i].clone();
+    let bytes = || std::fs::read(t.file("rules.json")).unwrap();
+    let message = |r: Result<Rule, BotsError>| r.unwrap_err().kind();
+    let old = at(5);
+    assert_eq!(b.check_rule(DEFAULT_ID, "new", Some("rule 5")).unwrap(), ("new".to_owned(), Some(old.clone())));
+    let new = b.replace_rule(DEFAULT_ID, &old, " new ").unwrap();
+    assert_eq!((at(5), new.text.as_str(), b.rules(DEFAULT_ID).unwrap().len()), (new.clone(), "new", MAX_RULES));
+    assert_ne!(new.id, old.id);
+    // a second chat's card of the same rule, a rule edited since, a text that is a rule already: nothing is written
+    let before = bytes();
+    assert_eq!(message(b.replace_rule(DEFAULT_ID, &old, "newer")), "rule_changed");
+    assert_eq!(message(b.replace_rule(DEFAULT_ID, &new, "rule 6")), "rule_same");
+    assert_eq!(message(b.replace_rule(DEFAULT_ID, &new, "new")), "rule_same");
+    let stale = at(6);
+    assert_eq!(bytes(), before);
+    b.edit_rule(DEFAULT_ID, &stale.id, "six, edited").unwrap();
+    assert_eq!(message(b.replace_rule(DEFAULT_ID, &stale, "newer")), "rule_changed");
+
+    // Undo: the old text is back in its place under an id of its own, once
+    b.undo_rule(DEFAULT_ID, &new.id, "new", Some(&old.text)).unwrap();
+    assert_eq!((at(5).text.as_str(), b.rules(DEFAULT_ID).unwrap().len()), ("rule 5", MAX_RULES));
+    assert!(at(5).id != old.id && at(5).id != new.id);
+    assert_eq!(b.undo_rule(DEFAULT_ID, &new.id, "new", Some(&old.text)).unwrap_err().kind(), "rule_changed");
+    // not while the new one reads otherwise
+    let new = b.replace_rule(DEFAULT_ID, &at(5), "new again").unwrap();
+    b.edit_rule(DEFAULT_ID, &new.id, "new, edited").unwrap();
+    let before = bytes();
+    assert_eq!(b.undo_rule(DEFAULT_ID, &new.id, "new again", Some("rule 5")).unwrap_err().kind(), "rule_changed");
+    assert_eq!(bytes(), before);
+    // the old text is a rule again already: only the new one goes, and no text is there twice
+    b.delete_rule(DEFAULT_ID, &at(0).id).unwrap();
+    new_rule(&b, DEFAULT_ID, "rule 5");
+    b.undo_rule(DEFAULT_ID, &new.id, "new, edited", Some("rule 5")).unwrap();
+    let left = texts(&b, DEFAULT_ID);
+    assert_eq!((left.len(), left.iter().filter(|t| *t == "rule 5").count()), (MAX_RULES - 1, 1));
+}
+
+#[test]
 fn s36_two_adds_of_the_20th_rule_at_once_keep_20() {
     let t = Tmp::new();
     for round in 0..10 {

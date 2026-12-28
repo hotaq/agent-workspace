@@ -5057,6 +5057,103 @@ fn s36_a_claude_chat_that_has_not_started_is_told_the_rules_as_they_are_now_and_
     t.chats.close();
 }
 
+/// A rule of Default's, then `rules.json` made unreadable; the switch as `on` says. Returns the file as it was
+fn s36_unreadable(bots: &crate::bots::Bots, data: &Path, on: bool) -> Vec<u8> {
+    bots.add_rule("default", "OSPREY first").unwrap();
+    if on {
+        bots.turn_rules_on();
+    }
+    let good = std::fs::read(data.join("bots/rules.json")).unwrap();
+    std::fs::write(data.join("bots/rules.json"), "not json").unwrap();
+    good
+}
+
+#[test]
+fn s36_every_claude_start_knows_when_the_rules_could_not_be_read() {
+    for on in [false, true] {
+        let t = s26_told_setup(if on { "s36-unread-on" } else { "s36-unread-off" });
+        let bots = t.chats.bots().unwrap();
+        let good = s36_unreadable(&bots, &t.data, on);
+        let rules = t.data.join("bots/rules.json");
+        let since = t.chats.epoch();
+        let unread = |chat: &str| t.chats.entry(chat).unwrap().turn.take_rules_unread();
+        let text = t.chats.new_claude_chat(since, Some("claude-haiku-5-5")).unwrap().chat;
+        assert!(!told(&t, &text).contains("OSPREY"), "the chat starts, without rules");
+        assert_eq!((unread(&text), unread(&text)), (on, false), "a new text chat, once");
+        let folder = t.new_chat().unwrap().chat;
+        assert_eq!(unread(&folder), on, "a new folder chat");
+        // an empty chat told again
+        std::fs::write(&rules, &good).unwrap();
+        let idle = t.chats.new_claude_chat(since, Some("claude-haiku-5-5")).unwrap().chat;
+        assert!(!unread(&idle));
+        std::fs::write(&rules, "not json").unwrap();
+        t.chats.told_again(&idle);
+        t.chats.refresh_empty();
+        assert_eq!(unread(&idle), on, "an empty chat told again");
+        // a Codex chat that moves
+        let (home, _) = open_tracked_codex_chat(&t.chats);
+        t.chats.switch_to_claude(&home, since, Some("claude-haiku-5-5")).unwrap();
+        assert_eq!(unread(&home), on, "a moved chat");
+        // a saved chat keeps its first text until it is compacted; one already compacted is told this one
+        let session = "{\"type\":\"user\",\"timestamp\":\"2026-12-07T10:00:00Z\",\"message\":{\"role\":\"user\",\"content\":\"Saved\"}}\n{\"type\":\"assistant\",\"timestamp\":\"2026-12-07T10:00:01Z\",\"message\":{\"role\":\"assistant\",\"model\":\"claude-haiku-5-5\",\"content\":[{\"type\":\"text\",\"text\":\"OK\"}]}}\n";
+        let boundary = "{\"type\":\"system\",\"subtype\":\"compact_boundary\",\"timestamp\":\"2026-12-07T10:01:02Z\",\"compactMetadata\":{\"trigger\":\"manual\",\"preTokens\":2800}}\n";
+        let (plain, compacted) = ("88888888-8888-4888-8888-888888888888", "99999999-9999-4999-8999-999999999999");
+        for (id, body) in [(plain, session.to_owned()), (compacted, format!("{session}{boundary}"))] {
+            t.chats.index.put(crate::store::Entry::claude_text(id)).unwrap();
+            write_session(&t.data, id, &body);
+            t.chats.open(id, since).unwrap();
+        }
+        assert_eq!((unread(plain), unread(compacted)), (false, on));
+        t.chats.entry(plain).unwrap().turn.compacted();
+        assert_eq!(unread(plain), on, "after its compaction");
+        t.chats.close();
+    }
+}
+
+/// S36 3b: the event of a Claude chat: with its first message, and for a reopened one after `chat://compacted`
+#[test]
+fn s36_a_claude_chat_says_the_rules_could_not_be_read_at_its_first_message_and_after_a_compaction() {
+    let log = Arc::new(SpawnLog::default());
+    *log.compact.lock().unwrap() = Some("compact");
+    let t = {
+        let log = Arc::clone(&log);
+        TestApp::build(move |data| {
+            let chats = Chats::new("/nonexistent-codex", data.join("chats")).with_bots(crate::bots::Bots::at(data));
+            chats.set_claude_test(ClaudeStatus::Ready, Duration::from_secs(60), log.spawner());
+            crate::app_with(mock_builder(), chats)
+        })
+    };
+    let chats = t.app.state::<Arc<Chats>>();
+    s36_unreadable(&chats.bots().unwrap(), &t.data, true);
+    let new = t.call("chat_new", serde_json::json!({ "engine": "claude", "model": "claude-haiku-5-5" })).unwrap()["chat"].as_str().unwrap().to_owned();
+    for _ in 0..2 {
+        t.call("chat_send", serde_json::json!({ "chat": new, "text": "hello" })).unwrap();
+    }
+    assert_eq!(events_named(&t, RULES_UNREAD), [serde_json::json!({ "chat": new })]);
+    let saved = "88888888-8888-4888-8888-888888888888";
+    chats.index.put(crate::store::Entry::claude_text(saved)).unwrap();
+    write_session(&t.data, saved, "{\"type\":\"user\",\"timestamp\":\"2026-12-07T10:00:00Z\",\"message\":{\"role\":\"user\",\"content\":\"Saved\"}}\n{\"type\":\"assistant\",\"timestamp\":\"2026-12-07T10:00:01Z\",\"message\":{\"role\":\"assistant\",\"model\":\"claude-haiku-5-5\",\"content\":[{\"type\":\"text\",\"text\":\"OK\"}]}}\n");
+    t.call("chat_open", serde_json::json!({ "chat": saved })).unwrap();
+    t.events.lock().unwrap().clear();
+    t.call("chat_send", serde_json::json!({ "chat": saved, "text": "again" })).unwrap();
+    assert!(events_named(&t, RULES_UNREAD).is_empty(), "a resumed chat keeps what it was told");
+    t.events.lock().unwrap().clear();
+    t.call("chat_compact", serde_json::json!({ "chat": saved })).unwrap();
+    let names: Vec<&str> = t.events.lock().unwrap().iter().map(|(n, _)| *n).filter(|n| [COMPACTED, RULES_UNREAD].contains(n)).collect();
+    assert_eq!(names, [COMPACTED, RULES_UNREAD]);
+    // the CLI compacts a reopened chat by itself, inside its second turn
+    *log.compact.lock().unwrap() = Some("compact-auto");
+    let auto = "99999999-9999-4999-8999-999999999999";
+    chats.index.put(crate::store::Entry::claude_text(auto)).unwrap();
+    write_session(&t.data, auto, "{\"type\":\"user\",\"timestamp\":\"2026-12-07T10:00:00Z\",\"message\":{\"role\":\"user\",\"content\":\"Saved\"}}\n{\"type\":\"assistant\",\"timestamp\":\"2026-12-07T10:00:01Z\",\"message\":{\"role\":\"assistant\",\"model\":\"claude-haiku-5-5\",\"content\":[{\"type\":\"text\",\"text\":\"OK\"}]}}\n");
+    t.call("chat_open", serde_json::json!({ "chat": auto })).unwrap();
+    t.events.lock().unwrap().clear();
+    t.call("chat_send", serde_json::json!({ "chat": auto, "text": "one" })).unwrap();
+    assert!(events_named(&t, RULES_UNREAD).is_empty());
+    t.call("chat_send", serde_json::json!({ "chat": auto, "text": "two" })).unwrap();
+    assert_eq!(events_named(&t, RULES_UNREAD), [serde_json::json!({ "chat": auto })]);
+}
+
 #[test]
 fn s36_a_rule_that_says_never_ask_changes_no_card_of_a_claude_folder_chat() {
     use crate::workspace::approvals::Decision;

@@ -147,13 +147,15 @@ impl Workspace {
             Some(link) => link.index_text(Some(&folder), turns.who_cell().get()),
             None => notes(&folder),
         };
-        let mut params = thread_start_params(&folder, &crate::memory::after_bot(&turns.who_cell().instructions(), &text), link.is_some()); // S33
+        let (bot, rules_unread) = turns.who_cell().instructions();
+        let mut params = thread_start_params(&folder, &crate::memory::after_bot(&bot, &text), link.is_some()); // S33
         if link.as_ref().is_some_and(|l| l.rules_on()) {
             params["dynamicTools"] = crate::memory::tools::dynamic_tools(true).into(); // S36
         }
         let started = proc.request("thread/start", params, deadline)?;
         check_effective(&started, &folder)?;
         turns.set_thread_model(&started);
+        turns.set_rules_unread(rules_unread); // S36
         let id = started["thread"]["id"].as_str().filter(|id| valid_id(id)).ok_or(CodexError::Protocol("thread/start without a thread id"))?.to_owned();
         // a new chat has no record yet: its own index says whether it starts tainted
         let host = link.map(|l| l.host(&id, Some(&folder), None, turns.who_cell()));

@@ -79,7 +79,8 @@ impl Conversation {
     /// S28: `memory`: the chat has the three memory tools (declared with the thread), and is told their index in place of `notes` and the suggestion line
     pub(super) fn new_thread(proc: &Arc<Proc>, cwd: &Path, ephemeral: bool, deadline: Instant, turns: Arc<Turns>, notes: &str, memory: Option<&MemoryLink>) -> Result<Self, CodexError> {
         let index = memory.map(|m| m.index_text(None, turns.who_cell().get()));
-        let told = crate::memory::after_bot(&turns.who_cell().instructions(), index.as_deref().unwrap_or(notes)); // S33
+        let (bot, rules_unread) = turns.who_cell().instructions();
+        let told = crate::memory::after_bot(&bot, index.as_deref().unwrap_or(notes)); // S33
         let mut params = thread_start_params(cwd, ephemeral, &told, memory.is_some());
         if memory.is_some_and(|m| m.rules_on()) {
             params["dynamicTools"] = crate::memory::tools::dynamic_tools(true).into(); // S36
@@ -88,6 +89,7 @@ impl Conversation {
         check_effective(&started, cwd)?;
         let thread_id = started["thread"]["id"].as_str().ok_or(CodexError::Protocol("thread/start without thread.id"))?.to_owned();
         turns.set_thread_model(&started);
+        turns.set_rules_unread(rules_unread); // S36
         // a new chat has no record yet: its own index says whether it starts tainted
         let host = memory.map(|m| m.host(&thread_id, None, None, turns.who_cell()));
         turns.set_memory(host.clone());

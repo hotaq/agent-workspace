@@ -123,7 +123,7 @@ if mode == "saved-session":
             continue
         turn += 1
         text = msg.get("message", {}).get("content", "")
-        if text == "/compact" and os.environ.get("FAKE_COMPACT"):
+        if os.environ.get("FAKE_COMPACT") and (text == "/compact" or (os.environ["FAKE_COMPACT"] == "compact-auto" and turn == 2)):
             if turn == 1:
                 init()  # a chat opened again: the first turn of this process is the compaction, its init comes first
             compaction(os.environ["FAKE_COMPACT"])  # the CLI's own words for a bare /compact (S25 F5); any other line is a plain turn

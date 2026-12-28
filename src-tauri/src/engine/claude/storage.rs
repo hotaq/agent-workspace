@@ -27,6 +27,8 @@ pub(crate) struct SavedSession {
     pub(crate) info: ChatInfo,
     pub(crate) model: String,
     pub(crate) turns: Vec<HistoryTurn>,
+    /// S36: the CLI compacted it, so it has been told the instructions of a later start (full reads only)
+    pub(crate) compacted: bool,
 }
 
 /// Encodes `cwd` using the pinned Claude CLI 2.1.309 project directory naming rule.
@@ -276,6 +278,7 @@ fn parse_session_file(file: File, id: &str, full: bool) -> Result<SavedSession, 
     let mut assistant_model: Option<String> = None;
     let mut request_model: Option<String> = None;
     let mut turns: Vec<HistoryTurn> = Vec::new();
+    let mut compacted = false;
     // the commands the model asked for (S21), by the id of the call, until their results come: (command, cwd)
     let mut pending: HashMap<String, (String, String)> = HashMap::new();
 
@@ -329,6 +332,7 @@ fn parse_session_file(file: File, id: &str, full: bool) -> Result<SavedSession, 
             .and_then(Value::as_str)
             .and_then(parse_rfc3339_secs);
         match kind {
+            "system" if full => compacted |= value["subtype"] == "compact_boundary",
             "api-request" if full => {
                 if let Some(m) = value["params"]["model"].as_str() {
                     request_model = Some(m.to_owned());
@@ -489,6 +493,7 @@ fn parse_session_file(file: File, id: &str, full: bool) -> Result<SavedSession, 
         },
         model,
         turns,
+        compacted,
     })
 }
 

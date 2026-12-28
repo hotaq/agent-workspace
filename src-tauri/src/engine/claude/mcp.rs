@@ -924,17 +924,18 @@ mod tests {
             is_error: false,
             saved: Some(Saved { scope: Scope::All, id: "i".into(), reference: "a1234567".into(), text: "Use tabs".into(), outside: true }),
             proposal: None,
+            same_rule: None,
         };
         let row = memory_row("tu-1", "memory_save", &saved).unwrap();
         assert_eq!((row.kind, row.phase, row.status.as_deref()), ("memory", "completed", Some("completed")));
         assert_eq!((row.detail["scope"].as_str(), row.detail["text"].as_str(), row.detail["outside"].as_bool()), (Some("all"), Some("Use tabs"), Some(true)));
-        let refused = Done { result: json!({"error": "memory_not_allowed", "message": "No."}), is_error: true, saved: None, proposal: None };
+        let refused = Done { result: json!({"error": "memory_not_allowed", "message": "No."}), is_error: true, saved: None, proposal: None, same_rule: None };
         assert_eq!(memory_row("tu-2", "memory_save", &refused).unwrap().status.as_deref(), Some("declined"));
-        let card = Done { result: json!({"proposed": true}), is_error: false, saved: None, proposal: Some("x".into()) };
+        let card = Done { result: json!({"proposed": true}), is_error: false, saved: None, proposal: Some("x".into()), same_rule: None };
         assert!(memory_row("tu-3", "memory_save", &card).is_none(), "the card is its own row");
-        let search = Done { result: json!({"results": [1, 2]}), is_error: false, saved: None, proposal: None };
+        let search = Done { result: json!({"results": [1, 2]}), is_error: false, saved: None, proposal: None, same_rule: None };
         assert_eq!(memory_row("tu-4", "memory_search", &search).unwrap().detail["count"], 2);
-        let bad = Done { result: json!({"error": "memory_bad_arguments"}), is_error: true, saved: None, proposal: None };
+        let bad = Done { result: json!({"error": "memory_bad_arguments"}), is_error: true, saved: None, proposal: None, same_rule: None };
         assert!(memory_row("tu-5", "memory_read", &bad).is_none());
     }
 }

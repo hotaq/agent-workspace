@@ -19,7 +19,7 @@
 //! - **No echo (§3):** a refusal carries only [`MemoryError::message`], never the text.
 
 use super::{HEADER, Memory, MemoryError, Note, Scope, clean, folder_name, looks_secret};
-use crate::bots::{Bots, BotsError, DEFAULT_ID, OUTSIDE, TURN, Who, WhoCell};
+use crate::bots::{Bots, BotsError, DEFAULT_ID, OUTSIDE, SAME, TURN, Who, WhoCell};
 use crate::engine::EngineId;
 use crate::store::ChatIndex;
 use crate::workspace::plain;
@@ -180,6 +180,8 @@ pub struct Done {
     pub saved: Option<Saved>,
     /// The text for the All-chats card (the owner decides)
     pub proposal: Option<String>,
+    /// S36: `rule_add` was refused as `rule_same`: that rule as the file has it, for the row (never in `result`)
+    pub same_rule: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -206,11 +208,11 @@ struct Entry {
 }
 
 fn done(result: Value) -> Done {
-    Done { result, is_error: false, saved: None, proposal: None }
+    Done { result, is_error: false, saved: None, proposal: None, same_rule: None }
 }
 
 fn refused(e: &MemoryError) -> Done {
-    Done { result: json!({ "error": e.kind(), "message": e.message() }), is_error: true, saved: None, proposal: None }
+    Done { result: json!({ "error": e.kind(), "message": e.message() }), is_error: true, saved: None, proposal: None, same_rule: None }
 }
 
 /// `YYYY-MM-DD` (UTC) of unix milliseconds
@@ -600,17 +602,18 @@ impl Chat {
     fn rule_add(&self, args: &Value) -> Done {
         let Some(rules) = self.rules.as_ref().filter(|r| r.bots.rules_on()) else { return refused(&MemoryError::BadArguments) };
         let mut inner = self.lock();
-        let checked = if std::mem::replace(&mut inner.ruled, true) { Err(TURN) } else { self.check_rule(rules, inner.state.tainted(), args) };
+        let mut same_rule = None;
+        let checked = if std::mem::replace(&mut inner.ruled, true) { Err(TURN) } else { self.check_rule(rules, inner.state.tainted(), args, &mut same_rule) };
         match checked {
             Ok(text) => {
                 inner.rule = Some(text);
                 done(json!({ "proposed": true, "saved": false, "message": "The owner is asked on a card. The rule is not saved yet." }))
             }
-            Err(e) => Done { is_error: true, ..done(json!({ "error": e.kind(), "message": e.message() })) },
+            Err(e) => Done { is_error: true, same_rule, ..done(json!({ "error": e.kind(), "message": e.message() })) },
         }
     }
 
-    fn check_rule(&self, rules: &Rules, tainted: bool, args: &Value) -> Result<Asked, BotsError> {
+    fn check_rule(&self, rules: &Rules, tainted: bool, args: &Value, same_rule: &mut Option<String>) -> Result<Asked, BotsError> {
         // the chat's own bot, never an argument (S33 B1)
         let bot = match self.who.get() {
             Who::Default => DEFAULT_ID.to_owned(),
@@ -619,14 +622,21 @@ impl Chat {
         };
         let args = arguments(args, &["text", "replaces"]).map_err(|_| BotsError::BadValue)?;
         let text = args.get("text").and_then(Value::as_str).ok_or(BotsError::BadValue)?;
-        let replaces = args.get("replaces").filter(|v| !v.is_null()).map(|v| v.as_str().ok_or(BotsError::BadValue)).transpose()?;
+        // a model may fill the optional field with nothing: a blank text names no rule, like `null`
+        let replaces = args.get("replaces").filter(|v| !v.is_null() && v.as_str().map(str::trim) != Some("")).map(|v| v.as_str().ok_or(BotsError::BadValue)).transpose()?;
         let engine = if self.engine == "claude" { EngineId::Claude } else { EngineId::Codex };
         // a chat that may hold other text asks only about a whole message of the owner's, so a file or a page can't ask,
         // and never about replacing a rule (decision 5)
-        if (tainted || rules.index.other_text(engine, &self.chat_id)) && (replaces.is_some() || !self.who.was_typed(text)) {
+        let outside = tainted || rules.index.other_text(engine, &self.chat_id);
+        if outside && (replaces.is_some() || !self.who.was_typed(text)) {
             return Err(OUTSIDE);
         }
-        rules.bots.check_rule(&bot, text, replaces)
+        let asked = rules.bots.check_rule(&bot, text, replaces);
+        // a chat with other text gets no rule text back
+        if !outside && asked.as_ref().is_err_and(|e| *e == SAME) {
+            *same_rule = rules.bots.rules(&bot).ok().and_then(|all| all.into_iter().find(|r| r.text == text.trim())).map(|r| r.text);
+        }
+        asked
     }
 
     /// The rule this turn's `rule_add` passed, once
@@ -1744,6 +1754,8 @@ mod tests {
             (json!({ "text": "rule 4", "replaces": "rule 3" }), "rule_same"),
             (json!({ "text": "rule 3", "replaces": "rule 3" }), "rule_same"),
             (json!({ "text": "new", "replaces": null }), "rule_full"),
+            (json!({ "text": "new", "replaces": "" }), "rule_full"),
+            (json!({ "text": "new", "replaces": "  " }), "rule_full"),
         ] {
             assert_eq!(ask(&chat, args.clone())["error"], code, "{args}");
             assert_eq!(chat.take_rule(), None);
@@ -1761,6 +1773,32 @@ mod tests {
             assert_eq!(chat.take_rule(), None);
         }
         assert_eq!(std::fs::read(lab.t.0.join("bots/rules.json")).unwrap(), kept, "the tool writes nothing");
+    }
+
+    /// S36 3b: the row of a `rule_same` shows the rule as the file has it; no other refusal and no chat with other text does
+    #[test]
+    fn s36_only_a_rule_same_refusal_of_a_clean_chat_shows_the_existing_rule() {
+        let lab = Lab::new();
+        for tainted in [false, true] {
+            let (chat, bots, index, cell) = rule_chat(&lab, true, tainted, Who::Default);
+            index.put(crate::store::Entry::claude_text(SESSION).tracked()).unwrap();
+            drop(bots.add_rule(DEFAULT_ID, "Answer in Thai."));
+            // typed as a whole, so a chat with other text reaches the lookup too
+            cell.keep_typed("t", "  Answer in Thai.  ");
+            let row = |args: Value| {
+                chat.new_turn();
+                let done = chat.call(RULE_ADD, &args);
+                assert!(done.result.get("text").is_none() && !done.result.to_string().contains("Thai"), "the model is told no rule: {}", done.result);
+                let activity = crate::workspace::Activity::memory("i", RULE_ADD, &done).unwrap();
+                serde_json::to_value(activity).unwrap()["detail"].clone()
+            };
+            // the model's spaces are not the file's text
+            let same = row(json!({ "text": "  Answer in Thai.  " }));
+            assert_eq!(same["error"], "rule_same");
+            assert_eq!(same.get("text"), (!tainted).then(|| json!("Answer in Thai.")).as_ref(), "tainted={tainted}");
+            let other = row(json!({ "text": "x".repeat(201) }));
+            assert!(other.get("error").is_some() && other.get("text").is_none(), "{other}");
+        }
     }
 
     #[test]
@@ -1792,6 +1830,14 @@ mod tests {
         assert_eq!(result(&tainted, words)["proposed"], true);
         cell.drop_typed("c");
         assert_eq!(result(&tainted, words)["error"], "rule_outside");
+        // a blank `replaces` names no rule here either: the same two answers
+        let blank = || {
+            tainted.new_turn();
+            tainted.call(RULE_ADD, &json!({ "text": words, "replaces": " " })).result
+        };
+        assert_eq!(blank()["error"], "rule_outside");
+        cell.keep_typed("d", words);
+        assert_eq!(blank()["proposed"], true);
     }
 
     #[test]

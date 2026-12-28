@@ -28,7 +28,7 @@ mod home;
 pub(crate) use home::{in_bot_folders, no_home, owners_servers};
 mod rules;
 pub use rules::{RULE_CHARS, Rule};
-pub(crate) use rules::{OUTSIDE, TURN};
+pub(crate) use rules::{OUTSIDE, SAME, TURN};
 
 /// The id of the bot made by the code (never in `bots.json`)
 pub const DEFAULT_ID: &str = "default";
@@ -103,7 +103,7 @@ The owner wrote these for this bot. They do NOT override the app's sandbox, file
 
 /// Where a live chat's [`Who`] is kept for the code that serves it (the memory tools): written by the app from the chat's own
 /// record before each send, read at every tool call. A chat the app has not told yet is Default (today's behaviour).
-pub struct WhoCell(std::sync::Mutex<Who>, std::sync::Mutex<String>, std::sync::Mutex<Vec<(String, String)>>);
+pub struct WhoCell(std::sync::Mutex<Who>, std::sync::Mutex<(String, bool)>, std::sync::Mutex<Vec<(String, String)>>);
 
 /// I1: the instructions are never printed
 impl std::fmt::Debug for WhoCell {
@@ -127,12 +127,12 @@ impl WhoCell {
         *self.0.lock().unwrap_or_else(|e| e.into_inner()) = who;
     }
 
-    /// The bot block ([`Bots::told`]) a Codex thread started for this chat is told
-    pub fn instructions(&self) -> String {
+    /// The bot block ([`Bots::told`]) a Codex thread started for this chat is told, and whether its rules were left out unread
+    pub fn instructions(&self) -> (String, bool) {
         self.1.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    pub fn set_instructions(&self, block: String) {
+    pub fn set_instructions(&self, block: (String, bool)) {
         *self.1.lock().unwrap_or_else(|e| e.into_inner()) = block;
     }
 
@@ -684,18 +684,19 @@ impl Bots {
 
     /// What a new chat of `who` is told for its bot (S33 I2): [`INSTRUCTIONS_HEADER`], then the instructions as the strict
     /// read gives them (cleaned, capped, no secret), then its rules (S36). Default has rules only. Empty for `NoBot`, or with
-    /// neither.
-    pub fn told(&self, who: &Who) -> String {
+    /// neither. With it (S36): were its rules left out because `rules.json` can't be read?
+    pub fn told(&self, who: &Who) -> (String, bool) {
         let (id, instructions) = match who {
             Who::Default => (DEFAULT_ID, String::new()),
             Who::Bot(id) => match self.find(id) {
                 Ok(b) => (id.as_str(), b.instructions),
-                Err(_) => return String::new(),
+                Err(_) => return Default::default(),
             },
-            Who::NoBot => return String::new(),
+            Who::NoBot => return Default::default(),
         };
         let block = if instructions.is_empty() { instructions } else { format!("{INSTRUCTIONS_HEADER}\n\n{instructions}") };
-        crate::memory::after_bot(&block, &self.rules_block(id))
+        let (rules, unread) = self.rules_block(id);
+        (crate::memory::after_bot(&block, &rules), unread)
     }
 
     pub(crate) fn find(&self, bot: &str) -> Result<Bot, BotsError> {

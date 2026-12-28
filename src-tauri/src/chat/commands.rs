@@ -414,6 +414,13 @@ pub async fn chat_open<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats
     }).await
 }
 
+/// S36: once a start: the chat was told nothing of its bot's rules, as `rules.json` can't be read
+fn say_rules_unread<R: Runtime>(app: &AppHandle<R>, chat: &str, turns: &Turns) {
+    if turns.take_rules_unread() {
+        drop(app.emit(RULES_UNREAD, serde_json::json!({ "chat": chat })));
+    }
+}
+
 #[tauri::command]
 pub async fn chat_send<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>>, chat: String, text: String) -> Result<Answer, ErrorPayload> {
     let chats = chats(&state);
@@ -437,7 +444,10 @@ pub async fn chat_send<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats
     let chosen = entry.pick.lock().unwrap().clone();
     work(move || {
         if entry.engine == EngineId::Claude {
-            return chats.send_claude(&chat, &entry, since, turn, reserved, expiries, &text, &app);
+            say_rules_unread(&app, &chat, &entry.turn); // S36: the chat started with its session
+            let answer = chats.send_claude(&chat, &entry, since, turn, reserved, expiries, &text, &app);
+            say_rules_unread(&app, &chat, &entry.turn); // S36: the CLI compacted it during this turn
+            return answer;
         }
         let mut gate = crate::memory::suggest::Gate::default(); // S11: the suggestion block never shows while it streams
         let model = chosen.as_ref().map(|p| p.model.clone());
@@ -472,6 +482,8 @@ pub async fn chat_send<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats
                 || drop(app.emit(COMPACTED, CompactedPayload { chat: chat.clone(), turn })),
                 |card| drop(app.emit(APPROVAL, card)),
                 || drop(app.emit(FOLDER_RESTARTED, serde_json::json!({ "chat": chat }))),
+                // S36: here, not earlier: the thread this message goes on may be one that only now stood in
+                || say_rules_unread(&app, &chat, &entry.turn),
             )
         });
         let tools = entry.memory_chat();
@@ -528,7 +540,11 @@ pub async fn chat_compact<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Ch
     }
     work(move || {
         if entry.engine == EngineId::Claude {
-            let compacted = || drop(app.emit(COMPACTED, CompactedPayload { chat: chat.clone(), turn }));
+            let compacted = || {
+                drop(app.emit(COMPACTED, CompactedPayload { chat: chat.clone(), turn }));
+                entry.turn.compacted(); // S36
+                say_rules_unread(&app, &chat, &entry.turn);
+            };
             let context = |c: ContextUse| drop(app.emit(CONTEXT, ContextPayload { chat: chat.clone(), turn, used: c.used, window: c.window }));
             return chats.compact_claude(&chat, &entry, since, compacted, context);
         }

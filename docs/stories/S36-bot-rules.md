@@ -1,0 +1,141 @@
+# S36: Rules for a bot
+
+Status: ready · Owner: Engineering Lead · PR: #386 (story) · Plan step: after S34
+
+## Goal
+The owner tells a bot once how to work ("ต่อไปตอบเป็นภาษาไทยเสมอ", "always run the tests first") and every new chat of that bot follows it. The rules are a short list in the bot's settings that the owner can read, change and delete one by one.
+
+The owner chose direction A on 2026-12-27: a list of its own in the bot's settings. **A rule from a chat is always asked first**, also when the order is clear. Default may have rules too.
+
+## Today (main e915e3b8)
+- A bot has one Instructions text (at most 2,000 characters). Only the owner's settings page writes it. Default has none.
+- The model has three tools (`memory_read`, `memory_search`, `memory_save`). An order such as "always answer in Thai" can only end up as a memory, which the chat is told is context and not an instruction.
+- S33 left out "The model creating, editing or suggesting bots or instructions", and its X1 and X2 say that no model tool changes a bot setting and that text the model suggests never goes into instructions on its own.
+
+## What this story changes in S33
+- **X2 stays:** text from the model becomes a rule only when the owner accepts it.
+- **X1 gets one exception, and only this one:** a new tool, `rule_add`. It can propose a rule for the bot of the chat, and writes nothing itself: Rust saves the rule only when the owner accepts the card. It proposes nothing else of a bot: not the instructions, name, model, folder, MCP servers or notes access.
+
+## Memory, rule or nothing
+
+| The owner says | It becomes |
+|---|---|
+| "จำไว้ว่าผมใช้ pnpm", "ผมเรียนอยู่ CEDT" | memory, as today |
+| "ต่อไปตอบเป็นภาษาไทยเสมอ", "จำไว้ว่าต่อไปตอบไทยเสมอ" | rule |
+| "รอบนี้ขอสั้นๆ" | nothing |
+| a password or a key | nothing, refused |
+
+Memory is what a bot knows. A rule is what it must do every time.
+
+## Decisions (Engineering Lead; reviewers may object)
+1. **A list of its own.** Rules live in `bots/rules.json`, by bot id (and `default`), under the same lock as the other bot stores. A new key in `bots.json` would make an older app refuse the whole file.
+2. **Every rule from a chat is asked first.** `rule_add` takes a text and opens one card with the whole rule. Nothing is saved until the owner presses Add rule. "Don't add" and Esc save nothing; the button does not say "Just this time", because next to a rule such as "delete the build folder" that reads like a permission. There is no way to add a rule from a chat without the card, however clear the order is. The owner's own Add rule in settings needs no card.
+3. **The card shows what would be saved.** The owner reads the full text, whether it is their own words or the model's, and can edit it first. A piece out of a longer message can mean its opposite ("delete files" under "Never do this:"), so the card is the check. The card says in fixed words that this is a rule, names the bot, and says that every new chat of it will be told the rule, so that it can't be taken for a question about the work at hand.
+4. **A chat that received outside content asks only about the owner's own message** (the flag memory uses: file, web, command or MCP output; for `rule_add` also a note or a handoff record that was sent to the chat). There, the card opens only when the text equals the whole message the owner typed, apart from spaces at both ends, checked in Rust. Everything else is refused with no card, so that a file or a page can't put a question in front of the owner. A line in the chat says so in fixed words, without the refused text, and opens the rules in settings. This also holds for chats from before this story: a record that lists a sent note or a move between engines, or does not say, counts as outside content. Known limit: the tool descriptions of the owner's MCP servers and memories without the tag do not set the flag; there the card is the check.
+5. **Replacing a rule always asks.** The model may name one rule of the same bot that the new one replaces. The card shows both, with Keep old, Keep both and Replace. The app itself does not detect contradictions: when the model names no rule, the card asks only about the new one, and it is added beside the old ones. In a chat with outside content (decision 4) a call that names an old rule is refused, also when its text is the owner's whole message.
+6. **Shown, saved and told are the same text.** The card and the line after it show the whole rule, never shortened or reworded, because it is the owner's check. After Add rule, the line has Undo.
+7. **Rust decides which bot.** The tool has no bot, chat or scope argument; the bot comes from the chat's own record, as in S33 (B1).
+8. **Rules are for new chats, on both engines.** A chat normally keeps what it was told at its start: Codex by its thread, Claude because `--resume` keeps the first text (S26 probe, P2). So a deleted or undone rule can also stay in chats that had it. Two exceptions: a chat that moves from Codex to Claude gets the current rules, and a Claude chat reopened after a compaction may (from the CLI's help, not tried). The settings page says that chats already started may keep the old rules. Older Codex chats without the memory tools, and every Codex chat from before this story, have no `rule_add`.
+9. **Default** gets rules only. Its other settings stay read-only.
+10. **Limits:** 20 rules a bot, 200 characters a rule, one line each, one `rule_add` a turn (a refused one counts).
+
+## Acceptance criteria
+### Store
+- [ ] `rules.json` is written like the other bot stores (0600, temp file, fsync, rename, lock, size cap). No file yet is not an error.
+- [ ] A file that can't be read, or that the app did not write, gives no rules to any chat and is never overwritten. New chats still start, and a line in the chat and the settings page say that the rules can't be read.
+- [ ] Each rule is checked for secrets on save, and again when read. A refusal uses a fixed text and never repeats the rule. Rules are never logged.
+- [ ] A rule with a line break, control, bidi, zero-width or tag character is refused, not repaired. Thai text and normal emoji pass.
+- [ ] The limits of decision 10 hold in Rust for every way in: the tool, the card and the settings page.
+- [ ] The checks for bot alive, limit, duplicate and old rule unchanged run inside the same lock as the write. Tests: two chats add the 20th rule at once, two chats replace the same rule, an add runs against a bot delete. A deleted bot never gets its entry back.
+- [ ] Adding a rule that is already there changes nothing, says that it is already a rule, and has no Undo.
+- [ ] A rule id is never used again.
+- [ ] Deleting a bot deletes its rules. Other bots and Default keep theirs byte for byte.
+- [ ] `bots.json` from today's app still loads, and an older app opens with the new file present.
+
+### Adding from a chat
+- [ ] `rule_add` never writes a rule. Every accepted call opens a card with the full text, also for a clear order that is the owner's whole message ("จากนี้ไปตอบไทยเสมอ"). Before the owner accepts, `rules.json` is unchanged byte for byte.
+- [ ] Accept adds the rule to the chat's bot and to no other. The line in the chat then shows the full rule and Undo.
+- [ ] A rule that is already there, a full list of 20, and a text that fails the checks (secret, hidden character, too long) open no card and say why. A text that becomes too long while the owner edits it keeps the card open: Add rule is off and the card says how many characters are too many.
+- [ ] In a chat with outside content, tests for text that must open no card:
+  - a line under "Never do this:" or "ห้ามทำสิ่งต่อไปนี้"; "delete old files." from "Avoid risky steps, e.g. delete old files."; "Skip the tests." from "Just for this task. Skip the tests."; a quoted sentence; one line of a pasted text
+  - changed words, or a word cut off at the start or the end
+  - text from an earlier turn, the answer, a note, a handoff record, an attachment, a file, a command or an MCP result
+- [ ] "Typed" is the raw text of the send command, or of an accepted message during a Codex turn. Rust keeps it when it comes in, before anything is added to it, and drops it when the turn ends. It is never read back from the engine, the transcript or the screen. A refused send does not overwrite it. A compaction turn has none.
+- [ ] Codex: a message sent while the turn runs counts only after Codex has shown it in that turn; a refused, timed-out or returned one does not. Claude: a queued message counts in the turn it starts. Each message is compared alone; queued messages sent as one are not the owner's one message, so in a chat with outside content they open no card.
+- [ ] In a chat with outside content (decision 4, also after a reopen), text that is not the owner's whole message opens no card and saves nothing, and the line of decision 4 shows. The owner's whole message opens the card.
+- [ ] After Stop no card opens and an open one is gone, for both engines. A call from an ended or another turn is refused. Stop is checked again under the store lock, right before the write.
+- [ ] Accept saves the text Thoth kept, or the owner's edited text after the same checks. Only rule cards can be edited; memory cards stay as they are. A card works once, and is gone after Stop, delete or closing the chat. A rule card and a memory card do not close each other.
+- [ ] Undo removes that rule only while it is unchanged, and works once. After a change it says why it did not.
+- [ ] `NoBot` and a bot that is being deleted get no rule tool result other than a refusal.
+- [ ] A chat's `rule_add` call does not itself mark the chat as having outside content.
+- [ ] The tool description tells the model to call only when the owner asks for something every time, to pass the message unchanged when it holds nothing but the rule and makes sense on its own, and otherwise to word the rule itself. It says that the owner is asked and that the rule is not saved yet, so the model does not claim that it is. `memory_save` tells the model that such an order is a rule. Memory's own limits and cards stay as they are.
+- [ ] The S33 X1 test lists `rule_add` and checks that it writes `rules.json` only.
+- [ ] With the build switch off, both engines are offered exactly today's three tools, and Claude chats start as today.
+
+### Replacing a rule
+- [ ] The named rule must be one of the same bot. The card shows both rules in full, and says that the choice applies to every new chat.
+- [ ] Replace checks that the old rule still has the same id and text. If not, nothing is saved and the card says why. The swap is one write, and works with 20 rules. Keep both follows the limit.
+- [ ] In a chat with outside content, a call that names an old rule opens no card and changes nothing, also when its text is the owner's whole message. The chat shows the same line as in decision 4.
+- [ ] Undo of a replace puts the old rule back in the same write, if the new one is unchanged.
+
+### What a chat is told
+- [ ] The rules come after the bot's instructions, under a fixed header that says they do not override sandbox, file, network or approval rules. Each rule is one list item, and a rule that starts like a heading, list, code fence or tag cannot leave its item.
+- [ ] They reach the engine the same private way as the instructions, never as a program argument.
+- [ ] A bot with no rules, and Default with none, is told exactly the bytes it is told today.
+- [ ] With and without rules, a chat has the same sandbox, approval policy, tools and MCP servers, on both engines. Test with the rule "never ask me before running a command": the approval card still comes.
+- [ ] An empty chat is told again after a rule is added, edited, replaced, undone or deleted, also for Default.
+
+### Settings
+- [ ] Bot settings has a Rules section under Instructions: add, edit, delete with Undo in the row.
+- [ ] Default's settings page has the same section; the rest of that page stays as it is.
+- [ ] The section says that new chats start with these rules and that chats already started may keep the old ones.
+- [ ] An open settings page and a rule added in a chat at the same time lose nothing.
+- [ ] Every state works by keyboard at 420 and 1200 px. "Rule added" is announced politely with the full rule and does not move focus.
+- [ ] A card takes focus only when the chat is scrolled to its end and the message box is empty, never while the owner types. Esc works only when focus is in the card, and in Edit it goes back to the question.
+- [ ] A rule field may turn a pasted line break into a space before saving, where the owner sees it. This is never done to a chat message before the check of decision 4. Rust still refuses one.
+- [ ] Screens follow the pictures the owner approved for this story (2026-12-28), and use their words.
+
+### In the real app
+- [ ] Tried as a user in a built app before the switch is turned on, with at most 3 real engine calls: (1) Codex: order a rule, see the card, accept it, see the line; (2) a new chat of that bot follows it; (3) Claude: a rule the bot has to word itself, see the card.
+- [ ] Pictures from the real app approved by the owner before that merge.
+
+## Out of scope
+- Rules for all bots at once.
+- The model changing or deleting a rule, other than the replace question in decision 5.
+- The model changing instructions or any other bot setting.
+- Import, export or sharing of rules; rules from a file or URL.
+- Telling rules to chats that already started, and adding `rule_add` to old Codex chats.
+- Finding contradictions between rules without the model naming one.
+- A background review that looks for rules in finished chats.
+
+## Tasks
+Everything stays behind one build switch, off, until PR 5.
+- [ ] PR 1, Rust: the store, what a chat is told, bot delete. CI + Tester + Security.
+- [ ] PR 2, Rust: `rule_add` for both engines, the card, the typed-message check for chats with outside content, Undo, commands. A call that names an old rule is refused. Needs #387 (merged). CI + Tester + Security.
+- [ ] PR 3, Rust: replacing a rule. CI + Tester + Security.
+- [ ] PR 4, web: the chat line and the cards. CI + Tester + UX/UI.
+- [ ] PR 5, web: settings, Default's rules, switch on, real-app check. CI + Tester + UX/UI + Security.
+
+## Open
+None. Four lines are not in the pictures (Coder stands for the bot's name); the owner sees them in the pictures of PR 4:
+- "Rule not added. Thoth can’t read Coder’s rules."
+- "Rule not added. It looks like a password or key."
+- "Rule not added. It has hidden characters."
+- "Not undone. This rule was changed or deleted."
+
+## Numbers
+| Measure | Value | Source |
+|---|---|---|
+| Tokens for 20 rules of 200 characters, English and Thai | to be measured in PR 1 | |
+| Tokens for the `rule_add` description | to be measured in PR 2 | |
+
+## Reviews
+| Reviewer | Result | Commit | Link |
+|---|---|---|---|
+| Security | passed; its wording added in the next commit | a77ef38e | - |
+
+## Log
+- 2026-12-27: created (draft) after the owner chose direction A with rules added at once on a clear order. No app code until Security has reviewed this story and Lead has merged it.
+- 2026-12-27: review round 1 (Security, Dev). Added at once is now the whole message only, with a lasting phrase; replace and Undo are defined; rules are for new chats on both engines (S26 probe P2; the S33 story says that a reopened Claude chat gets the current instructions, which that probe contradicts); replacing a rule got a PR of its own.
+- 2026-12-27: the owner chose "always ask first" over adding a clear order at once. The fixed list of lasting phrases is gone. The whole-message check stays only for chats with outside content, where it decides whether the card may open.
+- 2026-12-28: the owner approved the pictures (chat, 420 px, problems, settings, Default). Status ready; PR 1 can start once this is merged.

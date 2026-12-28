@@ -5,19 +5,25 @@ import { memo, useState } from "react";
 import { T } from "../../copy/strings.ts";
 import { Chevron, Glyph, type GlyphName } from "../../ui/icons.tsx";
 import { MemoryLine, type UndoResult } from "../memory/MemoryLine.tsx";
+import { refusedView } from "../rules/RuleCard.tsx";
+import { RuleLine } from "../rules/RulesLook.tsx";
 import { type LogLine, type MemRow, type Row, type Step, type StepKind, baseName, diffLines, hasBody, logState, logText, outputLines, shownPath, stepView } from "./folder.ts";
 
 const KIND_GLYPH: Record<StepKind, GlyphName> = { cmd: "term", file: "file", edit: "file", web: "web", mcp: "plug", blocked: "no" };
 
 /** `folder`: the chat's folder (real path): a file inside it is named from there (mock A). S28: `onUndo` and `onOpenMemory` are the memory
  *  lines' (Undo, "Open Memory"); with none, a memory line has no button */
-export const Steps = memo(function Steps({ rows, folder = null, onUndo, onOpenMemory }: { rows: Row[]; folder?: string | null; onUndo?: (row: MemRow, confirmed: boolean) => Promise<UndoResult>; onOpenMemory?: () => void }) {
+export const Steps = memo(function Steps({ rows, folder = null, onUndo, onOpenMemory, bot = "Default", onOpenRules }: { rows: Row[]; folder?: string | null; onUndo?: (row: MemRow, confirmed: boolean) => Promise<UndoResult>; onOpenMemory?: () => void; /** S36: the chat's bot, for a refused rule's line */ bot?: string; onOpenRules?: () => void }) {
   if (rows.length === 0) return null;
   const scopeName = folder ? baseName(folder) : T.memo.allChats;
+  const ruleLine = (r: MemRow) => {
+    const view = refusedView(r.error ?? "");
+    return view && <RuleLine key={r.id} line={view} bot={bot} onAct={() => onOpenRules?.()} />;
+  };
   return (
     <div className="steps" data-testid="steps">
       {rows.map((r) =>
-        r.row === "log" ? <Log key={r.id} line={r} /> : r.row === "mem" ? <MemoryLine key={r.id} row={r} scopeName={scopeName} onUndo={onUndo} onOpenMemory={onOpenMemory} /> : <StepLine key={r.id} step={r} folder={folder} />,
+        r.row === "log" ? <Log key={r.id} line={r} /> : r.row !== "mem" ? <StepLine key={r.id} step={r} folder={folder} /> : r.rule ? ruleLine(r) : <MemoryLine key={r.id} row={r} scopeName={scopeName} onUndo={onUndo} onOpenMemory={onOpenMemory} />,
       )}
     </div>
   );

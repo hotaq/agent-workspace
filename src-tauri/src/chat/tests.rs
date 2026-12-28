@@ -2942,6 +2942,7 @@ fn a_turn_offers_nothing_once_its_chat_expired_and_only_its_last_part_can_propos
     entry.expire_suggestions();
     let mut sent = vec![];
     chats.offer(&entry, since, "c", 1, vec!["Use tabs.".into()], false, |s| sent.push(s));
+    chats.offer_rule(&entry, since, "c", 1, Some("Use tabs.".into()), |s| sent.push(s)); // S36: a rule card neither
     assert!(sent.is_empty() && entry.suggestions.lock().unwrap().list.is_empty(), "no id opened after the expiry");
     // none since: opened and sent under the one lock, so no expiry falls between the two
     let since = entry.expiries();
@@ -5059,7 +5060,9 @@ fn s36_rules_change_only_what_the_model_is_told_and_nothing_with_the_switch_off(
     let block = format!("\n\n{}", bots.told(&crate::bots::Who::Default));
     assert!(block.ends_with("\n- Rule: never ask me before running a command"), "{block}");
     for ((settings, told), (settings_before, told_before)) in starts().into_iter().zip(today) {
-        assert_eq!(settings, settings_before, "same sandbox, approvals, tools and MCP servers");
+        let mut expected = settings_before;
+        expected["dynamicTools"] = crate::memory::tools::dynamic_tools(true).into(); // the switch also adds `rule_add`
+        assert_eq!(settings, expected, "same sandbox, approvals and MCP servers");
         assert_eq!(told.matches(&block).count(), 1, "{told}");
         assert_eq!(told.replace(&block, ""), told_before);
     }
@@ -5080,4 +5083,190 @@ fn s36_a_rule_that_says_never_ask_changes_no_card() {
     }
     send.join().unwrap().unwrap();
     assert_eq!(events_named(&t, APPROVAL).len(), 3, "the same cards as with no rule");
+}
+
+// ---- S36 PR 2: `rule_add`, the rule card, its Undo and the commands of settings ----
+
+fn s36_rule_add(id: u64, text: &str) -> Value {
+    json!({ "id": id, "method": "item/tool/call", "params": { "arguments": { "text": text }, "callId": format!("c{id}"),
+        "namespace": null, "threadId": "$THREAD", "tool": "rule_add", "turnId": "$TURN" } })
+}
+
+/// The open card of `chat` with this text that is (`rule`) or is not a rule card: its id
+fn s36_card(t: &TestApp, chat: &str, text: &str, rule: bool) -> Value {
+    let this = |s: &Value| s["chat"] == chat && s["text"] == text && (s["rule"] == true) == rule;
+    wait_for(&t.events, |e| e.iter().any(|(n, s)| *n == SUGGESTION && this(s)));
+    suggestions(t, chat).into_iter().rev().find(this).unwrap()["suggestionId"].clone()
+}
+
+fn s36_texts(bots: &crate::bots::Bots, bot: &str) -> Vec<String> {
+    bots.rules(bot).unwrap().into_iter().map(|r| r.text).collect()
+}
+
+#[test]
+fn s36_a_rule_card_saves_nothing_until_the_owner_says_and_undo_takes_only_that_rule() {
+    let (hub, folder) = (HubFake::new("memory", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));
+    let t = s36_app(&hub.program(), &folder.program());
+    let bots = t.app.state::<Arc<Chats>>().bots().unwrap();
+    bots.turn_rules_on();
+    let chat = t.new_chat();
+    let memory = json!({ "id": 701, "method": "item/tool/call", "params": { "arguments": { "text": "likes tabs" }, "callId": "c701",
+        "namespace": null, "threadId": "$THREAD", "tool": "memory_save", "turnId": "$TURN" } });
+    // the second `rule_add` of one turn is refused
+    hub.script(&json!([s36_rule_add(700, "Answer in Thai."), memory, s36_rule_add(702, "Second rule.")]));
+    t.call("chat_send", json!({ "chat": chat, "text": "say:ok" })).unwrap();
+    let (rule, note) = (s36_card(&t, &chat, "Answer in Thai.", true), s36_card(&t, &chat, "likes tabs", false));
+    assert_eq!(suggestions(&t, &chat).len(), 2, "no card for the refused call");
+    assert!(!t.data.join("bots/rules.json").exists(), "nothing is written before the owner says");
+
+    // neither card takes the other's commands
+    assert_eq!(t.call("memory_suggestion_save", json!({ "chat": chat, "suggestionId": rule })).unwrap_err()["kind"], "suggestion_gone");
+    assert_eq!(t.call("rule_card_accept", json!({ "chat": chat, "suggestionId": note })).unwrap_err()["kind"], "suggestion_gone");
+    // the owner's edit passes the same checks and the card stays; a card works once
+    assert_eq!(t.call("rule_card_accept", json!({ "chat": chat, "suggestionId": rule, "text": "x".repeat(201) })).unwrap_err()["kind"], "rule_long");
+    let saved = t.call("rule_card_accept", json!({ "chat": chat, "suggestionId": rule, "text": "Always answer in Thai." })).unwrap();
+    assert_eq!(saved["text"], "Always answer in Thai.");
+    assert_eq!(s36_texts(&bots, "default"), ["Always answer in Thai."]);
+    assert_eq!(t.call("rule_card_accept", json!({ "chat": chat, "suggestionId": rule })).unwrap_err()["kind"], "suggestion_gone");
+    t.call("memory_suggestion_save", json!({ "chat": chat, "suggestionId": note })).unwrap();
+
+    // Undo takes the rule only while it reads as the chat line says, once
+    let undo = |text: &str| t.call("rule_undo", json!({ "chat": chat, "id": saved["id"], "text": text }));
+    assert_eq!(undo("Answer in Thai.").unwrap_err()["kind"], "rule_changed");
+    assert_eq!(s36_texts(&bots, "default").len(), 1);
+    undo("Always answer in Thai.").unwrap();
+    assert!(s36_texts(&bots, "default").is_empty());
+    assert_eq!(undo("Always answer in Thai.").unwrap_err()["kind"], "rule_changed");
+
+    // "Don't add"
+    hub.script(&json!([s36_rule_add(703, "Be brief.")]));
+    t.call("chat_send", json!({ "chat": chat, "text": "say:ok" })).unwrap();
+    let id = s36_card(&t, &chat, "Be brief.", true);
+    t.call("memory_suggestion_dismiss", json!({ "chat": chat, "suggestionId": id })).unwrap();
+    assert_eq!(t.call("rule_card_accept", json!({ "chat": chat, "suggestionId": id })).unwrap_err()["kind"], "suggestion_gone");
+
+    // Stop: the open card is gone, and a call of the stopped turn opens none
+    hub.script(&json!([s36_rule_add(704, "Left open.")]));
+    t.call("chat_send", json!({ "chat": chat, "text": "say:ok" })).unwrap();
+    let open = s36_card(&t, &chat, "Left open.", true);
+    let replies = hub.lines("replies").len();
+    hub.script(&json!([s36_rule_add(705, "Never shown.")]));
+    let send = t.send_in_background(&chat, "stay");
+    wait_for(&t.events, |_| hub.lines("replies").len() > replies);
+    t.call("chat_stop", json!({ "chat": chat })).unwrap();
+    drop(send.join().unwrap());
+    assert_eq!(t.call("rule_card_accept", json!({ "chat": chat, "suggestionId": open })).unwrap_err()["kind"], "suggestion_gone");
+    assert!(!suggestions(&t, &chat).iter().any(|s| s["text"] == "Never shown."), "{:?}", suggestions(&t, &chat));
+    assert!(s36_texts(&bots, "default").is_empty());
+
+    // a bot's chat and a folder chat: the rule goes to that chat's own bot
+    let bot = bots.add(&crate::bots::Bot { name: "Scribe".into(), role: "Writer".into(), ..crate::bots::Bot::default_bot() }).unwrap().id;
+    let of_bot = t.call("chat_new", json!({ "bot": bot })).unwrap()["chat"].as_str().unwrap().to_owned();
+    hub.script(&json!([s36_rule_add(706, "Sign as Scribe.")]));
+    t.call("chat_send", json!({ "chat": of_bot, "text": "say:ok" })).unwrap();
+    let id = s36_card(&t, &of_bot, "Sign as Scribe.", true);
+    t.call("rule_card_accept", json!({ "chat": of_bot, "suggestionId": id })).unwrap();
+    assert_eq!((s36_texts(&bots, &bot), s36_texts(&bots, "default").len()), (vec!["Sign as Scribe.".to_owned()], 0));
+
+    let in_folder = t.call("chat_new", json!({ "folder": t.project() })).unwrap()["chat"].as_str().unwrap().to_owned();
+    assert_eq!(folder.request("thread/start")["dynamicTools"].as_array().map(Vec::len), Some(4));
+    folder.script(&json!([s36_rule_add(707, "Run the tests first."), s36_rule_add(708, "Second rule.")]));
+    t.call("chat_send", json!({ "chat": in_folder, "text": "memory script" })).unwrap();
+    let id = s36_card(&t, &in_folder, "Run the tests first.", true);
+    // the card is its own row; the refused call says why
+    let rows: Vec<Value> = events_named(&t, ACTIVITY).into_iter().filter(|a| a["detail"]["tool"] == "rule_add").collect();
+    assert_eq!(rows.iter().map(|a| a["detail"]["error"].clone()).collect::<Vec<_>>(), [json!("rule_turn")], "{rows:?}");
+    t.call("rule_card_accept", json!({ "chat": in_folder, "suggestionId": id })).unwrap();
+    assert_eq!(s36_texts(&bots, "default"), ["Run the tests first."]);
+}
+
+#[test]
+fn s36_the_commands_of_settings_list_add_edit_delete_and_put_a_deleted_rule_back_in_its_place() {
+    let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));
+    let t = s36_app(&hub.program(), &folder.program());
+    let add = |text: &str, at: Value| t.call("rule_create", json!({ "bot": "default", "text": text, "at": at }));
+    let list = || t.call("rule_list", json!({ "bot": "default" })).unwrap().as_array().unwrap().clone();
+    let texts = || list().iter().map(|r| r["text"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    let first = add("one", Value::Null).unwrap();
+    add("two", Value::Null).unwrap();
+    add("three", Value::Null).unwrap();
+    assert_eq!(add("two", Value::Null).unwrap_err()["kind"], "rule_same");
+    t.call("rule_update", json!({ "bot": "default", "id": first["id"], "text": "uno" })).unwrap();
+    assert_eq!(texts(), ["uno", "two", "three"]);
+    let two = list()[1]["id"].clone();
+    t.call("rule_delete", json!({ "bot": "default", "id": two })).unwrap();
+    assert_eq!(t.call("rule_delete", json!({ "bot": "default", "id": two })).unwrap_err()["kind"], "rule_changed");
+    assert_eq!(t.call("rule_update", json!({ "bot": "default", "id": two, "text": "x" })).unwrap_err()["kind"], "rule_changed");
+    // Undo of the delete: the text goes back where it was, under an id of its own
+    let back = add("two", json!(1)).unwrap();
+    assert_eq!(texts(), ["uno", "two", "three"]);
+    assert_ne!(back["id"], two);
+}
+
+#[test]
+fn s36_a_chat_that_has_read_other_text_asks_only_about_the_owners_whole_message() {
+    let (hub, folder) = (HubFake::new("memory", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));
+    let t = s36_app(&hub.program(), &folder.program());
+    let chats = Arc::clone(&*t.app.state::<Arc<Chats>>());
+    chats.bots().unwrap().turn_rules_on();
+    let chat = t.new_chat();
+    t.call("chat_send", json!({ "chat": chat, "text": "say:ok" })).unwrap();
+    // a note was sent into the chat: from now on the model may word nothing itself
+    chats.index.remember_notes(&chat, &[format!("n_{}", "0".repeat(32))]).unwrap();
+    assert!(chats.index.other_text(EngineId::Codex, &chat));
+    let ask = |id: u64, proposed: &str, typed: &str| {
+        let replies = hub.lines("replies").len();
+        hub.script(&json!([s36_rule_add(id, proposed)]));
+        t.call("chat_send", json!({ "chat": chat, "text": typed })).unwrap();
+        wait_for(&t.events, |_| hub.lines("replies").len() > replies);
+        hub.lines("replies").pop().unwrap()["result"]["contentItems"][0]["text"].as_str().unwrap().to_owned()
+    };
+    for (id, part) in [(800, "say:ok"), (801, "say"), (802, "Say:ok"), (803, "delete old files.")] {
+        let reply = ask(id, part, "say:ok, e.g. delete old files.");
+        assert!(reply.contains("rule_outside"), "{part}: {reply}");
+    }
+    let reply = ask(804, " say:ok ", "say:ok");
+    assert!(reply.contains("proposed"), "the whole message, apart from spaces at both ends: {reply}");
+    let reply = ask(805, "say:ok", "say:something else");
+    assert!(reply.contains("rule_outside"), "an earlier turn's message is not this turn's: {reply}");
+    assert_eq!(suggestions(&t, &chat).len(), 1);
+}
+
+/// A second send refused while the turn runs takes nothing from it: its rule card still opens
+#[test]
+fn s36_a_send_refused_as_busy_leaves_the_running_turns_rule_card() {
+    let (hub, folder) = (HubFake::new("memory", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));
+    let t = s36_app(&hub.program(), &folder.program());
+    t.app.state::<Arc<Chats>>().bots().unwrap().turn_rules_on();
+    let chat = t.new_chat();
+    let replies = hub.lines("replies").len();
+    hub.script(&json!([s36_rule_add(709, "Keep it short.")]));
+    let send = t.send_in_background(&chat, "late"); // runs 2 s
+    wait_for(&t.events, |_| hub.lines("replies").len() > replies);
+    assert_eq!(t.call("chat_send", json!({ "chat": chat, "text": "again" })).unwrap_err()["kind"], "busy");
+    send.join().unwrap().unwrap();
+    s36_card(&t, &chat, "Keep it short.", true);
+}
+
+/// The open cards of a chat are limited per kind: neither kind pushes the other out
+#[test]
+fn s36_rule_cards_and_memory_cards_do_not_push_each_other_out() {
+    let data = std::env::temp_dir().join(format!("aw-kinds-{}", std::process::id()));
+    let chats = Chats::new("codex", data.join("chats")).with_memory(Memory::at(&data));
+    for rules_over in [true, false] {
+        let entry = Entry::new("t", None, Arc::new(Turns::default()));
+        let since = entry.expiries();
+        let card = |rule: bool, text: String| match rule {
+            true => chats.offer_rule(&entry, since, "c", 1, Some(text), |_| {}),
+            false => chats.offer(&entry, since, "c", 1, vec![text], true, |_| {}),
+        };
+        card(!rules_over, "the one".into());
+        for n in 0..=MAX_OPEN_SUGGESTIONS {
+            card(rules_over, format!("many {n}"));
+        }
+        let open: Vec<String> = entry.suggestions.lock().unwrap().list.iter().map(|s| s.text.clone()).collect();
+        let kept: Vec<String> = std::iter::once("the one".to_owned()).chain((1..=MAX_OPEN_SUGGESTIONS).map(|n| format!("many {n}"))).collect();
+        assert_eq!(open, kept, "rules over: {rules_over}");
+    }
+    let _ = std::fs::remove_dir_all(&data);
 }

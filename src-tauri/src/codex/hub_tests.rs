@@ -314,6 +314,37 @@ fn steers_come_back_as_steers_in_the_history() {
 }
 
 #[test]
+fn s36_a_steer_counts_as_typed_only_once_codex_shows_it_in_the_turn_and_only_until_the_turn_ends() {
+    let (fake, data) = (HubFake::new("ok", (0, 0), &[]), Data::new());
+    let hub = hub(&fake, &data);
+    let chat = Arc::new(hub.new_chat(SHORT).unwrap());
+    let turn = { let c = chat.clone(); std::thread::spawn(move || c.send_turn(1, "stay a moment", SHORT, |_| {})) };
+    let until = Instant::now() + SHORT;
+    while !chat.running() || chat.turns.state.lock().unwrap().id.is_none() {
+        assert!(Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let typed = |text: &str| chat.turns.who_cell().was_typed(text);
+    assert!(chat.steer(2, "for another turn", SHORT).is_err());
+    // the caller stops waiting before Codex shows it: the message goes back to the owner, also when it is shown later
+    assert!(chat.steer(1, "tardy and given up", Duration::from_millis(300)).is_err());
+    let late = { let c = chat.clone(); std::thread::spawn(move || c.steer(1, "tardy but awaited", SHORT)) };
+    let until = Instant::now() + SHORT;
+    while !chat.turns.state.lock().unwrap().steering.values().any(|t| t == "tardy but awaited") {
+        assert!(Instant::now() < until, "the steer is on its way");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!typed("tardy but awaited"), "taken by Codex is not yet typed");
+    chat.steer(1, "and this", SHORT).unwrap();
+    late.join().unwrap().unwrap();
+    assert!(typed("and this") && typed("tardy but awaited"));
+    assert!(!typed("tardy and given up") && !typed("for another turn"));
+    chat.stop();
+    drop(turn.join().unwrap());
+    assert!(!typed("and this"), "dropped when the turn ends");
+}
+
+#[test]
 fn codex_dying_ends_every_running_chat_and_a_new_hub_opens_them_again() {
     let (fake, data) = (HubFake::new("ok", (0, 0), &[]), Data::new());
     let hub = hub(&fake, &data);
@@ -341,6 +372,7 @@ fn codex_dying_ends_every_running_chat_and_a_new_hub_opens_them_again() {
 
 fn memory_link(data: &Data) -> MemoryLink {
     MemoryLink {
+        rules: None,
         owner: Arc::new(crate::memory::Memory::at(&data.0)),
         model: Arc::new(crate::memory::Memory::model_at(&data.0)),
         index: Arc::new(crate::store::ChatIndex::at(&data.0)),

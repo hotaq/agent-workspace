@@ -97,7 +97,7 @@ pub const COMPACTED: &str = "chat://compacted";
 /// A chat moved to another engine (`chat_engine_switch`)
 pub const ENGINE: &str = "chat://engine";
 
-/// More open suggestions than this in one chat: the oldest expire
+/// More open cards of one kind (memory, rule) than this in one chat: the oldest of that kind expire
 const MAX_OPEN_SUGGESTIONS: usize = 9;
 
 /// How much longer than a card a turn waits, so a card's own timeout always comes first
@@ -698,7 +698,7 @@ impl Chats {
             *slot = Slot::Starting(handle.clone());
         }
         // S28: Codex text chats get the memory tools only when the build's switch is on (then the stores exist)
-        let link = self.memory_stores().map(|(owner, model)| codex::MemoryLink { owner, model, index: self.index.clone() });
+        let link = self.memory_stores().map(|(owner, model)| codex::MemoryLink { owner, model, index: self.index.clone(), rules: self.bots.clone() });
         let started = Hub::open_with(&self.program, &folder, DEFAULT_TIMEOUT, &handle, link).map(|hub| hub.with_index(self.index.clone()));
         let mut slot = self.hub.lock().unwrap();
         let ours = matches!(&*slot, Slot::Starting(h) if Arc::ptr_eq(h, &handle));
@@ -858,7 +858,10 @@ impl Chats {
         if text.len() > codex::MAX_TEXT_BYTES {
             return Err(CodexError::TextTooLong);
         }
-        entry.turn.begin(label, DEFAULT_TIMEOUT)
+        let turn = entry.turn.begin(label, DEFAULT_TIMEOUT)?;
+        // S36: as the owner typed it, before anything is added; a refused send has changed nothing
+        entry.turn.who_cell().keep_typed("", text);
+        Ok(turn)
     }
 
     /// I93: a Codex folder chat's folder passes the guard before every message, and is still the same one: its process

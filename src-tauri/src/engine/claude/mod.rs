@@ -152,6 +152,8 @@ pub(crate) struct MemoryLink {
     pub owner: Arc<crate::memory::Memory>,
     pub model: Arc<crate::memory::Memory>,
     pub keep: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    /// S36: set in an app that has the bots, for `rule_add`
+    pub rules: Option<crate::memory::tools::Rules>,
 }
 
 impl MemoryLink {
@@ -167,7 +169,7 @@ impl MemoryLink {
             tainted,
             who,
             Box::new(move || keep(&session)),
-        ))
+        ).with_rules(self.rules.clone()))
     }
 }
 
@@ -3337,6 +3339,7 @@ mod tests {
         let marks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counted = Arc::clone(&marks);
         engine.set_memory(MemoryLink {
+            rules: None,
             owner: Arc::clone(&owner),
             model: Arc::clone(&model),
             keep: Arc::new(move |_| {

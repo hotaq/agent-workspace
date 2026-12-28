@@ -127,7 +127,7 @@ None. Four lines are not in the pictures (Coder stands for the bot's name); the 
 | Measure | Value | Source |
 |---|---|---|
 | Tokens for 20 rules of 200 characters, English and Thai | about 950 English, about 1,630 Thai (estimate) | The whole block a chat is told (header and 20 items of ordinary sentences, 4,322 characters), counted with the `o200k_base` tokenizer (`tiktoken`), no engine call. Each engine counts with its own tokenizer, so this is an estimate |
-| Tokens for the `rule_add` description | to be measured in PR 2 | |
+| Tokens for the `rule_add` description | about 77; about 140 with its name, input schema and the sentence added to `memory_save` (estimate) | Counted with the `o200k_base` tokenizer (`tiktoken`), no engine call: the description is 331 characters, the tool as listed 122 tokens, the added sentence 18. Only with the switch on |
 
 ## Reviews
 | Reviewer | Result | Commit | Link |

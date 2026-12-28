@@ -4,7 +4,7 @@
 //! Off unless the app was built with [`crate::memory::tools::ENABLED`]: no [`MemoryLink`] is made then, so none of this runs.
 
 use super::*;
-use crate::memory::tools::{Chat, NAMES, Tools};
+use crate::memory::tools::{Chat, Rules, Tools, names};
 use crate::memory::Memory;
 use crate::{engine::EngineId, store::ChatIndex};
 use std::collections::HashSet;
@@ -20,9 +20,16 @@ pub(crate) struct MemoryLink {
     pub owner: Arc<Memory>,
     pub model: Arc<Memory>,
     pub index: Arc<ChatIndex>,
+    /// S36: the rules' store, for `rule_add`
+    pub rules: Option<Arc<crate::bots::Bots>>,
 }
 
 impl MemoryLink {
+    /// Do the chats of this link have `rule_add`?
+    pub(crate) fn rules_on(&self) -> bool {
+        self.rules.as_ref().is_some_and(|b| b.rules_on())
+    }
+
     /// The index of the memories, for a new chat's instructions (the owner's section, then the lower-trust one); `folder`: a folder chat's
     pub(crate) fn index_text(&self, folder: Option<&Path>, who: crate::bots::Who) -> String {
         Tools { owner: &self.owner, model: &self.model, folder, engine: "codex", chat_id: "", who }.index().text
@@ -31,7 +38,9 @@ impl MemoryLink {
     /// The tools of the chat whose thread is `thread` (in `folder` for a folder chat). `tainted`: what its record says; a new chat has none (`None`)
     pub(crate) fn host(&self, thread: &str, folder: Option<&Path>, tainted: Option<bool>, who: Arc<crate::bots::WhoCell>) -> Arc<MemoryHost> {
         let (index, native) = (Arc::clone(&self.index), thread.to_owned());
-        let chat = Chat::new(Arc::clone(&self.owner), Arc::clone(&self.model), folder.map(Path::to_owned), "codex", thread, tainted, who, Box::new(move || index.set_tainted(EngineId::Codex, &native).is_ok()));
+        let rules = self.rules.clone().map(|bots| Rules { bots, index: Arc::clone(&self.index) });
+        let chat = Chat::new(Arc::clone(&self.owner), Arc::clone(&self.model), folder.map(Path::to_owned), "codex", thread, tainted, who, Box::new(move || index.set_tainted(EngineId::Codex, &native).is_ok()))
+            .with_rules(rules);
         Arc::new(MemoryHost { chat: Arc::new(chat), calls: Mutex::default(), rows: Mutex::default() })
     }
 
@@ -65,7 +74,7 @@ impl MemoryHost {
     /// tools is outside content (an image, a sub-agent's result, a question to the owner, a command, a page, a goal tool, an item type we
     /// do not know): the chat is tainted, and written so before any later call is answered
     pub(super) fn watch(&self, item: &Value) {
-        if !own_item(item) {
+        if !own_item(item, self.chat.has_rules()) {
             self.chat.outside_content();
         }
     }
@@ -77,7 +86,7 @@ impl MemoryHost {
 
     /// G1-G4 and G7: the reply to one `item/tool/call` of `thread`, or `None` for a JSON-RPC error (the model then sees only
     /// "dynamic tool request failed"). `ours`: the conversation is open and the call is for the turn it is reading. The call must be for the
-    /// running turn of the chat, not stopped; the tool one of our three, with no namespace; the call id new. The tool itself checks the
+    /// running turn of the chat, not stopped; the tool one of the chat's own, with no namespace; the call id new. The tool itself checks the
     /// arguments (`Tools::call`, G4) and answers a refusal with its fixed text (G6): `success: false`, never the model's own text.
     pub(super) fn answer(&self, turns: &Turns, thread: &str, ours: bool, p: &Value) -> Option<Value> {
         if !ours || p["threadId"] != thread {
@@ -87,7 +96,7 @@ impl MemoryHost {
             let t = turns.state.lock().unwrap();
             t.running != 0 && !t.stop_asked && !t.ending && t.id.is_some() && t.id.as_deref() == p["turnId"].as_str()
         };
-        let tool = p["tool"].as_str().filter(|t| NAMES.contains(t));
+        let tool = p["tool"].as_str().filter(|t| names(self.chat.has_rules()).contains(t));
         let call = p["callId"].as_str().filter(|c| !c.is_empty() && c.len() <= CALL_ID_BYTES);
         let (true, Some(tool), Some(call), true) = (running, tool, call, p["namespace"].is_null()) else { return None };
         {
@@ -106,11 +115,11 @@ impl MemoryHost {
     }
 }
 
-/// An item the chat may have without being tainted: its own messages and thinking, and a call of one of our three tools
-fn own_item(item: &Value) -> bool {
+/// An item the chat may have without being tainted: its own messages and thinking, and a call of one of our own tools
+fn own_item(item: &Value, rules: bool) -> bool {
     match item["type"].as_str() {
         Some("userMessage" | "agentMessage" | "reasoning" | "plan" | "contextCompaction") => true,
-        Some("dynamicToolCall") => item["tool"].as_str().is_some_and(|t| NAMES.contains(&t)) && item["namespace"].is_null(),
+        Some("dynamicToolCall") => item["tool"].as_str().is_some_and(|t| names(rules).contains(&t)) && item["namespace"].is_null(),
         _ => false,
     }
 }
@@ -131,7 +140,7 @@ mod tests {
             json!({ "type": "dynamicToolCall", "tool": "memory_read", "namespace": null }),
             json!({ "type": "dynamicToolCall", "tool": "memory_search", "namespace": null }),
         ] {
-            assert!(own_item(&ok), "{ok}");
+            assert!(own_item(&ok, false), "{ok}");
         }
         for outside in [
             json!({ "type": "imageView" }),
@@ -150,7 +159,7 @@ mod tests {
             json!({}),
             json!("userMessage"),
         ] {
-            assert!(!own_item(&outside), "{outside}");
+            assert!(!own_item(&outside, false), "{outside}");
         }
     }
 }

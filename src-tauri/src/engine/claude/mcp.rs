@@ -21,9 +21,10 @@ pub(super) const MEMORY_PREFIX: &str = "mcp__thoth";
 
 /// S28: the bare name of one of the three memory tools, from the name the model sees (`mcp__thoth__memory_save`); None for
 /// anything else. An exact match against the list of three, never a prefix, so another tool of `thoth` is not this one
-pub(super) fn memory_bare(full: &str) -> Option<&'static str> {
+/// `rules`: the chat also has `rule_add` (S36)
+pub(super) fn memory_bare(full: &str, rules: bool) -> Option<&'static str> {
     let bare = full.strip_prefix(MEMORY_PREFIX)?.strip_prefix("__")?;
-    crate::memory::tools::NAMES.iter().copied().find(|name| *name == bare)
+    crate::memory::tools::names(rules).iter().copied().find(|name| *name == bare)
 }
 /// A control request that carries an `mcp_message` is refused over this many bytes
 pub(super) const MAX_MESSAGE_BYTES: usize = 64 * 1024;
@@ -177,12 +178,12 @@ pub(super) fn valid_use_id(id: &str) -> bool {
 /// alone; anything else is an error, and nothing here ever runs a command.
 #[cfg(test)]
 pub(super) fn step(message: &Value, outer_use_id: Option<&Value>) -> Step {
-    step_with(message, outer_use_id, true, false)
+    step_with(message, outer_use_id, true, false, false)
 }
 
 /// [`step`] for a chat that has `run_command` (`commands`) and/or the three memory tools (`memory`); `tools/list` shows
 /// exactly these, and a call of a tool the chat does not have is an unknown tool
-pub(super) fn step_with(message: &Value, outer_use_id: Option<&Value>, commands: bool, memory: bool) -> Step {
+pub(super) fn step_with(message: &Value, outer_use_id: Option<&Value>, commands: bool, memory: bool, rules: bool) -> Step {
     let id = message.get("id").cloned().unwrap_or(Value::Null);
     let has_id = message.get("id").is_some();
     let Some(object) = message.as_object().filter(|m| m.get("jsonrpc") == Some(&json!("2.0"))) else {
@@ -207,7 +208,7 @@ pub(super) fn step_with(message: &Value, outer_use_id: Option<&Value>, commands:
         ("tools/list", true) => {
             let mut tools: Vec<Value> = Vec::new();
             if memory {
-                tools.extend(crate::memory::tools::specs());
+                tools.extend(crate::memory::tools::specs(rules));
             }
             if commands {
                 tools.push(tool_entry());
@@ -217,7 +218,7 @@ pub(super) fn step_with(message: &Value, outer_use_id: Option<&Value>, commands:
         ("tools/call", true) => {
             let params = object.get("params").and_then(Value::as_object);
             let name = params.and_then(|p| p.get("name")).and_then(Value::as_str);
-            let Some(params) = params.filter(|_| (commands && name == Some(TOOL)) || (memory && name.is_some_and(|n| crate::memory::tools::NAMES.contains(&n)))) else {
+            let Some(params) = params.filter(|_| (commands && name == Some(TOOL)) || (memory && name.is_some_and(|n| crate::memory::tools::names(rules).contains(&n)))) else {
                 return Step::Reply(error(&id, -32602, "unknown tool"));
             };
             // the id may come with the control request, in the message's `_meta`, both or neither; two ids must agree
@@ -229,7 +230,7 @@ pub(super) fn step_with(message: &Value, outer_use_id: Option<&Value>, commands:
                     _ => return Step::Reply(error(&id, -32602, "the call's tool_use_id is not usable")),
                 }
             }
-            if let Some(tool) = name.and_then(|n| crate::memory::tools::NAMES.iter().copied().find(|t| *t == n)) {
+            if let Some(tool) = name.and_then(|n| crate::memory::tools::names(rules).iter().copied().find(|t| *t == n)) {
                 let arguments = params.get("arguments").cloned().unwrap_or(Value::Null);
                 return Step::Memory { id, tool, arguments, use_id: use_id.map(str::to_owned) };
             }
@@ -837,21 +838,21 @@ mod tests {
 
     #[test]
     fn the_memory_names_are_exactly_the_three_of_thoth_and_nothing_that_merely_starts_like_them() {
-        assert_eq!(memory_bare("mcp__thoth__memory_save"), Some("memory_save"));
-        assert_eq!(memory_bare("mcp__thoth__memory_read"), Some("memory_read"));
-        assert_eq!(memory_bare("mcp__thoth__memory_search"), Some("memory_search"));
+        assert_eq!(memory_bare("mcp__thoth__memory_save", false), Some("memory_save"));
+        assert_eq!(memory_bare("mcp__thoth__memory_read", false), Some("memory_read"));
+        assert_eq!(memory_bare("mcp__thoth__memory_search", false), Some("memory_search"));
         for other in ["memory_save", "mcp__thoth__memory_save2", "mcp__thoth__memory_", "mcp__thoth__run_command", "mcp__other__memory_save", "mcp__thoth__memory_save ", "MCP__thoth__memory_save", "mcp__thoth__memory_delete", ""] {
-            assert_eq!(memory_bare(other), None, "{other:?}");
+            assert_eq!(memory_bare(other, false), None, "{other:?}");
         }
     }
 
     #[test]
     fn tools_list_has_the_memory_tools_alone_with_commands_off_and_with_run_command_when_on() {
         let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
-        assert_eq!(names_of(step_with(&list, None, false, true)), ["memory_read", "memory_search", "memory_save"]);
-        assert_eq!(names_of(step_with(&list, None, true, true)), ["memory_read", "memory_search", "memory_save", "run_command"]);
-        assert_eq!(names_of(step_with(&list, None, true, false)), ["run_command"]);
-        let tools = reply(step_with(&list, None, false, true))["result"]["tools"].clone();
+        assert_eq!(names_of(step_with(&list, None, false, true, false)), ["memory_read", "memory_search", "memory_save"]);
+        assert_eq!(names_of(step_with(&list, None, true, true, false)), ["memory_read", "memory_search", "memory_save", "run_command"]);
+        assert_eq!(names_of(step_with(&list, None, true, false, false)), ["run_command"]);
+        let tools = reply(step_with(&list, None, false, true, false))["result"]["tools"].clone();
         for tool in tools.as_array().unwrap() {
             assert_eq!(tool["inputSchema"]["additionalProperties"], false, "{tool}");
             let keys: Vec<&str> = tool["inputSchema"]["properties"].as_object().unwrap().keys().map(String::as_str).collect();
@@ -862,20 +863,30 @@ mod tests {
     }
 
     #[test]
+    fn s36_a_chat_with_the_rules_on_also_lists_and_takes_rule_add_and_one_with_them_off_refuses_it() {
+        let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
+        assert_eq!(names_of(step_with(&list, None, false, true, true)), ["memory_read", "memory_search", "memory_save", "rule_add"]);
+        let add = json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "rule_add", "arguments": {"text": "Use tabs"}}});
+        assert!(matches!(step_with(&add, None, false, true, true), Step::Memory { tool: "rule_add", .. }));
+        assert_eq!(reply(step_with(&add, None, false, true, false))["error"]["code"], -32602);
+        assert_eq!((memory_bare("mcp__thoth__rule_add", true), memory_bare("mcp__thoth__rule_add", false)), (Some("rule_add"), None));
+    }
+
+    #[test]
     fn a_memory_call_is_a_memory_step_only_for_a_chat_that_has_the_tools_and_run_command_only_for_one_with_commands() {
         let save = json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "memory_save", "arguments": {"text": "Use tabs"}}});
         let id = json!("tu-1");
-        match step_with(&save, Some(&id), false, true) {
+        match step_with(&save, Some(&id), false, true, false) {
             Step::Memory { tool, arguments, use_id, .. } => assert_eq!((tool, arguments, use_id.as_deref()), ("memory_save", json!({"text": "Use tabs"}), Some("tu-1"))),
             other => panic!("{other:?}"),
         }
-        assert_eq!(reply(step_with(&save, None, true, false))["error"]["code"], -32602, "a chat without the memory tools");
+        assert_eq!(reply(step_with(&save, None, true, false, false))["error"]["code"], -32602, "a chat without the memory tools");
         let run = tools_call(8, json!({"command": "ls"}));
-        assert_eq!(reply(step_with(&run, None, false, true))["error"]["code"], -32602, "a chat without commands");
-        assert!(matches!(step_with(&run, None, true, true), Step::Call { .. }));
+        assert_eq!(reply(step_with(&run, None, false, true, false))["error"]["code"], -32602, "a chat without commands");
+        assert!(matches!(step_with(&run, None, true, true, false), Step::Call { .. }));
         // two ids that disagree are no call
         let meta = json!({"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "memory_read", "arguments": {"ref": "a1234567"}, "_meta": {"claudecode/toolUseId": "tu-2"}}});
-        assert_eq!(reply(step_with(&meta, Some(&id), false, true))["error"]["code"], -32602);
+        assert_eq!(reply(step_with(&meta, Some(&id), false, true, false))["error"]["code"], -32602);
     }
 
     #[test]

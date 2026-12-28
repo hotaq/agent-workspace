@@ -1,6 +1,7 @@
 //! The Tauri commands the screen calls (`chat_*`, `models_list`, `memory_suggestion_*`) and the event emitters they use.
 
 use super::*;
+use crate::bots::Rule;
 
 pub(super) enum ChatCommand {
     Rename(String),
@@ -34,6 +35,48 @@ pub async fn memory_suggestion_save(state: State<'_, Arc<Chats>>, chat: String, 
 #[tauri::command]
 pub fn memory_suggestion_dismiss(state: State<'_, Arc<Chats>>, chat: String, suggestion_id: String) -> Result<(), ErrorPayload> {
     chats(&state).dismiss_suggestion(&chat, &suggestion_id)
+}
+
+/// S36: a change of the rules in settings, off the main thread
+async fn rules_work<T: Send + 'static>(state: State<'_, Arc<Chats>>, f: impl FnOnce(&crate::bots::Bots) -> Result<T, crate::bots::BotsError> + Send + 'static) -> Result<T, ErrorPayload> {
+    let bots = chats(&state).bots().ok_or_else(crate::bots::unavailable)?;
+    work(move || f(&bots).map_err(|e| crate::bots::payload(&e))).await
+}
+
+/// S36: the rules of `bot` (`default` too), oldest first
+#[tauri::command]
+pub async fn rule_list(state: State<'_, Arc<Chats>>, bot: String) -> Result<Vec<Rule>, ErrorPayload> {
+    rules_work(state, move |b| b.rules(&bot)).await
+}
+
+/// S36: a rule typed in settings. `at`: its place, for Undo of a delete (a new id: none is used twice)
+#[tauri::command]
+pub async fn rule_create(state: State<'_, Arc<Chats>>, bot: String, text: String, at: Option<usize>) -> Result<Rule, ErrorPayload> {
+    rules_work(state, move |b| b.new_rule(&bot, &text, at.unwrap_or(usize::MAX))).await
+}
+
+#[tauri::command]
+pub async fn rule_update(state: State<'_, Arc<Chats>>, bot: String, id: String, text: String) -> Result<(), ErrorPayload> {
+    rules_work(state, move |b| b.edit_rule(&bot, &id, &text)).await
+}
+
+#[tauri::command]
+pub async fn rule_delete(state: State<'_, Arc<Chats>>, bot: String, id: String) -> Result<(), ErrorPayload> {
+    rules_work(state, move |b| b.delete_rule(&bot, &id)).await
+}
+
+/// S36: Save on a rule card (`text`: the owner's edit); "Don't add" is `memory_suggestion_dismiss`
+#[tauri::command]
+pub async fn rule_card_accept(state: State<'_, Arc<Chats>>, chat: String, suggestion_id: String, text: Option<String>) -> Result<Rule, ErrorPayload> {
+    let chats = chats(&state);
+    work(move || chats.accept_rule(&chat, &suggestion_id, text.as_deref())).await
+}
+
+/// S36: Undo on the chat line of an added rule: it goes only while it still reads `text`
+#[tauri::command]
+pub async fn rule_undo(state: State<'_, Arc<Chats>>, chat: String, id: String, text: String) -> Result<(), ErrorPayload> {
+    let chats = chats(&state);
+    work(move || chats.undo_rule(&chat, &id, &text)).await
 }
 
 /// Runs blocking work on a worker thread
@@ -440,6 +483,9 @@ pub async fn chat_send<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats
                 let thread = entry.thread.lock().unwrap().clone();
                 chats.record_turn(&chats.transcript_key(&chat, &thread), EngineId::Codex, model.as_deref(), &text, &a.text);
                 chats.offer(&entry, expiries, &chat, turn, notes.clone(), tools.is_some(), |s| drop(app.emit(SUGGESTION, s)));
+                // S36: taken only with an answer, so a send refused as busy takes nothing from the running turn
+                let rule = tools.as_ref().and_then(|t| t.take_rule());
+                chats.offer_rule(&entry, expiries, &chat, turn, rule, |s| drop(app.emit(SUGGESTION, s)));
             }
             Err(CodexError::Busy) => {}
             Err(ref e) => {

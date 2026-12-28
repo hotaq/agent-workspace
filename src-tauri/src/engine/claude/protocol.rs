@@ -379,6 +379,8 @@ pub(super) struct Decoder {
     server_tools: Vec<String>,
     /// S28: the chat has the three memory tools of `thoth` (text-only or folder): its init gate is exact, and its tool records are read
     memory: bool,
+    /// S36: and `rule_add` with them
+    rules: bool,
     /// S28: a tool of this chat that is not a memory tool was used (a file, a command, an owner server): the chat has seen outside content
     outside: bool,
 }
@@ -404,7 +406,7 @@ impl Decoder {
             commands: false,
             servers: Vec::new(),
             server_tools: Vec::new(),
-            memory: false,
+            memory: false, rules: false,
             outside: false,
         }
     }
@@ -412,6 +414,11 @@ impl Decoder {
     /// S28: this chat has the memory tools
     pub(super) fn set_memory(&mut self) {
         self.memory = true;
+    }
+
+    /// S36: and `rule_add` with them
+    pub(super) fn set_rules(&mut self) {
+        self.rules = true;
     }
 
     /// Did a tool other than the memory tools show up since this was last asked? Read once, then false. The host reads it after each
@@ -428,7 +435,7 @@ impl Decoder {
     /// A `tool_use` of this chat's own, by the name the model sees; one that is not a memory tool marks the chat as having seen outside content
     fn own_tool_use(&mut self, name: &str) -> bool {
         let own = self.own_tool_name(name);
-        if own && !(self.memory && super::mcp::memory_bare(name).is_some()) {
+        if own && !(self.memory && super::mcp::memory_bare(name, self.rules).is_some()) {
             self.outside = true;
         }
         own
@@ -458,7 +465,7 @@ impl Decoder {
     /// A tool of this chat's own: the file tools, with commands on `run_command` of `thoth`, and the tools of the bridge's start list
     fn own_tool_name(&self, name: &str) -> bool {
         (self.folder && FOLDER_TOOLS.contains(&name))
-            || (self.memory && super::mcp::memory_bare(name).is_some())
+            || (self.memory && super::mcp::memory_bare(name, self.rules).is_some())
             || (self.commands && name == super::mcp::FULL_TOOL) || self.server_tools.iter().any(|t| t == name)
     }
 
@@ -857,12 +864,12 @@ impl Decoder {
         // (S27: and the tools of the servers Thoth started; a tool or a server that is not on the start list fails the gate)
         // S28: and with memory on, the three memory tools of `thoth`; a text-only chat has these and nothing else
         let files = if self.folder { FOLDER_TOOLS.len() } else { 0 };
-        let want = files + usize::from(self.commands) + if self.memory { crate::memory::tools::NAMES.len() } else { 0 } + self.server_tools.len();
+        let want = files + usize::from(self.commands) + if self.memory { crate::memory::tools::names(self.rules).len() } else { 0 } + self.server_tools.len();
         let has = |name: &str| init["tools"].as_array().is_some_and(|t| t.iter().any(|v| v.as_str() == Some(name)));
         let tools_ok = init["tools"].as_array().is_some_and(|t| t.len() == want)
             && (!self.folder || FOLDER_TOOLS.iter().all(|name| has(name)))
             && (!self.commands || has(super::mcp::FULL_TOOL))
-            && (!self.memory || crate::memory::tools::NAMES.iter().all(|name| has(&format!("{}__{name}", super::mcp::MEMORY_PREFIX))))
+            && (!self.memory || crate::memory::tools::names(self.rules).iter().all(|name| has(&format!("{}__{name}", super::mcp::MEMORY_PREFIX))))
             && self.server_tools.iter().all(|name| has(name));
         // no server at all; else exactly the SDK servers of this chat (`thoth` with commands on, the bridge's), each connected
         let servers_ok = if self.mcp() {

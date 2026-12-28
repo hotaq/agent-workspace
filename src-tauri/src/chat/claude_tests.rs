@@ -4671,6 +4671,35 @@ fn s28_the_all_chats_card_of_a_text_chat_saves_the_text_thoth_kept_as_the_models
     }
 }
 
+/// S36: a chat with the rules on starts only with `rule_add` in its init, and the call is a card once the answer is out. The
+/// chat is clean (its row is tracked), so words the model chose are asked about.
+#[test]
+fn s36_a_claude_chat_with_the_rules_on_has_rule_add_and_its_call_is_a_card_after_the_answer() {
+    let args = serde_json::json!({"text": "Answer in Thai."});
+    let t = FolderSetup::with_memory_tools("s36-rule-card", serde_json::json!([
+        ["ask", "mcp__thoth__rule_add", args, "tu-1"],
+        ["mcp", {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "rule_add", "arguments": args}}, {"tool_use_id": "tu-1"}, null],
+    ]));
+    t.init_env.lock().unwrap().push(("FAKE_INIT_TOOLS", r#"["Read","Edit","Write","Glob","Grep","mcp__thoth__memory_read","mcp__thoth__memory_search","mcp__thoth__memory_save","mcp__thoth__rule_add"]"#));
+    let bots = t.chats.bots().unwrap();
+    bots.turn_rules_on();
+    let (app, _, _) = claude_app("s36-emit"); // only to hear the events
+    let made = t.new_chat().unwrap();
+    let entry = t.chats.entry(&made.chat).unwrap();
+    let (since, turn) = (t.chats.epoch(), entry.turns.fetch_add(1, Ordering::SeqCst) + 1);
+    let said = "from now on answer in Thai";
+    let reserved = Chats::reserve(&entry, turn, said);
+    let answer = t.chats.send_claude(&made.chat, &entry, since, turn, reserved, entry.expiries(), said, app.app.handle());
+    assert!(answer.is_ok(), "{answer:?}");
+    wait_for(&app.events, |e| e.iter().any(|(n, _)| *n == SUGGESTION));
+    let offered = suggestions(&app, &made.chat);
+    assert_eq!(offered.iter().map(|s| (s["text"].clone(), s["rule"].clone())).collect::<Vec<_>>(), [(serde_json::json!("Answer in Thai."), serde_json::json!(true))]);
+    assert!(bots.rules("default").unwrap().is_empty(), "nothing is saved before the owner accepts");
+    t.chats.accept_rule(&made.chat, offered[0]["suggestionId"].as_str().unwrap(), None).unwrap();
+    assert_eq!(bots.rules("default").unwrap().iter().map(|r| r.text.as_str()).collect::<Vec<_>>(), ["Answer in Thai."]);
+    t.chats.close();
+}
+
 #[test]
 fn s28_pr4_a_model_card_in_a_folder_chat_says_it_saves_for_all_chats_and_an_old_suggestion_names_the_folder() {
     let t = FolderSetup::with_memory_tools("s28-card-folder", memory_save_steps("likes short answers"));

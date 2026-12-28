@@ -80,7 +80,10 @@ impl Conversation {
     pub(super) fn new_thread(proc: &Arc<Proc>, cwd: &Path, ephemeral: bool, deadline: Instant, turns: Arc<Turns>, notes: &str, memory: Option<&MemoryLink>) -> Result<Self, CodexError> {
         let index = memory.map(|m| m.index_text(None, turns.who_cell().get()));
         let told = crate::memory::after_bot(&turns.who_cell().instructions(), index.as_deref().unwrap_or(notes)); // S33
-        let params = thread_start_params(cwd, ephemeral, &told, memory.is_some());
+        let mut params = thread_start_params(cwd, ephemeral, &told, memory.is_some());
+        if memory.is_some_and(|m| m.rules_on()) {
+            params["dynamicTools"] = crate::memory::tools::dynamic_tools(true).into(); // S36
+        }
         let started = proc.request("thread/start", params, deadline).map_err(|e| proc.open_error(e, deadline))?;
         check_effective(&started, cwd)?;
         let thread_id = started["thread"]["id"].as_str().ok_or(CodexError::Protocol("thread/start without thread.id"))?.to_owned();
@@ -252,7 +255,12 @@ impl Conversation {
             drop(t);
             self.turns.changed.notify_all(); // a steer may be waiting for the id
             let mut shown = |client_id: &str, after: usize| {
-                self.turns.state.lock().unwrap().shown.insert(client_id.to_owned(), after);
+                let mut state = self.turns.state.lock().unwrap();
+                state.shown.insert(client_id.to_owned(), after);
+                if let Some(text) = state.steering.remove(client_id) {
+                    self.turns.who_cell().keep_typed(client_id, &text); // S36
+                }
+                drop(state);
                 self.turns.changed.notify_all();
             };
             lane.answer(&turn_id, until, &mut on_piece, &mut shown, &mut |msg| (on_activity.borrow_mut())(msg), &mut on_request)
@@ -410,6 +418,18 @@ impl Conversation {
     /// when Codex accepted it but never showed it); [`CodexError::Stopping`] after [`Conversation::stop`];
     /// [`CodexError::Timeout`] when Codex did not answer in time (it may still add the steer later).
     pub fn steer(&self, turn_label: u64, text: &str, timeout: Duration) -> Result<Steered, CodexError> {
+        let client_id = steer_client_id(); // comes back as the clientId of the turn's new userMessage item
+        let steered = self.steer_as(&client_id, turn_label, text, timeout);
+        if steered.is_err() {
+            // S36: a refused or timed-out message goes back to the owner: it was not sent, even if Codex shows it later
+            let mut turn = self.turns.state.lock().unwrap();
+            turn.steering.remove(&client_id);
+            self.turns.who_cell().drop_typed(&client_id);
+        }
+        steered
+    }
+
+    fn steer_as(&self, client_id: &str, turn_label: u64, text: &str, timeout: Duration) -> Result<Steered, CodexError> {
         if text.len() > MAX_TEXT_BYTES {
             return Err(CodexError::TextTooLong);
         }
@@ -437,13 +457,13 @@ impl Conversation {
         };
         let label = turn.label;
         let id = self.proc.next_id();
-        let client_id = steer_client_id(); // comes back as the clientId of the turn's new userMessage item
-        let msg = json!({ "id": id, "method": "turn/steer", "params": turn_steer_params(&self.thread_id, &turn_id, text, &client_id) });
+        let msg = json!({ "id": id, "method": "turn/steer", "params": turn_steer_params(&self.thread_id, &turn_id, text, client_id) });
         let Some(reply) = self.proc.register(id) else { return Err(CodexError::ProcessDied) };
         if self.proc.send(&msg).is_err() {
             self.proc.unregister(id);
             return Err(CodexError::ProcessDied);
         }
+        turn.steering.insert(client_id.to_owned(), text.to_owned()); // before the lock lets `shown` run
         drop(turn);
         let reply = match reply.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
             Ok(reply) => reply,
@@ -469,7 +489,7 @@ impl Conversation {
         }
         let mut turn = self.turns.state.lock().unwrap();
         loop {
-            if let Some(&after) = turn.shown.get(&client_id) {
+            if let Some(&after) = turn.shown.get(client_id) {
                 return Ok(Steered { turn: label, after });
             }
             if turn.open != self.serial {

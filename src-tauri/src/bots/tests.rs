@@ -1141,7 +1141,7 @@ fn s36_rules_are_kept_private_read_back_and_an_add_of_the_same_text_changes_noth
     assert_eq!(t.bots().list().unwrap().len(), 1);
     assert_eq!(b.add_rule(A, "for a bot that is not there"), Err(BotsError::NotFound));
     b.fail_write.store(true, std::sync::atomic::Ordering::Relaxed);
-    assert!(b.add_rule(&a, "a write that fails").is_err());
+    assert_eq!(b.add_rule(&a, "a write that fails").unwrap_err().kind(), "rule_not_saved");
     assert_eq!(std::fs::read(t.file("rules.json")).unwrap(), kept, "the old file stays");
 }
 
@@ -1151,16 +1151,18 @@ fn s36_a_rule_that_would_need_a_repair_is_refused_in_fixed_words_and_nothing_is_
     let b = t.bots();
     let secret = "use password = hunter2hunter2 for it";
     let long = "ก".repeat(201);
-    for text in ["", "   ", "two\nlines", "a line break at the end\n", "a\ttab", "a\u{2028}b", "a\u{85}b", "bidi \u{202e}txt", "zero\u{200b}width", "tag\u{e0041}char", "selector a\u{fe00}", "\u{1b}[31mred", &long, secret] {
+    let hidden = ["two\nlines", "a line break at the end\n", "a\ttab", "a\u{2028}b", "a\u{85}b", "bidi \u{202e}txt", "zero\u{200b}width", "tag\u{e0041}char", "selector a\u{fe00}", "\u{1b}[31mred", "a\u{e0080}b", "a\u{e01f0}b", "a\u{fff0}b"];
+    let others = [("", "rule_empty"), ("   ", "rule_empty"), (long.as_str(), "rule_long"), (secret, "rule_secret")];
+    for (text, code) in hidden.map(|text| (text, "rule_hidden")).into_iter().chain(others) {
         let err = b.add_rule(DEFAULT_ID, text).unwrap_err();
-        assert_eq!(err.kind(), "rule_refused", "{text:?}");
+        assert_eq!(err.kind(), code, "{text:?}");
         assert!(!err.message().contains("hunter2") && !format!("{err:?}").contains("hunter2"));
     }
     assert!(!t.file("rules.json").exists());
     let rule = new_rule(&b, DEFAULT_ID, &"ก".repeat(200));
     assert!(!format!("{rule:?}").contains('ก'), "a rule is never printed");
     let kept = std::fs::read(t.file("rules.json")).unwrap();
-    assert_eq!(b.edit_rule(DEFAULT_ID, &rule.id, secret).unwrap_err().kind(), "rule_refused", "an edit is checked as an add is");
+    assert_eq!(b.edit_rule(DEFAULT_ID, &rule.id, secret).unwrap_err().kind(), "rule_secret", "an edit is checked as an add is");
     assert_eq!(std::fs::read(t.file("rules.json")).unwrap(), kept);
 }
 
@@ -1171,9 +1173,9 @@ fn s36_a_rule_is_edited_in_its_place_and_deleted_by_its_id() {
     let (one, two) = (new_rule(&b, DEFAULT_ID, "one"), new_rule(&b, DEFAULT_ID, "two"));
     b.edit_rule(DEFAULT_ID, &one.id, "one, edited").unwrap();
     assert_eq!(texts(&b, DEFAULT_ID), ["one, edited", "two"]);
-    assert_eq!(b.edit_rule(DEFAULT_ID, &one.id, "two").unwrap_err().kind(), "rule_refused", "never one text twice");
-    assert_eq!(b.edit_rule(DEFAULT_ID, B, "x"), Err(BotsError::NotFound));
-    assert_eq!(b.delete_rule(DEFAULT_ID, B), Err(BotsError::NotFound));
+    assert_eq!(b.edit_rule(DEFAULT_ID, &one.id, "two").unwrap_err().kind(), "rule_same", "never one text twice");
+    assert_eq!(b.edit_rule(DEFAULT_ID, B, "x").unwrap_err().kind(), "rule_changed");
+    assert_eq!(b.delete_rule(DEFAULT_ID, B).unwrap_err().kind(), "rule_changed");
     let writes = b.rule_writes();
     b.edit_rule(DEFAULT_ID, &two.id, "two").unwrap();
     assert_eq!(b.rule_writes(), writes, "an edit that changes nothing writes nothing");
@@ -1211,7 +1213,7 @@ fn s36_a_rules_file_the_app_did_not_write_gives_no_rules_and_is_never_written_ov
     assert!(b.told(&Who::Default).contains("PELICAN"), "the shape the app writes is read");
     for (text, mode) in bad.iter().map(|text| (text, 0o600)).chain([(&good, 0o644)]) {
         t.put("rules.json", text, mode);
-        assert!(matches!(b.rules(DEFAULT_ID), Err(BotsError::Unsafe(_))), "{text}");
+        assert_eq!(b.rules(DEFAULT_ID).unwrap_err().kind(), "rule_unreadable", "{text}");
         assert_eq!(b.told(&Who::Default), "", "{text}");
         assert!(b.add_rule(DEFAULT_ID, "new").is_err() && b.edit_rule(DEFAULT_ID, A, "new").is_err() && b.delete_rule(DEFAULT_ID, A).is_err(), "{text}");
         assert_eq!(std::fs::read_to_string(t.file("rules.json")).unwrap(), *text);

@@ -86,6 +86,9 @@ pub struct SuggestionPayload {
     /// S28: a card the model's tool raised: it is always for all chats (a folder chat's `folder` stays absent) and the card asks "Save to memory for all chats?"
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub model: bool,
+    /// S36: a card of `rule_add`: a rule for the chat's bot, answered with `rule_card_accept`
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub rule: bool,
 }
 
 /// An open suggestion of one chat
@@ -94,6 +97,8 @@ pub(super) struct Suggested {
     pub(super) text: String,
     /// S28: a note the model proposed with its tool: Accept saves the text Thoth kept, into the model's store
     pub(super) model: bool,
+    /// S36: a rule of the chat's bot, not a note
+    pub(super) rule: bool,
 }
 
 /// A chat's open suggestions, and how many times they all expired: a turn offers its notes only if none expired

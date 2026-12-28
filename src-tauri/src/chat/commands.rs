@@ -443,9 +443,11 @@ pub async fn chat_send<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats
     // when `turn/start` goes out
     let chosen = entry.pick.lock().unwrap().clone();
     work(move || {
-        say_rules_unread(&app, &chat, &entry.turn); // S36: the chat started with its thread or session
         if entry.engine == EngineId::Claude {
-            return chats.send_claude(&chat, &entry, since, turn, reserved, expiries, &text, &app);
+            say_rules_unread(&app, &chat, &entry.turn); // S36: the chat started with its session
+            let answer = chats.send_claude(&chat, &entry, since, turn, reserved, expiries, &text, &app);
+            say_rules_unread(&app, &chat, &entry.turn); // S36: the CLI compacted it during this turn
+            return answer;
         }
         let mut gate = crate::memory::suggest::Gate::default(); // S11: the suggestion block never shows while it streams
         let model = chosen.as_ref().map(|p| p.model.clone());
@@ -480,9 +482,10 @@ pub async fn chat_send<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats
                 || drop(app.emit(COMPACTED, CompactedPayload { chat: chat.clone(), turn })),
                 |card| drop(app.emit(APPROVAL, card)),
                 || drop(app.emit(FOLDER_RESTARTED, serde_json::json!({ "chat": chat }))),
+                // S36: here, not earlier: the thread this message goes on may be one that only now stood in
+                || say_rules_unread(&app, &chat, &entry.turn),
             )
         });
-        say_rules_unread(&app, &chat, &entry.turn); // S36: a thread that stood in was started by this send
         let tools = entry.memory_chat();
         let result = result.map(|parts| {
             // S28: the cards the memory tools raised, else the old suggestion block cut from what is shown

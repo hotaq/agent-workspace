@@ -889,7 +889,7 @@ impl Chats {
     /// Runs the reserved `turn` in `entry`, for a command that came in at `since` (blocking)
     #[cfg(test)]
     fn run(&self, entry: &Entry, since: u64, turn: &TurnGuard, text: &str, on_piece: impl FnMut(&Piece)) -> Result<Vec<String>, CodexError> {
-        self.run_folder(entry, since, turn, 0, text, on_piece, |_| {}, |_| {}, || {}, |_| {}, || {})
+        self.run_folder(entry, since, turn, 0, text, on_piece, |_| {}, |_| {}, || {}, |_| {}, || {}, || {})
     }
 
     /// [`Chats::run`] that also passes a folder chat's activity and cards on (`label`: the `chat_send` turn). Every
@@ -908,6 +908,8 @@ impl Chats {
         mut on_compacted: impl FnMut(),
         mut on_card: impl FnMut(Card),
         on_restart: impl FnOnce(),
+        // the chat has its conversation, and the message has not gone out
+        on_ready: impl FnOnce(),
     ) -> Result<Vec<String>, CodexError> {
         if self.epoch() != since {
             return Err(CodexError::Closed); // came in before a close (checked again when its conversation is found)
@@ -915,6 +917,7 @@ impl Chats {
         self.codex_folder_still(entry)?;
         let previous = entry.folder.as_ref().and_then(|_| entry.live());
         let conv = self.conversation(entry, since)?;
+        on_ready();
         let (Some(approvals), Some(ws)) = (entry.approvals(), self.workspace.as_ref()) else {
             // S13: a text chat reports its turn's context use the moment the engine says it, while the turn is still ours
             let mut on_piece = on_piece;

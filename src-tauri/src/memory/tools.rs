@@ -1830,6 +1830,14 @@ mod tests {
         assert_eq!(result(&tainted, words)["proposed"], true);
         cell.drop_typed("c");
         assert_eq!(result(&tainted, words)["error"], "rule_outside");
+        // a blank `replaces` names no rule here either: the same two answers
+        let blank = || {
+            tainted.new_turn();
+            tainted.call(RULE_ADD, &json!({ "text": words, "replaces": " " })).result
+        };
+        assert_eq!(blank()["error"], "rule_outside");
+        cell.keep_typed("d", words);
+        assert_eq!(blank()["proposed"], true);
     }
 
     #[test]

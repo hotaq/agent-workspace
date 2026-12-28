@@ -5121,6 +5121,49 @@ fn s36_a_codex_chat_started_while_the_rules_cannot_be_read_says_so_once() {
     assert_eq!(events_named(&t, RULES_UNREAD), want);
 }
 
+/// S36 3b: said once for a chat of any kind, by the thread its first message goes on and by no earlier one
+#[test]
+fn s36_the_unread_rules_of_a_codex_chat_are_said_by_the_thread_its_first_message_goes_on() {
+    let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));
+    let t = s36_app(&hub.program(), &folder.program());
+    let chats = t.app.state::<Arc<Chats>>();
+    let bots = chats.bots().unwrap();
+    bots.turn_rules_on();
+    let bot = bots.add(&crate::bots::Bot { name: "Scribe".into(), role: "Writer".into(), ..crate::bots::Bot::default_bot() }).unwrap().id;
+    for who in ["default", bot.as_str()] {
+        bots.add_rule(who, "PELICAN first").unwrap();
+    }
+    let rules = t.data.join("bots/rules.json");
+    let good = std::fs::read(&rules).unwrap();
+    let broken = || std::fs::write(&rules, "not json").unwrap();
+    let new = |args: Value| t.call("chat_new", args).unwrap()["chat"].as_str().unwrap().to_owned();
+    let said = |chat: &str| {
+        for _ in 0..2 {
+            t.call("chat_send", json!({ "chat": chat, "text": "say:ok" })).unwrap();
+        }
+        events_named(&t, RULES_UNREAD).iter().filter(|e| e["chat"] == chat).count()
+    };
+    broken();
+    for args in [json!({}), json!({ "folder": t.project() }), json!({ "bot": bot, "noFolder": true }), json!({ "bot": bot, "folder": t.project() })] {
+        let chat = new(args.clone());
+        assert_eq!(said(&chat), 1, "{args}");
+    }
+    // let go, or told again, before its first message: the thread that stands in says it, the first one does not
+    let chat = new(json!({}));
+    chats.release(&chat);
+    assert_eq!(said(&chat), 1);
+    let chat = new(json!({}));
+    chats.told_again(&chat);
+    chats.refresh_empty();
+    assert_eq!(said(&chat), 1);
+    // readable again before the first message: the chat has its rules, so nothing is said
+    let chat = new(json!({}));
+    std::fs::write(&rules, &good).unwrap();
+    bots.add_rule("default", "HERON too").unwrap();
+    assert_eq!(said(&chat), 0);
+    assert!(told_last(&hub).contains("HERON"));
+}
+
 // ---- S36 PR 2: `rule_add`, the rule card, its Undo and the commands of settings ----
 
 fn s36_rule_add(id: u64, text: &str) -> Value {

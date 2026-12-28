@@ -5141,6 +5141,17 @@ fn s36_a_claude_chat_says_the_rules_could_not_be_read_at_its_first_message_and_a
     t.call("chat_compact", serde_json::json!({ "chat": saved })).unwrap();
     let names: Vec<&str> = t.events.lock().unwrap().iter().map(|(n, _)| *n).filter(|n| [COMPACTED, RULES_UNREAD].contains(n)).collect();
     assert_eq!(names, [COMPACTED, RULES_UNREAD]);
+    // the CLI compacts a reopened chat by itself, inside its second turn
+    *log.compact.lock().unwrap() = Some("compact-auto");
+    let auto = "99999999-9999-4999-8999-999999999999";
+    chats.index.put(crate::store::Entry::claude_text(auto)).unwrap();
+    write_session(&t.data, auto, "{\"type\":\"user\",\"timestamp\":\"2026-12-07T10:00:00Z\",\"message\":{\"role\":\"user\",\"content\":\"Saved\"}}\n{\"type\":\"assistant\",\"timestamp\":\"2026-12-07T10:00:01Z\",\"message\":{\"role\":\"assistant\",\"model\":\"claude-haiku-5-5\",\"content\":[{\"type\":\"text\",\"text\":\"OK\"}]}}\n");
+    t.call("chat_open", serde_json::json!({ "chat": auto })).unwrap();
+    t.events.lock().unwrap().clear();
+    t.call("chat_send", serde_json::json!({ "chat": auto, "text": "one" })).unwrap();
+    assert!(events_named(&t, RULES_UNREAD).is_empty());
+    t.call("chat_send", serde_json::json!({ "chat": auto, "text": "two" })).unwrap();
+    assert_eq!(events_named(&t, RULES_UNREAD), [serde_json::json!({ "chat": auto })]);
 }
 
 #[test]

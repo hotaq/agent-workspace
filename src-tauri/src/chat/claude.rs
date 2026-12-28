@@ -1123,6 +1123,7 @@ impl Chats {
                 // S25 PR 1b: only a use that comes with its window is a ring. The window-less use of a model call that comes
                 // while the turn runs is not (the screen shows nothing without a window, and a window is never guessed: S13)
                 Event::Usage(c) if c.window.is_some() => on_context(c),
+                Event::Compacted { .. } => entry.turn.compacted(), // S36: the CLI's own compaction
                 _ => {}
             });
             if let Some((approvals, _)) = cards {

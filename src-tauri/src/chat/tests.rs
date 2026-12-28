@@ -4886,3 +4886,106 @@ fn i84_a_server_call_outside_a_default_chat_is_declined_with_no_card() {
         assert_eq!(events_named(&t, APPROVAL).len(), 2, "breaks {breaks}: the two file cards only");
     }
 }
+
+// ---- A note sent with a message is outside content for that chat: Codex ----
+
+#[test]
+fn a_codex_save_after_a_note_was_sent_is_tagged() {
+    let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));
+    let fx = Fixture::new();
+    let note = fx.vault.create("", "Memory script", &[], "a note about the memory script").unwrap();
+    fx.grant(&note.id);
+    let t = {
+        let (hub, folder, fx) = (hub.program(), folder.program(), fx.clone());
+        TestApp::build(move |data| {
+            std::fs::create_dir_all(data.join("project")).unwrap();
+            let ws = Workspace::for_tests(&folder, data);
+            crate::app_with(mock_builder(), Chats::with_workspace(&hub, data.join("chats"), Some(ws)).with_notes(fx).with_memory(Memory::at(data)).with_model_memory(Memory::model_at(data)))
+        })
+    };
+    let new = || t.call("chat_new", json!({ "folder": t.project() })).unwrap()["chat"].as_str().unwrap().to_owned();
+    // the fake plays its steps for exactly "memory script", which also finds the note
+    let save = |chat: &str, id: u64| {
+        folder.script(&json!([{ "id": id, "method": "item/tool/call", "params": { "arguments": { "text": format!("save {id}") }, "callId": format!("c{id}"),
+            "namespace": null, "threadId": "$THREAD", "tool": "memory_save", "turnId": "$TURN" } }]));
+        t.call("chat_send", json!({ "chat": chat, "text": "memory script" })).unwrap();
+    };
+    let tags = || {
+        let list = Memory::model_at(&t.data).list(&crate::memory::Scope::Folder(t.project())).unwrap().notes;
+        list.iter().map(|n| (n.text.clone(), n.by.as_ref().unwrap().outside)).collect::<Vec<_>>()
+    };
+    let chats = t.app.state::<Arc<Chats>>();
+    // no note fits: as before
+    let chat = new();
+    fx.access.lock().unwrap().chat_narrow.insert(chat.clone(), vec![]);
+    save(&chat, 700);
+    wait_for(&t.events, |e| e.iter().filter(|(n, _)| *n == DONE).count() == 1);
+    assert_eq!(tags(), [("save 700".to_owned(), false)]);
+    assert!(!chats.entry(&chat).unwrap().memory_chat().unwrap().tainted());
+    // the note goes in with the message: the save of that same turn is tagged, and the record says so
+    let chat = new();
+    save(&chat, 701);
+    wait_for(&t.events, |e| e.iter().filter(|(n, _)| *n == DONE).count() == 2);
+    assert_eq!(tags().last().unwrap(), &("save 701".to_owned(), true), "{:?}", tags());
+    assert!(chats.entry(&chat).unwrap().memory_chat().unwrap().tainted());
+    assert!(!chats.index.get(&chat).unwrap().unwrap().note_ids().unwrap().is_empty(), "a folder chat records what it was sent");
+}
+
+#[test]
+fn a_reopened_codex_folder_chat_is_marked_by_what_its_record_can_say() {
+    let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));
+    let t = {
+        let (hub, folder) = (hub.program(), folder.program());
+        TestApp::build(move |data| {
+            std::fs::create_dir_all(data.join("project")).unwrap();
+            let ws = Workspace::for_tests(&folder, data);
+            crate::app_with(mock_builder(), Chats::with_workspace(&hub, data.join("chats"), Some(ws)).with_memory(Memory::at(data)).with_model_memory(Memory::model_at(data)))
+        })
+    };
+    let chats = t.app.state::<Arc<Chats>>();
+    let mut done = 0;
+    let mut send = |chat: &str, steps: Value| {
+        folder.script(&steps);
+        t.call("chat_send", json!({ "chat": chat, "text": "memory script" })).unwrap();
+        done += 1;
+        wait_for(&t.events, |e| e.iter().filter(|(n, _)| *n == DONE).count() == done);
+    };
+    let save = |id: u64, all: bool| json!([{ "id": id, "method": "item/tool/call", "params": { "arguments": { "text": format!("save {id}"), "all_chats": all },
+        "callId": format!("c{id}"), "namespace": null, "threadId": "$THREAD", "tool": "memory_save", "turnId": "$TURN" } }]);
+    let saved = || {
+        let list = Memory::model_at(&t.data).list(&crate::memory::Scope::Folder(t.project())).unwrap().notes;
+        list.iter().map(|n| (n.text.clone(), n.by.as_ref().unwrap().outside)).collect::<Vec<_>>()
+    };
+    // one chat of three records: as the app writes it now; as it wrote it before (no note record); one that does not add up
+    for (n, (old, broken)) in [(false, false), (true, false), (false, true)].into_iter().enumerate() {
+        let id = 800 + 10 * n as u64;
+        // a tagged memory in the folder would mark a new chat there by itself (S28): start each case without one
+        let (model, scope) = (Memory::model_at(&t.data), crate::memory::Scope::Folder(t.project()));
+        for note in model.list(&scope).unwrap().notes {
+            model.delete(&scope, &note.id).unwrap();
+        }
+        let chat = t.call("chat_new", json!({ "folder": t.project() })).unwrap()["chat"].as_str().unwrap().to_owned();
+        send(&chat, json!([])); // Codex saves a thread from its first turn
+        let row = chats.index.get(&chat).unwrap().unwrap();
+        assert_eq!(row.tainted, Some(false), "old={old} broken={broken} {:?}", saved());
+        let mut as_written = crate::store::Entry::codex_folder(&chat, row.folder.as_deref().unwrap()).with_tainted(false);
+        if old {
+            chats.index.put(as_written).unwrap();
+        } else if broken {
+            as_written.sent_notes = Some(json!({ "ids": [], "sha256": "0" }));
+            chats.index.put(as_written).unwrap();
+        }
+        // as after a restart: a released chat still in the map keeps its tools, so drop it for the record to be read again
+        t.call("chat_release", json!({ "chat": chat })).unwrap();
+        chats.chats.lock().unwrap().remove(&chat);
+        t.call("chat_open", json!({ "chat": chat })).unwrap();
+        let marked = old || broken;
+        send(&chat, save(id, false));
+        assert_eq!(saved().last().unwrap(), &(format!("save {id}"), marked), "old={old} broken={broken}");
+        // all_chats: a clean chat asks with a card, a marked one gets none and keeps it in the folder
+        send(&chat, save(id + 1, true));
+        let reply = folder.replies().last().unwrap().to_string();
+        assert_eq!(reply.contains("proposed"), !marked, "{reply}");
+        assert_eq!(saved().iter().any(|(text, _)| *text == format!("save {}", id + 1)), marked, "old={old} broken={broken}");
+    }
+}

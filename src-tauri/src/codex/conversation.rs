@@ -232,10 +232,14 @@ impl Conversation {
             // thread holds it whatever becomes of the turn, so the chat counts it as sent then.
             let source = self.turns.state.lock().unwrap().notes.clone(); // the lock is let go before the block is built
             let notes = source.and_then(|read| read());
-            if let Some(n) = notes
-                && self.proc.request_until("thread/inject_items", inject_items_params(&self.thread_id, &n.text), until).is_ok()
-            {
-                (n.taken)();
+            if let Some(n) = notes {
+                // S28: a note is outside content for the chat; marked before it goes out (its id is in the record already)
+                if let Some(host) = self.turns.memory() {
+                    host.chat().outside_content();
+                }
+                if self.proc.request_until("thread/inject_items", inject_items_params(&self.thread_id, &n.text), until).is_ok() {
+                    (n.taken)();
+                }
             }
             let started = self.proc.request_until("turn/start", turn_start_params(&self.thread_id, text, pick.as_ref()), until)?;
             let turn_id = started["turn"]["id"].as_str().ok_or(CodexError::Protocol("turn/start without turn.id"))?.to_owned();

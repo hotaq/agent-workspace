@@ -1227,6 +1227,24 @@ fn s36_a_rules_file_the_app_did_not_write_gives_no_rules_and_is_never_written_ov
 }
 
 #[test]
+fn s36_a_refused_rules_file_moved_away_leaves_no_rules_and_keeps_the_old_ones() {
+    let t = Tmp::new();
+    let b = t.bots();
+    t.put("rules.json", "{", 0o600);
+    assert_eq!(b.rules(DEFAULT_ID).unwrap_err().kind(), "rule_unreadable");
+    assert_eq!(b.rules_shown(), t.file("rules.json"));
+    let moved = t.0.join("rules.json");
+    std::fs::rename(b.rules_shown(), &moved).unwrap();
+    assert!(b.rules(DEFAULT_ID).unwrap().is_empty());
+    new_rule(&b, DEFAULT_ID, "new");
+    assert_eq!(std::fs::read_to_string(&moved).unwrap(), "{");
+    // a link there is not followed
+    std::fs::remove_file(t.file("rules.json")).unwrap();
+    symlink(&moved, t.file("rules.json")).unwrap();
+    assert_eq!(b.rules_shown(), t.dir());
+}
+
+#[test]
 fn s36_a_replace_is_one_write_of_an_unchanged_rule_and_undo_puts_the_old_one_back() {
     let t = Tmp::new();
     let b = t.bots();

@@ -420,7 +420,7 @@ pub struct Bots {
     /// S35: where bot folders are made (`<home>/Thoth/Bots`)
     home: Option<PathBuf>,
     lock: Mutex<()>,
-    /// S36: the build switch ([`rules::RULES_ON`]; a test turns it on) and the writes of rules so far
+    /// S36: the build switch ([`rules::RULES_ON`]; a test starts with it off and turns it on) and the writes of rules so far
     rules_on: AtomicBool,
     rule_writes: AtomicU64,
     #[cfg(test)]
@@ -429,7 +429,7 @@ pub struct Bots {
 
 impl Bots {
     pub fn at(app_data: &Path) -> Self {
-        Self { dir: app_data.join("bots"), home: None, lock: Mutex::new(()), rules_on: AtomicBool::new(rules::RULES_ON), rule_writes: AtomicU64::new(0), #[cfg(test)] fail_write: Default::default() }
+        Self { dir: app_data.join("bots"), home: None, lock: Mutex::new(()), rules_on: AtomicBool::new(rules::RULES_ON && !cfg!(test)), rule_writes: AtomicU64::new(0), #[cfg(test)] fail_write: Default::default() }
     }
 
     fn unsafe_at(p: &Path) -> BotsError {

@@ -38,6 +38,7 @@ Memory is what a bot knows. A rule is what it must do every time.
 8. **Rules are for new chats, on both engines.** A chat normally keeps what it was told at its start: Codex by its thread, Claude because `--resume` keeps the first text (S26 probe, P2). So a deleted or undone rule can also stay in chats that had it. Two exceptions: a chat that moves from Codex to Claude gets the current rules, and a Claude chat reopened after a compaction may (from the CLI's help, not tried). The settings page says that chats already started may keep the old rules. Older Codex chats without the memory tools, and every Codex chat from before this story, have no `rule_add`.
 9. **Default** gets rules only. Its other settings stay read-only.
 10. **Limits:** 20 rules a bot, 200 characters a rule, one line each, one `rule_add` a turn (a refused one counts).
+11. **A refused `rules.json` is the owner's to move** (the owner's choice A, 2026-12-29). When the settings page can't read it, the red line comes with "Still not working? Move rules.json to your Desktop and try again. All bots then have no rules. The file keeps the old ones." and the buttons Try again and Show in Finder; both only for this file. Show in Finder is one Rust command (`rule_reveal`) that takes nothing from the page, shows `bots/rules.json` (a link there is not followed: its folder) and opens nothing; no path goes back, and the page still has no opener permission but for links. If the file is gone by then, the page reads again and shows the empty list.
 
 ## Acceptance criteria
 ### Store
@@ -94,6 +95,7 @@ Memory is what a bot knows. A rule is what it must do every time.
 - [ ] A card takes focus only when the chat is scrolled to its end and the message box is empty, never while the owner types. Esc works only when focus is in the card, and in Edit it goes back to the question.
 - [ ] A rule field may turn a pasted line break into a space before saving, where the owner sees it. This is never done to a chat message before the check of decision 4. Rust still refuses one.
 - [ ] Screens follow the pictures the owner approved for this story (2026-12-28), and use their words.
+- [ ] A refused `rules.json` shows the lines and buttons of decision 11. Once the file is moved away, Try again gives an empty list and a rule can be added.
 
 ### In the real app
 - [ ] Tried as a user in a built app before the switch is turned on, with at most 3 real engine calls: (1) Codex: order a rule, see the card, accept it, see the line; (2) a new chat of that bot follows it; (3) Claude: a rule the bot has to word itself, see the card.
@@ -113,16 +115,14 @@ Everything stays behind one build switch, off, until PR 5.
 - [x] PR 1, Rust: the store, what a chat is told, bot delete. CI + Tester + Security.
 - [x] PR 2, Rust: `rule_add` for both engines, the card, the typed-message check for chats with outside content, Undo, commands. A call that names an old rule is refused. Needs #387 (merged). CI + Tester + Security.
 - [x] PR 3, Rust: replacing a rule. CI + Tester + Security.
-- [ ] PR 3b, Rust: a blank `replaces` counts as none; `chat://rules-unread` when a chat starts while the rules can't be read, and the existing rule's text on a `rule_same` activity row (PR 5 shows both). CI + Tester + Security.
-- [ ] PR 4, web: the chat line and the cards. CI + Tester + UX/UI.
+- [x] PR 3b, Rust: a blank `replaces` counts as none; `chat://rules-unread` when a chat starts while the rules can't be read, and the existing rule's text on a `rule_same` activity row (PR 5 shows both). CI + Tester + Security.
+- [x] PR 4, web: the chat line and the cards. CI + Tester + UX/UI.
 - [ ] PR 5, web: settings, Default's rules, switch on, real-app check. CI + Tester + UX/UI + Security.
 
 ## Open
-None. Four lines are not in the pictures (Coder stands for the bot's name); the owner sees them in the pictures of PR 4:
-- "Rule not added. Thoth can’t read Coder’s rules."
-- "Rule not added. It looks like a password or key."
-- "Rule not added. It has hidden characters."
-- "Not undone. This rule was changed or deleted."
+One line is not in any picture and waits for the owner: "Finder didn’t open. Try again." (under the two buttons of decision 11, when Finder can't show the file). UX/UI may propose other words.
+
+The owner approved the lines that were not in the first pictures: "Rule not added. Thoth can’t read Coder’s rules.", "Rule not added. It looks like a password or key.", "Rule not added. It has hidden characters.", "Not undone. This rule was changed or deleted.", "Nothing was saved. Try again." and "Not undone. Try again." (Coder stands for the bot's name).
 
 ## Numbers
 | Measure | Value | Source |
@@ -140,3 +140,4 @@ None. Four lines are not in the pictures (Coder stands for the bot's name); the 
 - 2026-12-27: review round 1 (Security, Dev). Added at once is now the whole message only, with a lasting phrase; replace and Undo are defined; rules are for new chats on both engines (S26 probe P2; the S33 story says that a reopened Claude chat gets the current instructions, which that probe contradicts); replacing a rule got a PR of its own.
 - 2026-12-27: the owner chose "always ask first" over adding a clear order at once. The fixed list of lasting phrases is gone. The whole-message check stays only for chats with outside content, where it decides whether the card may open.
 - 2026-12-28: the owner approved the pictures (chat, 420 px, problems, settings, Default). Status ready; PR 1 can start once this is merged.
+- 2026-12-29: the owner chose A for a `rules.json` that can't be read (decision 11).

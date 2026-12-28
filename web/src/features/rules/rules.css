@@ -39,6 +39,9 @@
 .bot-settings .mem-panel .act:disabled, .rule-full .act { opacity: .5; cursor: default; }
 .rule-err { margin: var(--s2) 0 var(--s4); color: var(--err); font: var(--w-regular) var(--text-ui) / 1.5 var(--font-ui); }
 .mem-panel .rule-err { margin-bottom: 0; }
+.bot-settings .why.rule-stuck { margin: calc(-1 * var(--s2)) 0 var(--s4); }
+.rule-bar { display: flex; flex-wrap: wrap; gap: var(--s3); }
+.mem-gone .rule-err { flex: 1; margin: 0; }
 .rule-full { display: flex; align-items: center; gap: var(--s3); margin-top: var(--s4); }
 .bot-settings .rule-full .why { margin: 0; }
 .bot-settings .why.rule-when { margin: var(--s4) 0 0; }

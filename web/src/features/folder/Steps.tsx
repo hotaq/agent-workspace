@@ -17,7 +17,7 @@ export const Steps = memo(function Steps({ rows, folder = null, onUndo, onOpenMe
   if (rows.length === 0) return null;
   const scopeName = folder ? baseName(folder) : T.memo.allChats;
   const ruleLine = (r: MemRow) => {
-    const view = refusedView(r.error ?? "");
+    const view = refusedView(r.error ?? "", r.text);
     return view && <RuleLine key={r.id} line={view} bot={bot} onAct={() => onOpenRules?.()} />;
   };
   return (

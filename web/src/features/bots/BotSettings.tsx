@@ -9,6 +9,7 @@ import { DRAG } from "../../app/titlebar.ts";
 import { B } from "../../copy/bots.ts";
 import { BS } from "../../copy/botsettings.ts";
 import { N } from "../../copy/notes.ts";
+import { R } from "../../copy/rules.ts";
 import { T } from "../../copy/strings.ts";
 import { Chevron } from "../../ui/icons.tsx";
 import type { Api, ErrorPayload } from "../chat/chat.ts";
@@ -16,6 +17,7 @@ import { refusedWhy, tilde } from "../folder/folder.ts";
 import { effortWord, LIST_CMD, type Model, readModels } from "../model-picker/modelpick.ts";
 import { CLAUDE_MODELS } from "../model-picker/providers.ts";
 import { effectiveLevel, inside, type Level, RANK } from "../notes/level.ts";
+import { BotRules } from "../rules/Rules.tsx";
 import { BotAvatar, type BotColour } from "./BotAvatar.tsx";
 import { CLAUDE_DEFAULT, CLOSE, NAME_MAX, refusal, ROLE_MAX } from "./BotCreate.tsx";
 import type { Folder } from "./BotFolders.tsx";
@@ -294,9 +296,10 @@ export function BotSettings({ api, bot, bots, place, deletion, narrow, toolbar, 
           <div className="new-bot bot-settings">
             <h2 tabIndex={-1} data-first={isDefault || undefined}><BotAvatar role={draft.role} colour={colour} size={36} /><span>{draft.name.trim() || bot.name}</span></h2>
             {isDefault && <>
-              <p className="mem-lead">{BS.defaultLead}</p>
+              <p className="mem-lead">{R.settings.defaultLead}</p>
               <h3>{BS.identity}</h3>
               <div className="fld"><span className="lb">{C.role}</span><div className="v val">{bot.role}</div></div>
+              <BotRules api={api} bot={bot.id} name={bot.name} />
               {inList}
               <h3>{BS.notes}</h3>
               <p className="why">{BS.notesDefault}</p>
@@ -341,6 +344,8 @@ export function BotSettings({ api, bot, bots, place, deletion, narrow, toolbar, 
                     onChange={(e) => { setTyping(true); type("instructions", e.target.value); }} />}
                 </Field>
               </div>
+
+              <BotRules api={api} bot={bot.id} name={saved.current.name} />
 
               {inList}
 

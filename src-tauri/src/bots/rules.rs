@@ -129,6 +129,13 @@ impl Bots {
         self.rules_on.store(true, Ordering::SeqCst);
     }
 
+    /// What Finder is asked to show when the file is refused. A link there is not followed: its folder is shown, as moving
+    /// what it points at would leave the link, and the refusal, in place.
+    pub(crate) fn rules_shown(&self) -> std::path::PathBuf {
+        let file = self.dir.join("rules.json");
+        if std::fs::symlink_metadata(&file).is_ok_and(|m| m.is_symlink()) { self.dir.clone() } else { file }
+    }
+
     /// The rules of `bot` (`default` too), oldest first; an error while the file is refused
     pub(crate) fn rules(&self, bot: &str) -> Result<Vec<Rule>, BotsError> {
         Ok(self.read_rules()?.remove(bot).unwrap_or_default())

@@ -142,7 +142,7 @@ afterEach(async () => {
 describe("start", () => {
   test("starting: listens for pieces first, then chat_start; you can type while it starts", async () => {
     await mount();
-    expect(tauri.listened).toEqual([PIECE, "chat://activity", "chat://approval", "chat://approval-closed", "chat://folder-restarted", "chat://suggestion", "chat://context", "chat://compacted"]);
+    expect(tauri.listened).toEqual([PIECE, "chat://activity", "chat://approval", "chat://approval-closed", "chat://folder-restarted", "chat://suggestion", "chat://context", "chat://compacted", "chat://rules-unread"]);
     expect(tauri.calls.filter(([c]) => c !== "chat_capabilities")).toEqual([["chat_start", undefined]]);
     expect(tauri.count("chat_capabilities")).toBe(1); // S24: once per pane, asks Rust what a message sent in a running turn does
     expect(status()).toBe(`Codex · ${T.status.starting}`);

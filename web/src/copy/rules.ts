@@ -59,6 +59,11 @@ export const R = {
     deleted: "Rule deleted",
     full: "20 of 20 rules. Delete one to add another.",
     tooLong: (n: number) => `${over(n)} Make it shorter to save it.`,
+    /** Why a save was refused; never the refused text */
+    refused: {
+      secret: "Rule not saved. It looks like a password or key.",
+      hidden: "Rule not saved. It has hidden characters.",
+    },
     unreadable: (bot: string) => `Thoth can’t read ${bot}’s rules. New chats start without them until this is fixed.`,
     tryAgain: "Try again",
     /** Takes the place of BS.defaultLead when the section is switched on (PR 5) */

@@ -1,6 +1,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test } from "vitest";
+import { R } from "../../copy/rules.ts";
 import { type RuleAct, RuleLine, type RuleLineView, type RulePanel, type RuleRow, RulesSection } from "./RulesLook.tsx";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -45,6 +46,19 @@ test("the lines the owner has not seen yet, word for word; each opens the rules"
     return host.querySelector(".verb")!.textContent;
   });
   expect(said).toEqual(["Rule not added. Thoth can’t read Coder’s rules.", "Rule not added. It looks like a password or key.", "Rule not added. It has hidden characters.", "Not undone. This rule was changed or deleted."]);
+});
+
+test("a refused text stays in the field with the reason, and Save is back after a change", () => {
+  for (const [error, said] of [[R.settings.refused.secret, "Rule not saved. It looks like a password or key."], [R.settings.refused.hidden, "Rule not saved. It has hidden characters."]] as const) {
+    section(many(2), { id: "r1", text: "typed", error });
+    const field = host.querySelector("textarea")!;
+    expect([field.value, field.getAttribute("aria-invalid")]).toEqual(["typed", "true"]);
+    expect(document.getElementById(field.getAttribute("aria-describedby")!)!.textContent).toBe(said);
+    expect(buttons()).toContain("Save (off)");
+    section(many(2), { id: "r1", text: "typed again" });
+    expect(host.querySelector(".rule-err")).toBeNull();
+    expect(buttons()).toContain("Save");
+  }
 });
 
 test("the section: 20 rules turn Add rule off, a deleted one gives the place back, unreadable rules can only be tried again", () => {

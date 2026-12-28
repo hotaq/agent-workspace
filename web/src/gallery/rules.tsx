@@ -47,6 +47,8 @@ const SECTIONS: Record<string, { rows: RuleRow[] | null; panel?: RulePanel; isDe
   adding: { rows: THREE, panel: { id: null, text: "" } },
   gone: { rows: THREE.map((r) => (r.id === "r1" ? { ...r, gone: true } : r)) },
   over: { rows: THREE, panel: { id: "r1", text: OVER } },
+  "refused-key": { rows: THREE, panel: { id: "r1", text: "ใช้รหัส demo-sample-key ทุกครั้งที่ทดสอบ", error: R.settings.refused.secret } },
+  "refused-hidden": { rows: THREE, panel: { id: "r1", text: LINES_RULE, error: R.settings.refused.hidden } },
   twenty: { rows: rows(...Array.from({ length: 10 }, () => [LINES_RULE, ASK_FIRST]).flat()) },
   unread: { rows: null },
   default: { rows: rows(TH, "ตอบสั้นๆ ก่อน แล้วค่อยอธิบายเพิ่ม"), isDefault: true },

@@ -11,7 +11,7 @@ export const RULE_CHARS = 200;
 /** How many characters are too many; counted by code point, like the memory card */
 export const tooMany = (text: string) => Math.max(0, [...text].length - RULE_CHARS);
 
-/** The one-line field that grows with its text */
+/** The one-line field that grows with its text. `note`: the id of the line that says what is wrong with it */
 function RuleField({ text, note, onText }: { text: string; note?: string; onText?: (text: string) => void }) {
   const box = useRef<HTMLTextAreaElement>(null);
   useLayoutEffect(() => {
@@ -19,7 +19,7 @@ function RuleField({ text, note, onText }: { text: string; note?: string; onText
     box.current.style.height = "auto";
     box.current.style.height = `${box.current.scrollHeight}px`;
   });
-  return <textarea ref={box} className="field" rows={1} aria-label={R.field} aria-invalid={tooMany(text) > 0 || undefined} aria-describedby={note} value={text} readOnly={!onText} onChange={(e) => onText?.(e.target.value)} />;
+  return <textarea ref={box} className="field" rows={1} aria-label={R.field} aria-invalid={!!note || undefined} aria-describedby={note} value={text} readOnly={!onText} onChange={(e) => onText?.(e.target.value)} />;
 }
 
 export type RuleLineView =
@@ -83,7 +83,8 @@ export function RuleLine({ line, bot, onAct, onText }: { line: RuleLineView; bot
 
 /** `gone`: just deleted, its row holds the Undo */
 export type RuleRow = { id: string; text: string; gone?: boolean };
-/** The open field: over the row `id`, or a new rule (`id: null`). `error`: why the last save was refused */
+/** The open field: over the row `id`, or a new rule (`id: null`). `error`: why this text was refused
+ *  (R.settings.refused). It keeps Save off like a text that is too long, so the caller keeps `text` and clears `error` on the next change */
 export type RulePanel = { id: string | null; text: string; error?: string };
 
 /** The Rules section, under Instructions (Default: under its Role). `rows: null`: the rules can't be read, so nothing here can write over them */
@@ -106,7 +107,7 @@ export function RulesSection({ bot, rows, panel, onAdd, onEdit, onUndo, onText, 
       <div className="bar">
         {panel.id !== null && <button type="button" className="act quiet flat" onClick={onDelete}>{S.delete}</button>}
         <button type="button" className="act quiet" onClick={onCancel}>{R.cancel}</button>
-        <button type="button" className="act" disabled={over > 0 || !panel.text.trim()} onClick={onSave}>{S.save}</button>
+        <button type="button" className="act" disabled={!!error || !panel.text.trim()} onClick={onSave}>{S.save}</button>
       </div>
     </div>
   );

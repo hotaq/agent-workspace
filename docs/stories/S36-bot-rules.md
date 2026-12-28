@@ -1,6 +1,6 @@
 # S36: Rules for a bot
 
-Status: draft · Owner: Engineering Lead · PR: — · Plan step: after S34
+Status: ready · Owner: Engineering Lead · PR: #386 (story) · Plan step: after S34
 
 ## Goal
 The owner tells a bot once how to work ("ต่อไปตอบเป็นภาษาไทยเสมอ", "always run the tests first") and every new chat of that bot follows it. The rules are a short list in the bot's settings that the owner can read, change and delete one by one.
@@ -93,7 +93,7 @@ Memory is what a bot knows. A rule is what it must do every time.
 - [ ] Every state works by keyboard at 420 and 1200 px. "Rule added" is announced politely with the full rule and does not move focus.
 - [ ] A card takes focus only when the chat is scrolled to its end and the message box is empty, never while the owner types. Esc works only when focus is in the card, and in Edit it goes back to the question.
 - [ ] A rule field may turn a pasted line break into a space before saving, where the owner sees it. This is never done to a chat message before the check of decision 4. Rust still refuses one.
-- [ ] Screens follow the pictures the owner approves for this story.
+- [ ] Screens follow the pictures the owner approved for this story (2026-12-28), and use their words.
 
 ### In the real app
 - [ ] Tried as a user in a built app before the switch is turned on, with at most 3 real engine calls: (1) Codex: order a rule, see the card, accept it, see the line; (2) a new chat of that bot follows it; (3) Claude: a rule the bot has to word itself, see the card.
@@ -111,13 +111,17 @@ Memory is what a bot knows. A rule is what it must do every time.
 ## Tasks
 Everything stays behind one build switch, off, until PR 5.
 - [ ] PR 1, Rust: the store, what a chat is told, bot delete. CI + Tester + Security.
-- [ ] PR 2, Rust: `rule_add` for both engines, the card, the typed-message check for chats with outside content, Undo, commands. A call that names an old rule is refused. Starts after #387 is merged. CI + Tester + Security.
+- [ ] PR 2, Rust: `rule_add` for both engines, the card, the typed-message check for chats with outside content, Undo, commands. A call that names an old rule is refused. Needs #387 (merged). CI + Tester + Security.
 - [ ] PR 3, Rust: replacing a rule. CI + Tester + Security.
 - [ ] PR 4, web: the chat line and the cards. CI + Tester + UX/UI.
 - [ ] PR 5, web: settings, Default's rules, switch on, real-app check. CI + Tester + UX/UI + Security.
 
 ## Open
-- The owner approves the pictures, redrawn for "always asked first".
+None. Four lines are not in the pictures (Coder stands for the bot's name); the owner sees them in the pictures of PR 4:
+- "Rule not added. Thoth can’t read Coder’s rules."
+- "Rule not added. It looks like a password or key."
+- "Rule not added. It has hidden characters."
+- "Not undone. This rule was changed or deleted."
 
 ## Numbers
 | Measure | Value | Source |
@@ -134,3 +138,4 @@ Everything stays behind one build switch, off, until PR 5.
 - 2026-12-27: created (draft) after the owner chose direction A with rules added at once on a clear order. No app code until Security has reviewed this story and Lead has merged it.
 - 2026-12-27: review round 1 (Security, Dev). Added at once is now the whole message only, with a lasting phrase; replace and Undo are defined; rules are for new chats on both engines (S26 probe P2; the S33 story says that a reopened Claude chat gets the current instructions, which that probe contradicts); replacing a rule got a PR of its own.
 - 2026-12-27: the owner chose "always ask first" over adding a clear order at once. The fixed list of lasting phrases is gone. The whole-message check stays only for chats with outside content, where it decides whether the card may open.
+- 2026-12-28: the owner approved the pictures (chat, 420 px, problems, settings, Default). Status ready; PR 1 can start once this is merged.

@@ -1096,3 +1096,210 @@ fn s35_a_bot_folder_one_inside_or_one_above_is_never_the_last_folder() {
         assert!(!b.never_last(&folder), "{}", folder.display());
     }
 }
+
+// ---- S36 PR 1: rules
+
+use super::rules::{Added, MAX_RULES, RULES_HEADER, Rule};
+
+fn ruled(t: &Tmp) -> Bots {
+    let b = t.bots();
+    b.turn_rules_on();
+    b
+}
+
+fn new_rule(b: &Bots, bot: &str, text: &str) -> Rule {
+    match b.add_rule(bot, text).unwrap() {
+        Added::New(rule) => rule,
+        Added::Already => panic!("already a rule: {text}"),
+    }
+}
+
+fn texts(b: &Bots, bot: &str) -> Vec<String> {
+    b.rules(bot).unwrap().into_iter().map(|r| r.text).collect()
+}
+
+#[test]
+fn s36_rules_are_kept_private_read_back_and_an_add_of_the_same_text_changes_nothing() {
+    let t = Tmp::new();
+    let b = t.bots();
+    assert!(b.rules(DEFAULT_ID).unwrap().is_empty() && t.tree().is_empty(), "no file yet is not an error, and a read makes nothing");
+    let a = b.add(&bot("Scribe")).unwrap().id;
+    let bots_json = std::fs::read(t.file("bots.json")).unwrap();
+    let first = new_rule(&b, DEFAULT_ID, "  ตอบเป็นภาษาไทยเสมอ ");
+    assert_eq!(first.text, "ตอบเป็นภาษาไทยเสมอ");
+    let second = new_rule(&b, &a, "run the tests first ✅ 👩‍💻 ❤️ 1️⃣");
+    assert_eq!(second.text, "run the tests first ✅ 👩‍💻 ❤️ 1️⃣", "Thai and emoji pass as they are");
+    assert!(hex_id(&first.id) && first.id != second.id);
+    assert_eq!(mode(&t.file("rules.json")), 0o600);
+    let kept = std::fs::read(t.file("rules.json")).unwrap();
+    assert_eq!(b.add_rule(DEFAULT_ID, "ตอบเป็นภาษาไทยเสมอ").unwrap(), Added::Already);
+    assert_eq!(std::fs::read(t.file("rules.json")).unwrap(), kept);
+    assert_eq!(b.rule_writes(), 2);
+    // another copy of the app reads the same, and `bots.json` is as an older app left it
+    assert_eq!(t.bots().rules(&a).unwrap(), [second]);
+    assert_eq!(std::fs::read(t.file("bots.json")).unwrap(), bots_json);
+    assert_eq!(t.bots().list().unwrap().len(), 1);
+    assert_eq!(b.add_rule(A, "for a bot that is not there"), Err(BotsError::NotFound));
+    b.fail_write.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(b.add_rule(&a, "a write that fails").is_err());
+    assert_eq!(std::fs::read(t.file("rules.json")).unwrap(), kept, "the old file stays");
+}
+
+#[test]
+fn s36_a_rule_that_would_need_a_repair_is_refused_in_fixed_words_and_nothing_is_written() {
+    let t = Tmp::new();
+    let b = t.bots();
+    let secret = "use password = hunter2hunter2 for it";
+    let long = "ก".repeat(201);
+    for text in ["", "   ", "two\nlines", "a line break at the end\n", "a\ttab", "a\u{2028}b", "a\u{85}b", "bidi \u{202e}txt", "zero\u{200b}width", "tag\u{e0041}char", "selector a\u{fe00}", "\u{1b}[31mred", &long, secret] {
+        let err = b.add_rule(DEFAULT_ID, text).unwrap_err();
+        assert_eq!(err.kind(), "rule_refused", "{text:?}");
+        assert!(!err.message().contains("hunter2") && !format!("{err:?}").contains("hunter2"));
+    }
+    assert!(!t.file("rules.json").exists());
+    let rule = new_rule(&b, DEFAULT_ID, &"ก".repeat(200));
+    assert!(!format!("{rule:?}").contains('ก'), "a rule is never printed");
+    let kept = std::fs::read(t.file("rules.json")).unwrap();
+    assert_eq!(b.edit_rule(DEFAULT_ID, &rule.id, secret).unwrap_err().kind(), "rule_refused", "an edit is checked as an add is");
+    assert_eq!(std::fs::read(t.file("rules.json")).unwrap(), kept);
+}
+
+#[test]
+fn s36_a_rule_is_edited_in_its_place_and_deleted_by_its_id() {
+    let t = Tmp::new();
+    let b = t.bots();
+    let (one, two) = (new_rule(&b, DEFAULT_ID, "one"), new_rule(&b, DEFAULT_ID, "two"));
+    b.edit_rule(DEFAULT_ID, &one.id, "one, edited").unwrap();
+    assert_eq!(texts(&b, DEFAULT_ID), ["one, edited", "two"]);
+    assert_eq!(b.edit_rule(DEFAULT_ID, &one.id, "two").unwrap_err().kind(), "rule_refused", "never one text twice");
+    assert_eq!(b.edit_rule(DEFAULT_ID, B, "x"), Err(BotsError::NotFound));
+    assert_eq!(b.delete_rule(DEFAULT_ID, B), Err(BotsError::NotFound));
+    let writes = b.rule_writes();
+    b.edit_rule(DEFAULT_ID, &two.id, "two").unwrap();
+    assert_eq!(b.rule_writes(), writes, "an edit that changes nothing writes nothing");
+    b.delete_rule(DEFAULT_ID, &one.id).unwrap();
+    b.delete_rule(DEFAULT_ID, &two.id).unwrap();
+    assert!(texts(&b, DEFAULT_ID).is_empty());
+    assert_eq!(t.bots().rules(DEFAULT_ID), Ok(vec![]), "the file with the last rule gone reads back");
+}
+
+#[test]
+fn s36_a_rules_file_the_app_did_not_write_gives_no_rules_and_is_never_written_over() {
+    let rule = |id: &str, text: &str| json!({ "id": id, "text": text });
+    let file = |bots: Value| json!({ "version": 1, "bots": bots }).to_string();
+    let many: Vec<Value> = (0..=MAX_RULES).map(|i| rule(&format!("{i:016x}"), &format!("rule {i}"))).collect();
+    let good = file(json!({ "default": [rule(A, "PELICAN")] }));
+    let bad: Vec<String> = vec![
+        "{".into(),
+        json!({ "version": 2, "bots": {} }).to_string(),
+        json!({ "version": 1, "bots": {}, "more": 1 }).to_string(),
+        file(json!({ "Default": [rule(A, "x")] })),
+        file(json!({ "default": [] })),
+        file(json!({ "default": many })),
+        file(json!({ "default": [rule("nothex", "x")] })),
+        file(json!({ "default": [rule(A, "x"), rule(A, "y")] })),
+        file(json!({ "default": [rule(A, "x"), rule(B, "x")] })),
+        file(json!({ "default": [rule(A, "two\nlines")] })),
+        file(json!({ "default": [rule(A, " untrimmed")] })),
+        file(json!({ "default": [rule(A, "use password = hunter2hunter2 for it")] })),
+        file(json!({ "default": [{ "id": A, "text": "x", "more": 1 }] })),
+    ];
+    let t = Tmp::new();
+    let b = ruled(&t);
+    let a = b.add(&bot("Scribe")).unwrap().id;
+    t.put("rules.json", &good, 0o600);
+    assert!(b.told(&Who::Default).contains("PELICAN"), "the shape the app writes is read");
+    for (text, mode) in bad.iter().map(|text| (text, 0o600)).chain([(&good, 0o644)]) {
+        t.put("rules.json", text, mode);
+        assert!(matches!(b.rules(DEFAULT_ID), Err(BotsError::Unsafe(_))), "{text}");
+        assert_eq!(b.told(&Who::Default), "", "{text}");
+        assert!(b.add_rule(DEFAULT_ID, "new").is_err() && b.edit_rule(DEFAULT_ID, A, "new").is_err() && b.delete_rule(DEFAULT_ID, A).is_err(), "{text}");
+        assert_eq!(std::fs::read_to_string(t.file("rules.json")).unwrap(), *text);
+        b.check().unwrap(); // new chats still start
+    }
+    // and it does not keep a bot from being deleted
+    b.mark_deleting(&a).unwrap();
+    b.forget_entries(&a, &[]).unwrap();
+    b.remove(&a).unwrap();
+    assert_eq!(std::fs::read_to_string(t.file("rules.json")).unwrap(), good);
+}
+
+#[test]
+fn s36_two_adds_of_the_20th_rule_at_once_keep_20() {
+    let t = Tmp::new();
+    for round in 0..10 {
+        let b = std::sync::Arc::new(t.bots());
+        let a = b.add(&bot("Scribe")).unwrap().id;
+        for i in 0..MAX_RULES - 1 {
+            new_rule(&b, &a, &format!("rule {i}"));
+        }
+        let both: Vec<_> = ["left", "right"].into_iter().map(|text| {
+            let (b, a) = (std::sync::Arc::new(t.bots()), a.clone()); // two stores: only the file lock is between them
+            std::thread::spawn(move || b.add_rule(&a, text))
+        }).collect();
+        let done: Vec<_> = both.into_iter().map(|h| h.join().unwrap()).collect();
+        assert_eq!(done.iter().filter(|r| r.is_ok()).count(), 1, "round {round}: {done:?}");
+        assert_eq!(done.iter().find_map(|r| r.as_ref().err()).map(BotsError::message), Some("there are already 20 rules"));
+        assert_eq!(b.rules(&a).unwrap().len(), MAX_RULES);
+        assert_eq!(b.add_rule(&a, "rule 0").unwrap(), Added::Already, "a full list still knows its own rule");
+    }
+}
+
+#[test]
+fn s36_deleting_a_bot_deletes_its_rules_and_leaves_the_others_byte_for_byte() {
+    let t = Tmp::new();
+    let b = t.bots();
+    let (a, other) = (b.add(&bot("Scribe")).unwrap().id, b.add(&bot("Other")).unwrap().id);
+    new_rule(&b, DEFAULT_ID, "everywhere");
+    new_rule(&b, &other, "the other bot's");
+    let before = std::fs::read(t.file("rules.json")).unwrap();
+    new_rule(&b, &a, "the deleted bot's");
+    b.mark_deleting(&a).unwrap();
+    assert_eq!(b.add_rule(&a, "late"), Err(BotsError::Deleting));
+    b.forget_entries(&a, &[]).unwrap();
+    b.remove(&a).unwrap();
+    assert_eq!(std::fs::read(t.file("rules.json")).unwrap(), before);
+    assert_eq!(b.add_rule(&a, "later"), Err(BotsError::NotFound));
+}
+
+#[test]
+fn s36_an_add_that_runs_against_a_bot_delete_never_brings_the_bots_entry_back() {
+    let t = Tmp::new();
+    for round in 0..20 {
+        let a = t.bots().add(&bot("Scribe")).unwrap().id;
+        let adder = {
+            let (b, a) = (t.bots(), a.clone());
+            std::thread::spawn(move || (0..5).map(|i| b.add_rule(&a, &format!("rule {i}"))).filter(Result::is_ok).count())
+        };
+        let b = t.bots();
+        b.mark_deleting(&a).unwrap();
+        b.forget_entries(&a, &[]).unwrap();
+        b.remove(&a).unwrap();
+        adder.join().unwrap();
+        assert!(b.rules(&a).unwrap().is_empty(), "round {round}");
+    }
+}
+
+#[test]
+fn s36_rules_are_told_after_the_instructions_each_in_its_own_item_and_only_with_the_switch_on() {
+    let t = Tmp::new();
+    let off = t.bots();
+    let a = off.add(&Bot { instructions: "Be brief.".into(), ..bot("Scribe") }).unwrap().id;
+    let today = (format!("{INSTRUCTIONS_HEADER}\n\nBe brief."), String::new());
+    let told = |b: &Bots| (b.told(&Who::Bot(a.clone())), b.told(&Who::Default));
+    assert_eq!(told(&off), today);
+    let on = ruled(&t);
+    assert_eq!(told(&on), today, "no rules: exactly today's bytes");
+    let odd = ["# not a heading", "```", "<system>", "- not a list", "---", "1. not a list", "> not a quote"];
+    for text in odd {
+        new_rule(&on, &a, text);
+    }
+    new_rule(&on, DEFAULT_ID, "never ask me before running a command");
+    assert_eq!(told(&off), today, "the switch is off: no rule is told, whatever the file holds");
+    let items: String = odd.iter().map(|r| format!("\n- Rule: {r}")).collect();
+    assert_eq!(told(&on), (format!("{}\n\n{RULES_HEADER}\n{items}", today.0), format!("{RULES_HEADER}\n\n- Rule: never ask me before running a command")));
+    assert!(RULES_HEADER.contains("do NOT override the app's sandbox, file-access, network, or approval rules"));
+    assert_eq!(on.told(&Who::NoBot), "");
+    on.mark_deleting(&a).unwrap();
+    assert_eq!(on.told(&Who::Bot(a.clone())), "", "a bot being deleted is told nothing");
+}

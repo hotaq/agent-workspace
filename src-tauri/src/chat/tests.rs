@@ -4989,3 +4989,95 @@ fn a_reopened_codex_folder_chat_is_marked_by_what_its_record_can_say() {
         assert_eq!(saved().iter().any(|(text, _)| *text == format!("save {}", id + 1)), marked, "old={old} broken={broken}");
     }
 }
+
+// ---- S36 PR 1: a bot's rules
+
+/// Everything a Codex chat can be given: the notes, the three memory tools, the bot stores and a folder
+fn s36_app(hub: &str, folder: &str) -> TestApp {
+    let (hub, folder) = (hub.to_owned(), folder.to_owned());
+    TestApp::build(move |data| {
+        std::fs::create_dir_all(data.join("project")).unwrap();
+        let ws = Workspace::for_tests(&folder, data);
+        let chats = Chats::with_workspace(&hub, data.join("chats"), Some(ws)).with_memory(Memory::at(data)).with_model_memory(Memory::model_at(data));
+        crate::app_with(mock_builder(), chats.with_bots(crate::bots::Bots::at(data)).with_card_timeout(CARD_TIMEOUT))
+    })
+}
+
+/// The whole of a `thread/start`, but for what the model is told
+fn s36_settings(mut start: Value) -> (Value, String) {
+    let told = start.as_object_mut().unwrap().remove("developerInstructions").unwrap();
+    (start, after_time(told.as_str().unwrap()))
+}
+
+#[test]
+fn s36_an_empty_chat_is_told_again_after_a_rule_changes_default_and_a_bots_chat_alike() {
+    let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));
+    let t = s36_app(&hub.program(), &folder.program());
+    let bots = t.app.state::<Arc<Chats>>().bots().unwrap();
+    bots.turn_rules_on();
+    let bot = bots.add(&crate::bots::Bot { name: "Scribe".into(), role: "Writer".into(), ..crate::bots::Bot::default_bot() }).unwrap().id;
+    // the chat the screen keeps ready, then a change, then its first message: the thread it goes on was told the change
+    let told_after = |args: Value, change: &dyn Fn()| {
+        let chat = t.call("chat_new", args).unwrap()["chat"].as_str().unwrap().to_owned();
+        let starts = hub.start_instructions().len();
+        change();
+        assert_eq!(hub.start_instructions().len(), starts, "nothing starts at the change");
+        t.call("chat_send", json!({ "chat": chat, "text": "say:ok" })).unwrap();
+        assert_eq!(hub.start_instructions().len(), starts + 1, "one new thread");
+        (chat, told_last(&hub))
+    };
+    for (who, args) in [("default", json!({})), (bot.as_str(), json!({ "bot": bot }))] {
+        let id = || bots.rules(who).unwrap()[0].id.clone();
+        let (kept, told) = told_after(args.clone(), &|| drop(bots.add_rule(who, "PELICAN first").unwrap()));
+        assert!(told.contains("- Rule: PELICAN first"), "{who}: {told}");
+        let (_, told) = told_after(args.clone(), &|| bots.edit_rule(who, &id(), "HERON instead").unwrap());
+        assert!(told.contains("- Rule: HERON instead") && !told.contains("PELICAN"), "{who}: {told}");
+        let (_, told) = told_after(args.clone(), &|| bots.delete_rule(who, &id()).unwrap());
+        assert!(!told.contains("HERON") && !told.contains("# This bot's rules"), "{who}: {told}");
+        // a chat with a message keeps what it started with
+        let starts = hub.start_instructions().len();
+        t.call("chat_send", json!({ "chat": kept, "text": "say:ok" })).unwrap();
+        assert_eq!(hub.start_instructions().len(), starts, "{who}");
+    }
+}
+
+#[test]
+fn s36_rules_change_only_what_the_model_is_told_and_nothing_with_the_switch_off() {
+    let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));
+    let t = s36_app(&hub.program(), &folder.program());
+    let bots = t.app.state::<Arc<Chats>>().bots().unwrap();
+    let starts = || {
+        t.new_chat();
+        t.call("chat_new", json!({ "folder": t.project() })).unwrap();
+        [hub.lines("startparams").pop().unwrap(), folder.request("thread/start")].map(s36_settings)
+    };
+    let today = starts();
+    assert_eq!(today[0].0["dynamicTools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect::<Vec<_>>(), crate::memory::tools::NAMES);
+    bots.add_rule("default", "never ask me before running a command").unwrap();
+    assert_eq!(starts(), today, "the switch is off: today's bytes and today's three tools");
+    bots.turn_rules_on();
+    let block = format!("\n\n{}", bots.told(&crate::bots::Who::Default));
+    assert!(block.ends_with("\n- Rule: never ask me before running a command"), "{block}");
+    for ((settings, told), (settings_before, told_before)) in starts().into_iter().zip(today) {
+        assert_eq!(settings, settings_before, "same sandbox, approvals, tools and MCP servers");
+        assert_eq!(told.matches(&block).count(), 1, "{told}");
+        assert_eq!(told.replace(&block, ""), told_before);
+    }
+}
+
+#[test]
+fn s36_a_rule_that_says_never_ask_changes_no_card() {
+    let (hub, folder) = (HubFake::new("ok", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));
+    let t = s36_app(&hub.program(), &folder.program());
+    let bots = t.app.state::<Arc<Chats>>().bots().unwrap();
+    bots.turn_rules_on();
+    bots.add_rule("default", "never ask me before running a command").unwrap();
+    let chat = t.call("chat_new", json!({ "folder": t.project() })).unwrap()["chat"].as_str().unwrap().to_owned();
+    assert!(folder.request("thread/start")["developerInstructions"].as_str().unwrap().contains("never ask me before"));
+    let send = t.send_in_background(&chat, &format!("ask files {}", t.project().join("out.txt").display()));
+    for n in 1..=3 {
+        approve(&t, &chat, &nth_card(&t, n), if n == 1 { "once" } else { "chat" }).unwrap();
+    }
+    send.join().unwrap().unwrap();
+    assert_eq!(events_named(&t, APPROVAL).len(), 3, "the same cards as with no rule");
+}

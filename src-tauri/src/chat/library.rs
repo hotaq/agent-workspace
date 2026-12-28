@@ -6,7 +6,9 @@ impl Chats {
     pub(super) fn new_chat(&self, since: u64) -> Result<NewChat, ErrorPayload> {
         let told = self.memory_writes(); // before the notes are read: a write after it is seen by the next first message
         let hub = self.hub(since).map_err(|e| ErrorPayload::from(&e))?;
-        let conv = hub.new_chat_in(Arc::default(), DEFAULT_TIMEOUT, &self.notes(None)).map_err(|e| ErrorPayload::from(&e))?;
+        let turns: Arc<Turns> = Arc::default();
+        self.serve(&turns, &crate::bots::Who::Default); // S36: Default's rules
+        let conv = hub.new_chat_in(turns, DEFAULT_TIMEOUT, &self.notes(None)).map_err(|e| ErrorPayload::from(&e))?;
         let chat = conv.thread_id().to_owned();
         let turn = conv.turns().clone();
         let entry = Entry::new(&chat, Some((conv, since)), turn);

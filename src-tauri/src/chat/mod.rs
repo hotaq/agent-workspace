@@ -529,9 +529,10 @@ impl Chats {
         turns.who_cell().set_instructions(self.bot_told(who));
     }
 
-    /// S32: the writes so far of both stores (any change of a note: add, edit, delete, pin, Keep as mine, a model save)
+    /// S32: the writes so far of both stores (any change of a note: add, edit, delete, pin, Keep as mine, a model save), and
+    /// of the bots' rules (S36)
     fn memory_writes(&self) -> u64 {
-        [&self.memory, &self.model_memory].into_iter().flatten().map(|m| m.changes()).sum()
+        [&self.memory, &self.model_memory].into_iter().flatten().map(|m| m.changes()).sum::<u64>() + self.bots.as_ref().map_or(0, |b| b.rule_writes())
     }
 
     /// S32: a new chat is told the notes when it is made, and the screen keeps one empty chat ready, so a note changed since

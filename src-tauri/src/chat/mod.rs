@@ -97,7 +97,7 @@ pub const COMPACTED: &str = "chat://compacted";
 /// A chat moved to another engine (`chat_engine_switch`)
 pub const ENGINE: &str = "chat://engine";
 
-/// More open suggestions than this in one chat: the oldest expire
+/// More open cards of one kind (memory, rule) than this in one chat: the oldest of that kind expire
 const MAX_OPEN_SUGGESTIONS: usize = 9;
 
 /// How much longer than a card a turn waits, so a card's own timeout always comes first

@@ -5231,3 +5231,42 @@ fn s36_a_chat_that_has_read_other_text_asks_only_about_the_owners_whole_message(
     assert!(reply.contains("rule_outside"), "an earlier turn's message is not this turn's: {reply}");
     assert_eq!(suggestions(&t, &chat).len(), 1);
 }
+
+/// A second send refused while the turn runs takes nothing from it: its rule card still opens
+#[test]
+fn s36_a_send_refused_as_busy_leaves_the_running_turns_rule_card() {
+    let (hub, folder) = (HubFake::new("memory", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));
+    let t = s36_app(&hub.program(), &folder.program());
+    t.app.state::<Arc<Chats>>().bots().unwrap().turn_rules_on();
+    let chat = t.new_chat();
+    let replies = hub.lines("replies").len();
+    hub.script(&json!([s36_rule_add(709, "Keep it short.")]));
+    let send = t.send_in_background(&chat, "late"); // runs 2 s
+    wait_for(&t.events, |_| hub.lines("replies").len() > replies);
+    assert_eq!(t.call("chat_send", json!({ "chat": chat, "text": "again" })).unwrap_err()["kind"], "busy");
+    send.join().unwrap().unwrap();
+    s36_card(&t, &chat, "Keep it short.", true);
+}
+
+/// The open cards of a chat are limited per kind: neither kind pushes the other out
+#[test]
+fn s36_rule_cards_and_memory_cards_do_not_push_each_other_out() {
+    let data = std::env::temp_dir().join(format!("aw-kinds-{}", std::process::id()));
+    let chats = Chats::new("codex", data.join("chats")).with_memory(Memory::at(&data));
+    for rules_over in [true, false] {
+        let entry = Entry::new("t", None, Arc::new(Turns::default()));
+        let since = entry.expiries();
+        let card = |rule: bool, text: String| match rule {
+            true => chats.offer_rule(&entry, since, "c", 1, Some(text), |_| {}),
+            false => chats.offer(&entry, since, "c", 1, vec![text], true, |_| {}),
+        };
+        card(!rules_over, "the one".into());
+        for n in 0..=MAX_OPEN_SUGGESTIONS {
+            card(rules_over, format!("many {n}"));
+        }
+        let open: Vec<String> = entry.suggestions.lock().unwrap().list.iter().map(|s| s.text.clone()).collect();
+        let kept: Vec<String> = std::iter::once("the one".to_owned()).chain((1..=MAX_OPEN_SUGGESTIONS).map(|n| format!("many {n}"))).collect();
+        assert_eq!(open, kept, "rules over: {rules_over}");
+    }
+    let _ = std::fs::remove_dir_all(&data);
+}

@@ -475,7 +475,6 @@ pub async fn chat_send<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats
             };
             (Answer::new(turn, parts), notes)
         });
-        let rule = tools.as_ref().and_then(|t| t.take_rule()); // S36
         match result {
             Ok((ref a, ref notes)) => {
                 drop(app.emit(DONE, DonePayload { chat: chat.clone(), turn, text: a.text.clone(), parts: a.parts.clone() }));
@@ -484,6 +483,8 @@ pub async fn chat_send<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats
                 let thread = entry.thread.lock().unwrap().clone();
                 chats.record_turn(&chats.transcript_key(&chat, &thread), EngineId::Codex, model.as_deref(), &text, &a.text);
                 chats.offer(&entry, expiries, &chat, turn, notes.clone(), tools.is_some(), |s| drop(app.emit(SUGGESTION, s)));
+                // S36: taken only with an answer, so a send refused as busy takes nothing from the running turn
+                let rule = tools.as_ref().and_then(|t| t.take_rule());
                 chats.offer_rule(&entry, expiries, &chat, turn, rule, |s| drop(app.emit(SUGGESTION, s)));
             }
             Err(CodexError::Busy) => {}

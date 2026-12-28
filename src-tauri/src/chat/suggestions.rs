@@ -41,8 +41,7 @@ impl Chats {
             open.list.push(Suggested { id: id.clone(), text: text.clone(), model, rule: false });
             emit(SuggestionPayload { chat: chat.to_owned(), turn, suggestion_id: id, text, folder: folder.clone(), model, rule: false });
         }
-        let extra = open.list.len().saturating_sub(MAX_OPEN_SUGGESTIONS);
-        open.list.drain(..extra);
+        expire_oldest(&mut open.list, false);
     }
 
     /// S36: the card of the turn's `rule_add`, under the same expiry rule as [`Chats::offer`]
@@ -52,8 +51,7 @@ impl Chats {
         let Some(id) = (open.expiries == since).then(crate::workspace::approvals::nonce).flatten() else { return };
         open.list.push(Suggested { id: id.clone(), text: text.clone(), model: false, rule: true });
         emit(SuggestionPayload { chat: chat.to_owned(), turn, suggestion_id: id, text, folder: None, model: false, rule: true });
-        let extra = open.list.len().saturating_sub(MAX_OPEN_SUGGESTIONS);
-        open.list.drain(..extra);
+        expire_oldest(&mut open.list, true);
     }
 
     /// S36: whose rules `chat` changes, from its own record
@@ -126,4 +124,14 @@ impl Chats {
         }
         Ok(())
     }
+}
+
+/// The oldest cards of one kind past the limit expire: rule cards and memory cards are counted apart (S36)
+fn expire_oldest(open: &mut Vec<Suggested>, rule: bool) {
+    let mut extra = open.iter().filter(|s| s.rule == rule).count().saturating_sub(MAX_OPEN_SUGGESTIONS);
+    open.retain(|s| {
+        let expired = s.rule == rule && extra > 0;
+        extra -= usize::from(expired);
+        !expired
+    });
 }

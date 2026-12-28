@@ -98,6 +98,8 @@ export type MemRow = {
   /** saved after the turn read a file or a web page: the tag */
   outside?: boolean;
   error?: string;
+  /** S36: a refused `rule_add`: its line is a rule line */
+  rule?: boolean;
   count?: number;
   /** Undo took it away */
   gone?: boolean;
@@ -198,7 +200,7 @@ function addMemory(rows: Row[], a: ActivityPayload): Row[] {
   const d = a.detail ?? {};
   const id = `mem-${a.item}`;
   if (rows.some((r) => r.row === "mem" && r.id === id)) return rows;
-  if (a.status === "declined") return [...rows, { row: "mem", id, how: "refused", error: str(d.error) ?? "other" }];
+  if (a.status === "declined") return [...rows, { row: "mem", id, how: "refused", error: str(d.error) ?? "other", ...(d.tool === "rule_add" ? { rule: true } : {}) }];
   if (typeof d.count === "number") {
     const n = Math.max(0, Math.floor(d.count));
     const at = rows.findIndex((r) => r.row === "mem" && r.how === "read");

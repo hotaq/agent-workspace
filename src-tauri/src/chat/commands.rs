@@ -69,14 +69,22 @@ pub async fn rule_delete(state: State<'_, Arc<Chats>>, bot: String, id: String) 
 #[tauri::command]
 pub async fn rule_card_accept(state: State<'_, Arc<Chats>>, chat: String, suggestion_id: String, text: Option<String>) -> Result<Rule, ErrorPayload> {
     let chats = chats(&state);
-    work(move || chats.accept_rule(&chat, &suggestion_id, text.as_deref())).await
+    work(move || chats.accept_rule(&chat, &suggestion_id, text.as_deref(), false)).await
 }
 
-/// S36: Undo on the chat line of an added rule: it goes only while it still reads `text`
+/// S36: Replace on a card that names an old rule; "Keep both" is `rule_card_accept`, "Keep old" `memory_suggestion_dismiss`
 #[tauri::command]
-pub async fn rule_undo(state: State<'_, Arc<Chats>>, chat: String, id: String, text: String) -> Result<(), ErrorPayload> {
+pub async fn rule_card_replace(state: State<'_, Arc<Chats>>, chat: String, suggestion_id: String, text: Option<String>) -> Result<Rule, ErrorPayload> {
     let chats = chats(&state);
-    work(move || chats.undo_rule(&chat, &id, &text)).await
+    work(move || chats.accept_rule(&chat, &suggestion_id, text.as_deref(), true)).await
+}
+
+/// S36: Undo on the chat line of an added rule: it goes only while it still reads `text`. After a replace, `old` is the
+/// text of the rule that comes back.
+#[tauri::command]
+pub async fn rule_undo(state: State<'_, Arc<Chats>>, chat: String, id: String, text: String, old: Option<String>) -> Result<(), ErrorPayload> {
+    let chats = chats(&state);
+    work(move || chats.undo_rule(&chat, &id, &text, old.as_deref())).await
 }
 
 /// Runs blocking work on a worker thread
@@ -469,23 +477,26 @@ pub async fn chat_send<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats
         let tools = entry.memory_chat();
         let result = result.map(|parts| {
             // S28: the cards the memory tools raised, else the old suggestion block cut from what is shown
-            let (parts, notes) = match &tools {
-                Some(tools) => (parts, tools.take_proposals()),
-                None => Chats::split_answer(parts),
+            // S36: the rule is taken here too: before DONE, after which the next turn may clear it, and only with an answer,
+            // so a send refused as busy takes nothing from the running turn
+            let (parts, notes, rule) = match &tools {
+                Some(tools) => (parts, tools.take_proposals(), tools.take_rule()),
+                None => {
+                    let (parts, notes) = Chats::split_answer(parts);
+                    (parts, notes, None)
+                }
             };
-            (Answer::new(turn, parts), notes)
+            (Answer::new(turn, parts), notes, rule)
         });
         match result {
-            Ok((ref a, ref notes)) => {
+            Ok((ref a, ref notes, ref rule)) => {
                 drop(app.emit(DONE, DonePayload { chat: chat.clone(), turn, text: a.text.clone(), parts: a.parts.clone() }));
                 // S18 L0b: kept after the screen has its answer (a few ms, more in a long chat), under the chat's current
                 // thread (after a restart the screen's id is the thread's)
                 let thread = entry.thread.lock().unwrap().clone();
                 chats.record_turn(&chats.transcript_key(&chat, &thread), EngineId::Codex, model.as_deref(), &text, &a.text);
                 chats.offer(&entry, expiries, &chat, turn, notes.clone(), tools.is_some(), |s| drop(app.emit(SUGGESTION, s)));
-                // S36: taken only with an answer, so a send refused as busy takes nothing from the running turn
-                let rule = tools.as_ref().and_then(|t| t.take_rule());
-                chats.offer_rule(&entry, expiries, &chat, turn, rule, |s| drop(app.emit(SUGGESTION, s)));
+                chats.offer_rule(&entry, expiries, &chat, turn, rule.clone(), |s| drop(app.emit(SUGGESTION, s)));
             }
             Err(CodexError::Busy) => {}
             Err(ref e) => {
@@ -496,7 +507,7 @@ pub async fn chat_send<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats
                 drop(app.emit(ERROR, ErrorPayload::from(e).in_turn(turn).in_chat(&chat)));
             }
         }
-        result.map(|(a, _)| a).map_err(|e| ErrorPayload::from(&e).in_turn(turn).in_chat(&chat))
+        result.map(|(a, ..)| a).map_err(|e| ErrorPayload::from(&e).in_turn(turn).in_chat(&chat))
     })
     .await
     .map_err(|e| if e.kind == "internal" { e.in_turn(turn) } else { e })

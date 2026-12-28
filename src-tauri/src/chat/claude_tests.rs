@@ -4686,6 +4686,9 @@ fn s36_a_claude_chat_with_the_rules_on_has_rule_add_and_its_call_is_a_card_after
     let (app, _, _) = claude_app("s36-emit"); // only to hear the events
     let made = t.new_chat().unwrap();
     let entry = t.chats.entry(&made.chat).unwrap();
+    // a message sent the moment DONE is heard starts a turn that clears the rule: the card's rule is taken before that
+    let tools = entry.claude.as_ref().unwrap().memory().unwrap().clone();
+    app.app.listen_any(DONE, move |_| tools.new_turn());
     let (since, turn) = (t.chats.epoch(), entry.turns.fetch_add(1, Ordering::SeqCst) + 1);
     let said = "from now on answer in Thai";
     let reserved = Chats::reserve(&entry, turn, said);
@@ -4695,7 +4698,7 @@ fn s36_a_claude_chat_with_the_rules_on_has_rule_add_and_its_call_is_a_card_after
     let offered = suggestions(&app, &made.chat);
     assert_eq!(offered.iter().map(|s| (s["text"].clone(), s["rule"].clone())).collect::<Vec<_>>(), [(serde_json::json!("Answer in Thai."), serde_json::json!(true))]);
     assert!(bots.rules("default").unwrap().is_empty(), "nothing is saved before the owner accepts");
-    t.chats.accept_rule(&made.chat, offered[0]["suggestionId"].as_str().unwrap(), None).unwrap();
+    t.chats.accept_rule(&made.chat, offered[0]["suggestionId"].as_str().unwrap(), None, false).unwrap();
     assert_eq!(bots.rules("default").unwrap().iter().map(|r| r.text.as_str()).collect::<Vec<_>>(), ["Answer in Thai."]);
     t.chats.close();
 }

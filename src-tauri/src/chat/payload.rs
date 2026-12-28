@@ -89,6 +89,9 @@ pub struct SuggestionPayload {
     /// S36: a card of `rule_add`: a rule for the chat's bot, answered with `rule_card_accept`
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub rule: bool,
+    /// S36: the rule this card's one would replace (`rule_card_replace`; `rule_card_accept` keeps both)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replaces: Option<crate::bots::Rule>,
 }
 
 /// An open suggestion of one chat
@@ -99,6 +102,8 @@ pub(super) struct Suggested {
     pub(super) model: bool,
     /// S36: a rule of the chat's bot, not a note
     pub(super) rule: bool,
+    /// S36: the rule it would replace, as it was when the card opened
+    pub(super) replaces: Option<crate::bots::Rule>,
 }
 
 /// A chat's open suggestions, and how many times they all expired: a turn offers its notes only if none expired

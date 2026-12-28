@@ -5,8 +5,8 @@
 use super::*;
 use std::sync::atomic::Ordering;
 
-/// The one build switch of S36: off until the settings page has the rules (PR 5). Off, no chat is told one.
-pub(super) const RULES_ON: bool = false;
+/// The one build switch of S36, on since the settings page has the rules. Off, no chat is told one.
+pub(super) const RULES_ON: bool = true;
 pub const MAX_RULES: usize = 20;
 pub const RULE_CHARS: usize = 200;
 

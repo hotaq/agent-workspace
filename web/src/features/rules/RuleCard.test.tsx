@@ -175,6 +175,9 @@ test("refusals: the card stays for a full list or a failed write, goes for a rul
     await tauri.reject("rule_card_accept", kind);
     expect(card()!.querySelector('[role="alert"]')!.textContent).toBe(said);
   }
+  await click("Edit"); // the failed save is not the field's fault: no red edge there
+  expect(card()!.querySelector(".bad")).toBeNull();
+  await key(field(), { key: "Escape" });
   await click("Add rule");
   await tauri.reject("rule_card_accept", "rule_same");
   expect(tauri.calls.at(-1)).toEqual(["memory_suggestion_dismiss", { suggestionId: "a" }]);
@@ -248,6 +251,19 @@ test("Stop takes the card away and leaves no line", async () => {
   await tauri.emit(SUGGESTION, rule("a", "one"));
   expect(card()).toBeNull();
   expect(lines()).toEqual([]);
+});
+
+test("a save that finishes after Stop still shows its line, and the status says it", async () => {
+  await answered([rule("a", "one")]);
+  await click("Add rule");
+  await setField(box(), "Next");
+  await key(box(), { key: "Enter" }); // a second turn, so there is something to stop
+  await key(box(), { key: "Escape" }); // Stop
+  await tauri.resolve("chat_stop");
+  await tauri.reject("chat_send", "stopped");
+  await tauri.resolve("rule_card_accept", { id: "r1", text: "one" });
+  expect(lines()).toEqual(["Rule added“one”Undo"]);
+  expect($("header .status")!.textContent).toContain("Rule added “one”");
 });
 
 test("a rule_add Rust refused shows its rule line, never a memory line or Rust's words", async () => {

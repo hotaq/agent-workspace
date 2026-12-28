@@ -79,7 +79,7 @@ export function RuleCard({ s, bot, focus, onSave, onEnd }: {
   };
   const act = (a: RuleAct) => {
     if (busyNow.current) return;
-    if (a === "edit") setDraft(s.text);
+    if (a === "edit") { setError(undefined); setDraft(s.text); }
     else if (a === "both") save("rule_card_accept");
     else if (a === "yes") save(s.replaces ? "rule_card_replace" : "rule_card_accept");
     else if (editing) { setDraft(null); setError(undefined); }

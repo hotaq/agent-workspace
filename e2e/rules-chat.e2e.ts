@@ -34,6 +34,8 @@ async function asked(page: Page, width: number, cards: Card[], refused: string[]
 /** Nothing sticks out of the window; keeps the picture when asked */
 async function fits(page: Page, width: number, name: string) {
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  // the chat itself scrolls, so text that runs off shows there and not on the page
+  expect(await page.locator(`${pane} main`).evaluate((e) => e.scrollWidth - e.clientWidth), name).toBeLessThanOrEqual(0);
   for (const b of await page.locator(`${pane} .rule-line, ${pane} .rule-line button, ${pane} .rule-line .tgt`).all()) {
     const r = (await b.boundingBox())!;
     expect(r.x + r.width, `${name} at ${width}`).toBeLessThanOrEqual(width);
@@ -116,6 +118,17 @@ for (const width of [420, 1200]) {
     // nothing is cut off: no ellipsis, and the text takes the height it needs
     for (const el of await card.locator(".tgt.two, .tgt.two > span").all()) expect(await el.evaluate((e) => e.scrollWidth <= e.clientWidth + 1 && e.scrollHeight <= e.clientHeight + 1 && getComputedStyle(e).whiteSpace)).toBe("normal");
     await fits(page, width, "16-replace-long");
+  });
+
+  test(`${width} px: a long word with no break wraps, on the replace card and in Edit`, async ({ page }) => {
+    const name = "Use sample_project_release_checklist_for_the_whole_team_2026_final_v2 every time";
+    const { card } = await asked(page, width, [{ suggestionId: "s1", text: "W".repeat(200), replaces: { id: "r0", text: THAI } }, { suggestionId: "s2", text: name }]);
+    await fits(page, width, "17-long-word-replace");
+    await page.keyboard.press("Escape");
+    await settle(page, "memory_suggestion_dismiss", true);
+    await card.getByRole("button", { name: "Edit" }).click();
+    expect(await card.getByRole("textbox").evaluate((e) => e.scrollWidth - e.clientWidth)).toBeLessThanOrEqual(0);
+    await fits(page, width, "18-long-word-edit");
   });
 
   test(`${width} px: replace, keep old and keep both, by keyboard`, async ({ page }) => {

@@ -857,6 +857,8 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
   };
   /** S11: a card ended: it leaves its line; focus goes to the next card's Dismiss, or the box, if it was in the card */
   const endSuggestion = (p: Suggestion, how: SuggestionEnd, kept?: Kept, rule?: RuleDone) => {
+    // S36: a screen reader hears the saved rule from the status that is always there; focus does not move for it
+    if (how === "saved" && rule && "text" in rule.view) setSaid(`${R.chat.done[rule.view.kind as "added" | "replaced"]} “${rule.view.text}”`);
     if (sugsDone.current.has(p.suggestionId)) {
       // a save that was in flight when the card went (Stop, the chat let go) won: the line says what really happened
       if (how === "saved" && rule) setSugLines((ls) => ls.map((l) => (l.id === p.suggestionId ? { ...l, how, rule } : l)));
@@ -867,8 +869,6 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
     if (how === "dismissed") api.invoke("memory_suggestion_dismiss", { suggestionId: p.suggestionId }).catch(() => {});
     const at = document.activeElement;
     if (at instanceof HTMLElement && at.closest(".ask-card, .rule-line.ask-line") !== null) refocus.current = true;
-    // S36: a screen reader hears the saved rule from the status that is always there; focus does not move for it
-    if (how === "saved" && rule && "text" in rule.view) setSaid(`${R.chat.done[rule.view.kind as "added" | "replaced"]} “${rule.view.text}”`);
     setSugs((xs) => xs.filter((x) => x.suggestionId !== p.suggestionId));
     setSugLines((ls) => [...ls, { id: p.suggestionId, turn: p.turn, how, ...(p.rule ? { rule: rule ?? null } : p.model ? { model: true, text: kept?.text ?? p.text, memId: kept?.id } : {}) }]);
   };

@@ -4,8 +4,9 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, test } from "vitest";
 import { BS } from "../../copy/botsettings.ts";
 import { R } from "../../copy/rules.ts";
+import { T } from "../../copy/strings.ts";
 import type { Api } from "../chat/chat.ts";
-import { BotRules } from "./Rules.tsx";
+import { BotRules, type RulesGuard } from "./Rules.tsx";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -53,11 +54,19 @@ afterEach(async () => {
   document.body.removeEventListener("keydown", escape);
   escaped = 0;
 });
+const guard: { current: NonNullable<RulesGuard["current"]> | null } = { current: null };
+/** What the page does before it is left: true when it may go; else focus is where the guard says */
+async function leave() {
+  let stay: HTMLElement | null = null;
+  await act(async () => void (stay = await guard.current!()));
+  (stay as HTMLElement | null)?.focus();
+  return !stay;
+}
 async function mount(s: ReturnType<typeof store>) {
   host = document.body.appendChild(document.createElement("div"));
   document.body.addEventListener("keydown", escape);
   root = createRoot(host);
-  await act(async () => root!.render(<BotRules api={s.api} bot="rev" name="Coder" />));
+  await act(async () => root!.render(<BotRules api={s.api} bot="rev" name="Coder" guard={guard} />));
 }
 
 const $ = <E extends Element = HTMLElement>(sel: string) => host.querySelector<E>(sel);
@@ -224,4 +233,184 @@ test("the file turns unreadable on Save: what is typed comes back after Try agai
   expect(active()).toBe(button(R.settings.tryAgain));
   await click(button(R.settings.tryAgain));
   expect([field().value, active()]).toEqual(["sample", field()]);
+});
+
+const held = () => $(".mem-panel .rule-err")?.textContent;
+
+test("typed words keep the page and the other rows: nothing is saved or dropped on its own", async () => {
+  const s = store("one", "two");
+  await mount(s);
+  expect(await leave()).toBe(true);
+  await click(button("one"));
+  expect(await leave()).toBe(true); // opened, not changed
+  await click(button("two"));
+  expect(field().value).toBe("two"); // and another row opens
+  await type("mine");
+  for (const other of [button("one"), button(R.add)]) {
+    await click(other);
+    expect([field().value, held(), active()]).toEqual(["mine", T.memoryPage.finishFirst, field()]);
+  }
+  (active() as HTMLElement).blur();
+  expect(await leave()).toBe(false);
+  expect([active(), button(R.settings.save).disabled, writes(s)]).toEqual([field(), false, []]);
+  await type("mine!");
+  expect(held()).toBeUndefined();
+  await esc(field()); // Esc and Cancel still drop the words
+  expect(await leave()).toBe(true);
+
+  await click(button(R.add));
+  await type("   ");
+  expect(await leave()).toBe(true);
+  await type("new");
+  expect(await leave()).toBe(false);
+  await click(button(R.cancel));
+  expect(await leave()).toBe(true);
+});
+
+test("a refused text that keeps the page keeps Save off", async () => {
+  const s = store();
+  await mount(s);
+  await click(button(R.add));
+  await type("sample");
+  s.fail.rule_create = "rule_secret";
+  await click(button(R.settings.save));
+  expect(await leave()).toBe(false);
+  expect([held(), button(R.settings.save).disabled]).toEqual([T.memoryPage.finishFirst, true]);
+});
+
+test("leaving during a save waits for its answer", async () => {
+  const s = store();
+  await mount(s);
+  for (const [fails, goes] of [[undefined, true], ["rule_not_saved", false]] as const) {
+    await click(button(R.add));
+    await type(`sample ${goes}`);
+    let answer!: () => void;
+    const gate = new Promise<void>((r) => (answer = r));
+    const invoke = s.api.invoke;
+    s.api.invoke = (async (...a: Parameters<Api["invoke"]>) => {
+      if (a[0] === "rule_create") await gate;
+      return invoke(...a);
+    }) as Api["invoke"];
+    s.fail.rule_create = fails;
+    await click(button(R.settings.save));
+    let said: boolean | undefined;
+    const left = guard.current!().then((stay) => (said = !stay));
+    await act(async () => {});
+    expect(said).toBeUndefined();
+    await act(async () => { answer(); await left; });
+    expect(said).toBe(goes);
+    s.api.invoke = invoke;
+  }
+});
+
+test("a file that turns unreadable holds nobody: the field is not there to Save or Cancel", async () => {
+  const s = store("one");
+  await mount(s);
+  await click(button(R.add));
+  await type("sample");
+  s.fail.rule_create = "rule_unreadable";
+  await click(button(R.settings.save));
+  expect(await leave()).toBe(true);
+  await click(button(R.settings.tryAgain));
+  expect(await leave()).toBe(false); // back on screen, so it keeps the page again
+});
+
+test("Undo keeps the order: two deleted rows in either order", async () => {
+  for (const order of [[0, 1], [1, 0]]) {
+    const s = store("one", "two", "three");
+    await mount(s);
+    for (const text of ["one", "two"]) {
+      await click(button(text));
+      await click(button(R.settings.delete));
+    }
+    const gone = () => [...host.querySelectorAll<HTMLElement>("[data-undo]")];
+    const undos = gone();
+    await click(undos[order[0]!]!);
+    await click(gone()[0]!);
+    expect([rows(), s.rules.map((r) => r.text)]).toEqual([["one", "two", "three"], ["one", "two", "three"]]);
+    await act(async () => root!.unmount());
+    host.remove();
+  }
+});
+
+test("Undo keeps the order when the rule above went from a chat", async () => {
+  for (const readFirst of [true, false]) {
+    const s = store("one", "two", "three", "four");
+    await mount(s);
+    await click(button("three"));
+    await click(button(R.settings.delete));
+    s.rules = s.rules.filter((r) => r.text !== "two"); // the chat
+    if (readFirst) {
+      await click(button("one"));
+      await type("first");
+      await click(button(R.settings.save));
+      expect(rows()).toEqual(["first", R.settings.deleted + R.undo, "four"]);
+    }
+    await click(button(R.undo));
+    expect(s.rules.map((r) => r.text)).toEqual([readFirst ? "first" : "one", "three", "four"]);
+    await act(async () => root!.unmount());
+    host.remove();
+  }
+});
+
+test("saved, deleted or undone but the list can't be read right after: focus goes to Try again", async () => {
+  const s = store("one");
+  await mount(s);
+  const then = async (press: Element) => {
+    s.fail.rule_list = "rule_unreadable";
+    await click(press);
+    expect(active()).toBe(button(R.settings.tryAgain));
+    await click(button(R.settings.tryAgain));
+  };
+  await click(button(R.add));
+  await type("two");
+  await then(button(R.settings.save));
+  await click(button("one"));
+  await type("first");
+  await then(button(R.settings.save));
+  await click(button("first"));
+  await then(button(R.settings.delete));
+  expect(rows()).toEqual([R.settings.deleted + R.undo, "two"]);
+});
+
+test("a held Enter and the second click of a double click press nothing", async () => {
+  const s = store("one", "two");
+  await mount(s);
+  await click(button("one"));
+  const held = new KeyboardEvent("keydown", { key: "Enter", repeat: true, bubbles: true, cancelable: true });
+  await act(async () => void button(R.settings.delete).dispatchEvent(held));
+  expect(held.defaultPrevented).toBe(true);
+  await click(button(R.settings.delete));
+  const second = (el: Element) => act(async () => void el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 2 })));
+  await second(button("two"));
+  await second(button(R.undo));
+  await second(button(R.add));
+  expect([field(), writes(s).length]).toEqual([null, 1]);
+});
+
+test("a rule of the full length with a space at an end can be saved, as Rust trims before it counts", async () => {
+  const s = store();
+  await mount(s);
+  await click(button(R.add));
+  await type(` ${"a".repeat(200)} `);
+  expect([$(".mem-panel .rule-err"), button(R.settings.save).disabled]).toEqual([null, false]);
+  await type("a".repeat(201));
+  expect(button(R.settings.save).disabled).toBe(true);
+});
+
+test("Try again waits while it reads", async () => {
+  const s = store();
+  s.fail.rule_list = "rule_unreadable";
+  await mount(s);
+  let answer!: () => void;
+  const gate = new Promise<void>((r) => (answer = r));
+  const invoke = s.api.invoke;
+  s.api.invoke = (async (...a: Parameters<Api["invoke"]>) => {
+    await gate;
+    return invoke(...a);
+  }) as Api["invoke"];
+  await click(button(R.settings.tryAgain));
+  expect(button(R.settings.tryAgain).getAttribute("aria-disabled")).toBe("true");
+  await act(async () => answer());
+  expect(host.textContent).toContain(R.settings.none);
 });

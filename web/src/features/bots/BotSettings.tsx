@@ -17,7 +17,7 @@ import { refusedWhy, tilde } from "../folder/folder.ts";
 import { effortWord, LIST_CMD, type Model, readModels } from "../model-picker/modelpick.ts";
 import { CLAUDE_MODELS } from "../model-picker/providers.ts";
 import { effectiveLevel, inside, type Level, RANK } from "../notes/level.ts";
-import { BotRules } from "../rules/Rules.tsx";
+import { BotRules, type RulesGuard } from "../rules/Rules.tsx";
 import { BotAvatar, type BotColour } from "./BotAvatar.tsx";
 import { CLAUDE_DEFAULT, CLOSE, NAME_MAX, refusal, ROLE_MAX } from "./BotCreate.tsx";
 import type { Folder } from "./BotFolders.tsx";
@@ -161,18 +161,26 @@ export function BotSettings({ api, bot, bots, place, deletion, narrow, toolbar, 
     refused.current?.focus();
     refused.current = null;
   }, [behind]);
-  const flush = async () => {
-    if (!form || busy) return true;
-    const answers = await Promise.all(TEXT.map((f) => commit(f)));
-    await chain.current;
-    const bad = TEXT.find((_, i) => !answers[i]);
-    if (bad) {
-      setTyping(false);
-      const field = root.current?.querySelector<HTMLElement>(`[data-field="${bad}"] :is(input, textarea)`);
-      field?.focus();
-      if (behind) refused.current = field ?? null; // an inert page takes no focus: again once the chat list closes
+  const rulesGuard: RulesGuard = useRef(null);
+  /** The field that keeps the page: one that was refused, else a rule typed and not saved (never saved from here) */
+  const unsaved = async () => {
+    if (form) {
+      const answers = await Promise.all(TEXT.map((f) => commit(f)));
+      await chain.current;
+      const bad = TEXT.find((_, i) => !answers[i]);
+      if (bad) {
+        setTyping(false);
+        return root.current?.querySelector<HTMLElement>(`[data-field="${bad}"] :is(input, textarea)`);
+      }
     }
-    return !bad;
+    return rulesGuard.current?.();
+  };
+  const flush = async () => {
+    if (busy) return true;
+    const field = await unsaved();
+    field?.focus();
+    if (field && behind) refused.current = field; // an inert page takes no focus: again once the chat list closes
+    return !field;
   };
   useEffect(() => {
     guard.current = flush;
@@ -299,7 +307,7 @@ export function BotSettings({ api, bot, bots, place, deletion, narrow, toolbar, 
               <p className="mem-lead">{R.settings.defaultLead}</p>
               <h3>{BS.identity}</h3>
               <div className="fld"><span className="lb">{C.role}</span><div className="v val">{bot.role}</div></div>
-              <BotRules api={api} bot={bot.id} name={bot.name} />
+              <BotRules api={api} bot={bot.id} name={bot.name} guard={rulesGuard} />
               {inList}
               <h3>{BS.notes}</h3>
               <p className="why">{BS.notesDefault}</p>
@@ -345,7 +353,7 @@ export function BotSettings({ api, bot, bots, place, deletion, narrow, toolbar, 
                 </Field>
               </div>
 
-              <BotRules api={api} bot={bot.id} name={saved.current.name} />
+              <BotRules api={api} bot={bot.id} name={saved.current.name} guard={rulesGuard} />
 
               {inList}
 

@@ -1,8 +1,10 @@
 // S36: the Rules section of Bot settings, wired to Rust. One write at a time, and the list is read again after each, so a
-// rule added in a chat meanwhile shows and is never written over (every write is one rule, by its id).
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+// rule added in a chat meanwhile shows and is never written over (every write is one rule, by its id). Typed words are
+// never dropped without a press: like the Memory page, another row or leaving the page is refused until Save or Cancel.
+import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { BS } from "../../copy/botsettings.ts";
 import { R } from "../../copy/rules.ts";
+import { T } from "../../copy/strings.ts";
 import { focusWithDeferredRing } from "../../ui/focus.ts";
 import type { Api, ErrorPayload } from "../chat/chat.ts";
 import type { Rule } from "./RuleCard.tsx";
@@ -17,19 +19,37 @@ const rowAt = (id: string) => `[data-row="${CSS.escape(id)}"]`;
 const merge = (shown: RuleRow[], live: Rule[]) => {
   const out: RuleRow[] = [...live];
   shown.forEach((r, i) => {
-    if (r.gone) out.splice(i > 0 ? out.findIndex((o) => o.id === shown[i - 1]!.id) + 1 : 0, 0, r);
+    if (!r.gone) return;
+    // after the nearest row above it that is still there, else first
+    const above = shown.slice(0, i).reverse().find((a) => out.some((o) => o.id === a.id));
+    out.splice(out.findIndex((o) => o.id === above?.id) + 1, 0, r);
   });
   return out;
 };
 
-export function BotRules({ api, bot, name }: { api: Api; bot: string; name: string }) {
+/** Asked before the window leaves the page. null: nothing typed would be lost; else the field to go back to */
+export type RulesGuard = RefObject<(() => Promise<HTMLElement | null>) | null>;
+
+export function BotRules({ api, bot, name, guard }: { api: Api; bot: string; name: string; guard?: RulesGuard }) {
   const [rows, setRows] = useState<RuleRow[]>();
-  /** why the list can't be read */
-  const [broken, setBroken] = useState<string>();
-  const [panel, setPanel] = useState<RulePanel>();
+  /** why the list can't be read; the ref is for the guard, which can't wait for a render (so is `typed`) */
+  const [broken, setBrokenShown] = useState<string>();
+  const unread = useRef(false);
+  const setBroken = (why?: string) => {
+    unread.current = !!why;
+    setBrokenShown(why);
+  };
+  const [panel, setPanelShown] = useState<RulePanel>();
+  const typed = useRef<RulePanel>(undefined);
+  const setPanel = (to: RulePanel | undefined | ((p: RulePanel | undefined) => RulePanel | undefined)) => {
+    typed.current = typeof to === "function" ? to(typed.current) : to;
+    setPanelShown(typed.current);
+  };
+  /** the rule's text when its field opened */
+  const was = useRef("");
   const [noFinder, setNoFinder] = useState(false);
   const [working, setWorking] = useState(false);
-  const busy = useRef(false);
+  const busy = useRef<Promise<unknown>>(undefined);
   const root = useRef<HTMLDivElement>(null);
   /** where focus goes once that is on screen, and whether the last press was a key */
   const next = useRef<string>(undefined);
@@ -54,20 +74,20 @@ export function BotRules({ api, bot, name }: { api: Api; bot: string; name: stri
       setBroken(undefined);
       return true;
     } catch (e) {
+      // the list goes, and what had focus with it: Try again takes it
+      if (!unread.current && (next.current || root.current?.contains(document.activeElement))) next.current = "[data-retry]";
       setBroken(kind(e));
       return false;
     }
   };
   const run = async (job: () => Promise<unknown>) => {
     if (busy.current) return;
-    busy.current = true;
     setWorking(true);
-    try {
-      await job();
-    } finally {
-      busy.current = false;
+    busy.current = job().finally(() => {
+      busy.current = undefined;
       setWorking(false);
-    }
+    });
+    await busy.current;
   };
   useEffect(() => void load(), []); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -119,9 +139,14 @@ export function BotRules({ api, bot, name }: { api: Api; bot: string; name: stri
   const undo = (id: string) => run(async () => {
     const at = rows!.findIndex((r) => r.id === id);
     try {
-      const made = await api.invoke<Rule>("rule_create", { bot, text: rows![at]!.text, at: rows!.slice(0, at).filter((r) => !r.gone).length });
+      // its place is after the nearest rule above it that is still there, by the file as it is now (none: first)
+      const live = await api.invoke<Rule[]>("rule_list", { bot });
+      const above = rows!.slice(0, at).reverse().find((r) => live.some((l) => l.id === r.id));
+      const made = await api.invoke<Rule>("rule_create", { bot, text: rows![at]!.text, at: live.findIndex((l) => l.id === above?.id) + 1 });
       next.current = rowAt(made.id);
-      await load(id);
+      // the rule takes its old row before the read, so the deleted rows below it stay below it
+      setRows((shown) => shown?.map((r) => (r.id === id ? made : r)));
+      await load();
     } catch (e) {
       if (unreadable(e)) return;
       if (kind(e) === "rule_same") { // it is a rule again already
@@ -152,10 +177,29 @@ export function BotRules({ api, bot, name }: { api: Api; bot: string; name: stri
     }
   });
 
+  /** true: words are typed and not saved, so the field stays and says why. A field that is not on screen (the file can't
+   *  be read) holds nobody: there is no Save or Cancel to press there */
+  const keep = () => {
+    const p = typed.current;
+    if (!p || unread.current || (p.id === null ? !p.text.trim() : p.text === was.current)) return false;
+    setPanel({ ...p, held: T.memoryPage.finishFirst });
+    return true;
+  };
+  useLayoutEffect(() => {
+    if (!guard) return;
+    guard.current = async () => {
+      await busy.current?.catch(() => {}); // a write on its way decides first
+      return keep() ? root.current!.querySelector<HTMLElement>(FIELD) : null;
+    };
+    return () => void (guard.current = null);
+  });
+
   const open = (id: string | null) => {
     if (busy.current) return;
     next.current = FIELD;
-    setPanel({ id, text: rows?.find((r) => r.id === id)?.text ?? "" });
+    if (keep()) return;
+    was.current = rows?.find((r) => r.id === id)?.text ?? "";
+    setPanel({ id, text: was.current });
   };
   const cancel = () => {
     if (busy.current || !panel) return;
@@ -165,8 +209,14 @@ export function BotRules({ api, bot, name }: { api: Api; bot: string; name: stri
 
   if (!rows && !broken) return null;
   return (
-    <div ref={root} onKeyDownCapture={() => (keys.current = true)} onPointerDownCapture={() => (keys.current = false)}>
-      <RulesSection bot={name} rows={broken ? null : rows!} panel={panel} onAdd={() => open(null)} onEdit={open} onUndo={(id) => void undo(id)}
+    // as on the Memory page: a key still held, or a second click, presses nothing that the first press put under it
+    <div ref={root} onPointerDownCapture={() => (keys.current = false)} onKeyDownCapture={(e) => {
+      keys.current = true;
+      if (e.key === "Enter" && e.repeat) { e.preventDefault(); e.stopPropagation(); }
+    }} onClickCapture={(e) => {
+      if (e.detail > 1 && (e.target as Element).closest("li,.mem-panel,[data-add]")) { e.preventDefault(); e.stopPropagation(); }
+    }}>
+      <RulesSection bot={name} rows={broken ? null : rows!} busy={working} panel={panel} onAdd={() => open(null)} onEdit={open} onUndo={(id) => void undo(id)}
         // a rule is one line: a pasted break becomes a space here, where the owner sees it
         onText={working ? undefined : (text) => setPanel((p) => p && { id: p.id, text: text.replace(/[\r\n\u2028\u2029]+/g, " ") })}
         onDelete={() => void remove()} onCancel={cancel} onSave={() => void save()} onRetry={() => void retry()}

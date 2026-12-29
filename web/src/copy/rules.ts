@@ -73,7 +73,7 @@ export const R = {
     stuck: "Still not working? Move rules.json to your Desktop and try again. All bots then have no rules. The file keeps the old ones.",
     show: "Show in Finder",
     // not in the approved pictures: proposed words, for UX/UI and the owner
-    noFinder: "Finder didn’t open. Try again.",
+    noFinder: "Finder didn’t open. Click Show in Finder again.",
     defaultLead: "Default is the bot Thoth starts with. You can change its rules and its place in the list.",
   },
 };

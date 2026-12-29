@@ -91,6 +91,7 @@ Memory is what a bot knows. A rule is what it must do every time.
 - [ ] Default's settings page has the same section; the rest of that page stays as it is.
 - [ ] The section says that new chats start with these rules and that chats already started may keep the old ones.
 - [ ] An open settings page and a rule added in a chat at the same time lose nothing.
+- [ ] A rule that is typed and not saved is never dropped or saved on its own: another row, Add rule and leaving the page are refused with "Save or cancel this one first." and focus goes back to the field. Cancel and Esc drop it; an unchanged field holds nothing. While the rules can't be read the field is not on screen, and the page lets go.
 - [ ] Every state works by keyboard at 420 and 1200 px. "Rule added" is announced politely with the full rule and does not move focus.
 - [ ] A card takes focus only when the chat is scrolled to its end and the message box is empty, never while the owner types. Esc works only when focus is in the card, and in Edit it goes back to the question.
 - [ ] A rule field may turn a pasted line break into a space before saving, where the owner sees it. This is never done to a chat message before the check of decision 4. Rust still refuses one.
@@ -120,7 +121,7 @@ Everything stays behind one build switch, off, until PR 5.
 - [ ] PR 5, web: settings, Default's rules, switch on, real-app check. CI + Tester + UX/UI + Security.
 
 ## Open
-One line is not in any picture and waits for the owner: "Finder didn’t open. Try again." (under the two buttons of decision 11, when Finder can't show the file). UX/UI may propose other words.
+One line is not in any picture and waits for the owner: "Finder didn’t open. Click Show in Finder again." (under the two buttons of decision 11, when Finder can't show the file). These are UX/UI's words; the owner has not approved them yet.
 
 The owner approved the lines that were not in the first pictures: "Rule not added. Thoth can’t read Coder’s rules.", "Rule not added. It looks like a password or key.", "Rule not added. It has hidden characters.", "Not undone. This rule was changed or deleted.", "Nothing was saved. Try again." and "Not undone. Try again." (Coder stands for the bot's name).
 

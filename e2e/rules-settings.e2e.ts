@@ -147,6 +147,7 @@ for (const width of [420, 1200]) {
     await fits(page, width, "10-deleted");
 
     await page.keyboard.press("Enter");
+    await settle(page, "rule_list", true, [B, chat, made]); // Undo reads the file first, for the rule's place
     expect(await argsOf(page, "rule_create")).toEqual({ bot: "rev", text: A.text, at: 0 });
     await settle(page, "rule_create", false, { kind: "rule_not_saved", message: "x" });
     await settle(page, "rule_list", true, [B, chat, made]);
@@ -154,6 +155,7 @@ for (const width of [420, 1200]) {
     await fits(page, width, "11-undo-failed");
     await undo.focus();
     await page.keyboard.press("Enter");
+    await settle(page, "rule_list", true, [B, chat, made]);
     await settle(page, "rule_create", true, { id: "a2", text: A.text });
     await settle(page, "rule_list", true, [{ id: "a2", text: A.text }, B, chat, made]);
     await expect(row("a2")).toBeFocused();
@@ -197,7 +199,7 @@ for (const width of [420, 1200]) {
     expect(await argsOf(page, "rule_reveal")).toEqual({}); // no path goes to Rust
     await settle(page, "rule_reveal", false, { kind: "rule_not_shown", message: "x" });
     await settle(page, "rule_list", false, { kind: "rule_unreadable", message: "x" });
-    await expect(page.getByText("Finder didn’t open. Try again.")).toBeVisible();
+    await expect(page.getByText("Finder didn’t open. Click Show in Finder again.")).toBeVisible();
     await fits(page, width, "15-finder-failed");
 
     await again.focus();
@@ -218,6 +220,89 @@ for (const width of [420, 1200]) {
     await open(page, width, "Default", [A]);
     await expect(page.getByText("Default is the bot Thoth starts with.")).toBeVisible();
     await fits(page, width, "18-default");
+  });
+
+  for (const name of ["Review", "Default"]) test(`${width} px: ${name}: a rule typed and not saved keeps the page and the field`, async ({ page }) => {
+    await open(page, width, name, [A, B]);
+    const field = page.getByRole("textbox", { name: "Rule" });
+    const out = width <= 560 ? page.locator(".pane.settings header").getByRole("button").first() : page.locator(".pane.settings .memory-close");
+    const held = page.getByRole("alert").filter({ hasText: "Save or cancel this one first." });
+    await page.locator('[data-row="a"]').click();
+    await field.fill(NEW);
+    // another row and Add rule
+    for (const other of [page.locator('[data-row="b"]'), page.getByRole("button", { name: "Add rule" })]) {
+      await other.click();
+      await expect(field).toHaveValue(NEW);
+      await expect(field).toBeFocused();
+      await expect(held).toBeVisible();
+    }
+    await fits(page, width, `20-held-${name.toLowerCase()}`);
+    // the page's own way out, by pointer and by Esc from outside the field
+    await out.click();
+    await expect(field).toBeFocused();
+    await page.locator(".pane.settings h2").focus();
+    await page.keyboard.press("Escape");
+    await expect(field).toBeFocused();
+    await expect(field).toHaveValue(NEW);
+    // the sidebar: the chat list gets out of the way of the reason
+    if (width <= 560) await page.keyboard.press("Meta+Backslash");
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    if (width <= 560) await expect(page.locator("nav.chats")).toHaveCount(0);
+    await expect(field).toBeFocused();
+    await expect(field).toHaveValue(NEW);
+    expect(await page.evaluate(() => (window as unknown as { __fake: { pending: { cmd: string }[] } }).__fake.pending.filter((p) => /^rule_(create|update|delete)$/.test(p.cmd)).length)).toBe(0);
+    // Esc in the field drops the words, and the page lets go
+    await page.keyboard.press("Escape");
+    await out.click();
+    await expect(page.locator(".pane.settings")).toHaveCount(0);
+  });
+
+  test(`${width} px: a rule opened and not changed, or one whose file can't be read, lets the page go`, async ({ page }) => {
+    await open(page, width, "Review", [A]);
+    const out = width <= 560 ? page.locator(".pane.settings header").getByRole("button").first() : page.locator(".pane.settings .memory-close");
+    await page.locator('[data-row="a"]').click();
+    await out.click();
+    await expect(page.locator(".pane.settings")).toHaveCount(0);
+
+    if (width <= 560) await page.locator(".bot-row[data-bot=rev]").waitFor();
+    await page.locator(".bot-row[data-bot=rev]").hover();
+    await page.getByRole("button", { name: "More for Review" }).click();
+    await page.getByRole("menuitem", { name: "Bot settings" }).click();
+    await settle(page, "rule_list", true, [A]);
+    await page.getByRole("button", { name: "Add rule" }).click();
+    await page.getByRole("textbox", { name: "Rule" }).fill(NEW);
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    // leaving while the save is on its way waits for it, and the answer is that the file can't be read
+    await out.click();
+    await expect(page.locator(".pane.settings")).toHaveCount(1);
+    await settle(page, "rule_create", false, { kind: "rule_unreadable", message: "x" });
+    await expect(page.locator(".pane.settings")).toHaveCount(0);
+  });
+
+  test(`${width} px: a held Enter or the second click of a double click on Delete only deletes`, async ({ page }) => {
+    await open(page, width, "Review", [A, B]);
+    const del = page.getByRole("button", { name: "Delete", exact: true });
+    const creates = () => page.evaluate(() => (window as unknown as { __fake: { pending: { cmd: string }[] } }).__fake.pending.filter((p) => p.cmd === "rule_create").length);
+    await page.locator('[data-row="a"]').click();
+    await del.focus();
+    await page.keyboard.down("Enter");
+    await settle(page, "rule_delete", true);
+    await settle(page, "rule_list", true, [B]);
+    await expect(page.getByRole("button", { name: "Undo" })).toBeFocused();
+    await page.keyboard.down("Enter"); // still held: a repeat
+    await page.keyboard.up("Enter");
+    expect(await creates()).toBe(0);
+
+    await page.locator('[data-row="b"]').click();
+    const at = (await del.boundingBox())!;
+    const [x, y] = [at.x + at.width / 2, at.y + at.height / 2];
+    await page.mouse.click(x, y);
+    await settle(page, "rule_delete", true);
+    await settle(page, "rule_list", true, []);
+    await page.mouse.down({ clickCount: 2 }); // the second press of a double click, over what moved there
+    await page.mouse.up({ clickCount: 2 });
+    await expect(page.getByRole("textbox", { name: "Rule" })).toHaveCount(0);
+    expect(await creates()).toBe(0);
   });
 
   test(`${width} px: the chat says it started without rules, and quotes a rule that is one already`, async ({ page }) => {

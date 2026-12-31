@@ -269,7 +269,7 @@ export const T = {
     /** S37: on the row of a model new chats can't take; only a chat that is on it shows the row */
     older: "Older model. Once you switch, you can’t go back.",
     /** S37: one small line on a Claude model's row */
-    note: { "claude-fable-5-2": "Uses your Claude limits faster" } as Record<string, string>,
+    note: { "claude-fable-5-2": "May cost extra on some Claude plans" } as Record<string, string>,
     /** S18 L4: under Claude's models, in a chat that already has talk in it (look A: one tap, no confirm step) */
     switchNow: "This chat moves to Claude from your next message. Claude gets a summary of the talk above and sees the same notes.",
     switchWait: "Codex is still answering. Claude takes over when the reply ends.",
@@ -631,6 +631,7 @@ export const T = {
     placeholder: "Ask Claude",
     answerFailed: { title: "Claude couldn’t answer", body: "Send again to try once more." },
     // a send that failed before Claude got the message (it did not start): not an answer that failed (UX/UI)
+    modelFailed: { title: "Claude couldn’t start the new model", body: "This chat stays on its old model. Send again to use it." },
     startFailedCard: { title: "Claude couldn’t start", body: "Claude didn’t get your message. Send again, or start a new chat if this keeps happening." },
     /** The Claude group's one state row in the model picker (§1) */
     row: {

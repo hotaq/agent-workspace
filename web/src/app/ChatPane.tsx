@@ -662,7 +662,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
         const over = CLAUDE_OVER.includes(kind);
         if (over) setClaudeClosed(true);
         hooksRef.current?.onSaved?.();
-        update((t) => ({ ...t, state: "error", kind: over ? "context_lost" : stopAsked ? "claude_stop_failed" : kind === "claude_start_failed" ? "claude_start_failed" : "claude_answer_failed", used: false }));
+        update((t) => ({ ...t, state: "error", kind: over ? "context_lost" : stopAsked ? "claude_stop_failed" : kind === "claude_start_failed" || kind === "claude_model_failed" ? kind : "claude_answer_failed", used: false }));
         setPhase("ready");
         return;
       }

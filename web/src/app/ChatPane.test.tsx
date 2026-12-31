@@ -2480,7 +2480,7 @@ describe("Claude text chat", () => {
     await click(modelButton() ?? $(".pick-in"));
     await tauri.resolve("claude_status", "ready");
     expect(rows()).toEqual([["Claude Fable 5.2", "false"], ["Claude Opus 5.6", "false"], ["Claude Sonnet 5.6", "false"], ["Claude Haiku 5.5", "false"], ["Claude Opus 5.5", "true"]]);
-    expect(chooseModel("Fable")!.querySelector("small")!.textContent).toBe("Uses your Claude limits faster");
+    expect(chooseModel("Fable")!.querySelector("small")!.textContent).toBe("May cost extra on some Claude plans");
     await click(chooseModel("Sonnet 5.6"));
     await tauri.resolve("chat_new_claude", { chat: "claude-1" });
     await click(modelButton());

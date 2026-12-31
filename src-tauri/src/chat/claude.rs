@@ -445,7 +445,17 @@ impl Chats {
         session.set_model(model).map_err(|_| bad())?;
         session.set_effort(level).map_err(|_| bad())?;
         *self.last_claude_effort.lock().unwrap() = Some(level.to_owned());
+        self.keep_claude_pick(&entry.thread.lock().unwrap(), session);
         Ok(Pick { model: model.to_owned(), effort: Some(level.to_owned()) })
+    }
+
+    /// S37: a picked model that no message has gone out with is kept in the chat's index row, so it is still picked after
+    /// the app is closed. Best effort: unwritten, the chat reopens on the model of its last message.
+    fn keep_claude_pick(&self, chat: &str, session: &claude::ClaudeSession) {
+        drop(self.index.set_picked(chat, || {
+            let model = session.model();
+            session.effort().filter(|_| model != session.sent_model()).map(|level| (model, level))
+        }));
     }
 
     /// S23/S37: `chat_model` of a Claude chat: its pick (none until a level is picked or a new chat took the last one) and
@@ -832,6 +842,7 @@ impl Chats {
         let native = indexed.active().1.to_owned();
         let earlier = self.earlier_parts(chat, &native, since);
         let folder = indexed.folder;
+        let picked = indexed.picked;
         if let Some(folder) = &folder {
             self.claude_folder_still(folder).map_err(in_chat)?;
         }
@@ -847,11 +858,11 @@ impl Chats {
         if self.epoch() != since {
             return Err(in_chat(CodexError::Closed));
         }
-        let last_turn = match map.get(chat) {
+        let (last_turn, model) = match map.get(chat) {
             Some(entry) => {
                 entry.turn.mark_saved();
                 entry.claude_loaded.store(true, Ordering::SeqCst);
-                entry.turns.load(Ordering::SeqCst)
+                (entry.turns.load(Ordering::SeqCst), entry.claude.as_ref().map_or_else(|| saved.model.clone(), |s| s.model()))
             }
             None => {
                 let turn = Arc::new(Turns::default());
@@ -869,12 +880,17 @@ impl Chats {
                 let session = engine
                     .open_lazy_session(&native, &saved.model, folder.as_deref(), turn.clone(), told, tainted || told_tainted)
                     .map_err(in_chat)?;
+                // S37: a model picked before the app was closed, not sent with yet (one this app does not offer is left)
+                if let Some((model, effort)) = &picked && session.set_model(model).is_ok() {
+                    drop(session.set_effort(effort));
+                }
+                let model = session.model();
                 let entry = match &folder {
                     Some(_) => Entry::new_claude_folder(chat, session, turn, self.approvals_for(chat, emit)),
                     None => Entry::new_claude(chat, session, turn),
                 };
                 map.insert(chat.to_owned(), entry);
-                0
+                (0, model)
             }
         };
         Ok(Opened {
@@ -884,7 +900,7 @@ impl Chats {
             last_turn,
             folder: folder.map(|f| f.to_string_lossy().into_owned()),
             engine: Some(EngineId::Claude),
-            model: Some(saved.model),
+            model: Some(model),
             earlier,
         })
     }
@@ -1132,13 +1148,22 @@ impl Chats {
             }
             result
         })();
+        // S37: a message that went out, or a new model that did not start, ends the wait of a pick
+        if let Some(session) = &entry.claude {
+            self.keep_claude_pick(chat, session);
+        }
         match outcome {
             Ok(parts) => Ok(Answer::new(turn, parts)),
             Err(e) => {
+                let fell_back = entry.claude.as_ref().is_some_and(|session| session.take_fell_back());
                 if !matches!(e, CodexError::Busy | CodexError::TextTooLong | CodexError::NotSent | CodexError::Stopped) {
                     self.invalidate_claude_status();
                 }
                 let payload = match e {
+                    _ if fell_back => error(
+                        "claude_model_failed",
+                        "Claude couldn't start the new model. This chat stays on its old model.",
+                    ),
                     CodexError::NotSignedIn => {
                         error("claude_not_ready", "Set up and sign in to Claude first")
                     }

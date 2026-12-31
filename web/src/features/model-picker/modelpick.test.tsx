@@ -632,7 +632,7 @@ describe("the engine groups in the menu (S16, #139)", () => {
     expect(claudeMark()!.getAttribute("aria-selected")).toBe("true");
     expect(labels(list)).toEqual(["Claude"]);
     const claudeRows = [...list.querySelectorAll("[role=menuitemradio]")];
-    expect(claudeRows.map((r) => r.textContent)).toEqual(["Claude Fable 5.2Uses your Claude limits faster", "Claude Opus 5.6", "Claude Sonnet 5.6", "Claude Haiku 5.5"]);
+    expect(claudeRows.map((r) => r.textContent)).toEqual(["Claude Fable 5.2May cost extra on some Claude plans", "Claude Opus 5.6", "Claude Sonnet 5.6", "Claude Haiku 5.5"]);
     expect(rows().every((r) => r.closest(".pick-list") === list)).toBe(true);
   });
 
@@ -843,7 +843,7 @@ describe("Claude's Thinking (S23)", () => {
     await started();
     await click(picker());
     expect(shown()).toEqual([
-      ["Claude Fable 5.2Uses your Claude limits faster", false, "false"],
+      ["Claude Fable 5.2May cost extra on some Claude plans", false, "false"],
       ["Claude Opus 5.6", false, "false"],
       ["Claude Sonnet 5.6", false, "false"],
       ["Claude Haiku 5.5", false, "true"],
@@ -878,7 +878,7 @@ describe("Claude's Thinking (S23)", () => {
     expect($(".pick-menu .eng-note")!.textContent).toBe("Claude is still answering. A new model starts after this reply.");
     await tauri.resolve("chat_send", "done");
     await tauri.resolveAll("chat_model", { pick: { model: "claude-fable-5-2", effort: "medium" }, inUse: { model: "claude-fable-5-2", effort: "medium" } });
-    expect(rows().map((r) => r.textContent)).toEqual(["Claude Fable 5.2Uses your Claude limits faster", "Claude Opus 5.6", "Claude Sonnet 5.6", "Claude Haiku 5.5"]);
+    expect(rows().map((r) => r.textContent)).toEqual(["Claude Fable 5.2May cost extra on some Claude plans", "Claude Opus 5.6", "Claude Sonnet 5.6", "Claude Haiku 5.5"]);
   });
 
   test("a level Rust refused (bad_model) goes back to what Rust has", async () => {

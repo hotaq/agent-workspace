@@ -340,6 +340,16 @@ describe("when a send does not work", () => {
     expect(pane.textContent).toContain("now it works");
   });
 
+  test("a new model that does not start: the card says the chat stays on its old model (S37)", async () => {
+    const w = await sent();
+    await w.hub.reject("chat_send", "c", "claude_model_failed");
+    const card = w.pane("c")!.querySelector("[role=alert]")!;
+    expect(card.querySelector("h2")!.textContent).toBe("Claude couldn’t start the new model");
+    expect(card.querySelector("p")!.textContent).toBe("This chat stays on its old model. Send again to use it.");
+    await click([...card.querySelectorAll("button")].find((b) => b.textContent === T.error.resend) ?? null);
+    expect(sends(w.hub)).toEqual([{ text: "my question", chat: "c" }, { text: "my question", chat: "c" }]);
+  });
+
   test("an error with no words of its own is still Claude's, never Codex's", async () => {
     const w = await sent();
     await w.hub.reject("chat_send", "c", "internal");

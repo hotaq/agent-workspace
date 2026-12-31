@@ -408,6 +408,8 @@ pub(crate) struct ClaudeSession {
     /// S37: the model picked for the next message, and the one the last message went out with. A chat changes model by
     /// starting its process again (`--resume --model`), so both differ from a pick until a message is sent
     model: Mutex<(String, String)>,
+    /// S37: the last turn put `model` back: the new model did not start
+    fell_back: AtomicBool,
     /// S23: the Thinking level the owner picked for this chat (nothing is sent until one is picked). A new process starts
     /// with it (`--effort`) and a running one is told before the next message ([`process::Transport::want_effort`])
     effort: Mutex<Option<String>>,
@@ -462,6 +464,7 @@ impl ClaudeSession {
             account,
             id,
             model: Mutex::new((model.clone(), model)),
+            fell_back: AtomicBool::new(false),
             effort: Mutex::new(effort),
             turns,
             pool,
@@ -491,6 +494,11 @@ impl ClaudeSession {
     /// The model the chat's next message goes to
     pub(crate) fn model(&self) -> String {
         self.model.lock().unwrap().0.clone()
+    }
+
+    /// S37: whether the turn that just failed put the chat back on its old model (asked once)
+    pub(crate) fn take_fell_back(&self) -> bool {
+        self.fell_back.swap(false, Ordering::SeqCst)
     }
 
     /// S37: the model the last message went out with
@@ -829,8 +837,9 @@ impl ClaudeSession {
             }
         }
         let picked = self.model();
-        // S37: the CLI has this turn's line (a message, or `/compact`)
+        // S37: the CLI has this turn's line (a message, or `/compact`), and its process passed the init gate
         let mut handed = false;
+        let mut started = false;
         let result = (|| {
             if self.stopped.swap(false, Ordering::SeqCst) {
                 return Err(CodexError::NotSent);
@@ -996,6 +1005,7 @@ impl ClaudeSession {
             let transport_dead = !live.transport.alive();
             let taken = live.transport.taken();
             handed = taken;
+            started = live.transport.initialized();
             if transport_dead {
                 slot.take();
                 self.group.lock().unwrap().take();
@@ -1013,13 +1023,17 @@ impl ClaudeSession {
             }
         })();
         {
-            // S37: a message that was answered, or stopped by the owner, has moved the chat to its model. A process that could
-            // not start or take it leaves the chat on the model it was on; a failure after that keeps the pick and the old row
+            // S37: a message that was answered, or stopped by the owner, has moved the chat to its model. A new model whose
+            // process never passed the init gate puts the chat back on the old one. A turn that failed after it started keeps
+            // the pick and the old row; a Stop, a full pool, a sign-in or a folder refusal says nothing about the model
+            let failed = matches!(&result, Err(CodexError::Unsafe(_) | CodexError::Protocol(_) | CodexError::ProcessDied | CodexError::ContextLost | CodexError::Timeout))
+                || matches!(&result, Err(CodexError::TurnFailed { reason }) if reason != protocol::SIGNED_OUT);
             let mut model = self.model.lock().unwrap();
             if !compaction && handed && matches!(result, Ok(_) | Err(CodexError::Stopped)) {
                 model.1 = picked;
-            } else if !handed && model.0 == picked && matches!(&result, Err(e) if !matches!(e, CodexError::NotSent | CodexError::Stopped | CodexError::TextTooLong)) {
+            } else if !compaction && !started && failed && model.0 == picked && model.1 != picked {
                 model.0 = model.1.clone();
+                self.fell_back.store(true, Ordering::SeqCst);
             }
         }
         {

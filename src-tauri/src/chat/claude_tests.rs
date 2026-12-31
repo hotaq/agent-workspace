@@ -26,6 +26,8 @@ pub(super) struct SpawnLog {
     auth_file: Mutex<Option<PathBuf>>,
     spawn_gate: Mutex<Option<Arc<(Mutex<bool>, std::sync::Condvar)>>>,
     fail_spawn: Mutex<bool>,
+    /// S37: the model the fake CLI names in its init line, when not the one it was started with
+    init_model: Mutex<Option<&'static str>>,
     /// S25 PR 1b: how the fake CLI answers `get_context_usage` (`FAKE_CTX`: a JSON body, `none` or `error`; unset: Probe P's numbers)
     ctx: Mutex<Option<String>>,
     /// Where the fake CLI writes each `get_context_usage` request it gets
@@ -64,7 +66,7 @@ impl SpawnLog {
                 .arg("saved-session")
                 .env("FAKE_CWD", &cwd)
                 .env("FAKE_SESSION_ID", id)
-                .env("FAKE_MODEL", crate::engine::claude::protocol::cli_model(model))
+                .env("FAKE_MODEL", crate::engine::claude::protocol::cli_model(log.init_model.lock().unwrap().unwrap_or(model)))
                 .env("FAKE_SESSION_FILE", &session_file)
                 .env("FAKE_RESUME", if resume { "1" } else { "0" })
                 .stdin(Stdio::piped())
@@ -1291,13 +1293,18 @@ fn s37_a_claude_chat_changes_model_from_its_next_message_and_keeps_it_after_a_re
     assert_eq!(chats.claude_live_processes(), 1, "the old model's process is gone");
     send_claude_sync(&chats, &chat, "three").unwrap();
     assert_eq!(log.count(), 2, "the same model keeps its process");
+    // a pick not sent with yet is there after the app is closed
+    pick(&chats, &chat, "claude-haiku-5-5", Some("low")).unwrap();
     chats.close();
 
     let again = make_chats("/nonexistent-codex", &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
     let opened = again.open_claude(&chat, again.epoch(), |_| {}).unwrap();
-    assert_eq!(opened.model.as_deref(), Some("claude-opus-5-6"));
+    assert_eq!(opened.model.as_deref(), Some("claude-haiku-5-5"));
+    assert_eq!(models_of(&again, &chat), pair("claude-haiku-5-5", "claude-opus-5-6"));
     send_claude_sync(&again, &chat, "four").unwrap();
-    assert_eq!(log.last(), Some((chat.clone(), "claude-opus-5-6".to_owned(), true)));
+    assert_eq!(log.last(), Some((chat.clone(), "claude-haiku-5-5".to_owned(), true)));
+    assert_eq!(again.index.get(&chat).unwrap().unwrap().picked, None, "sent with: nothing waits");
+    again.close();
 }
 
 #[test]
@@ -1308,10 +1315,26 @@ fn s37_a_new_model_that_cannot_start_leaves_the_chat_on_the_old_one_and_a_failed
     send_claude_sync(&chats, &chat, "one").unwrap();
 
     pick(&chats, &chat, "claude-fable-5-2", Some("high")).unwrap();
+    let picked = |chats: &Chats| chats.index.get(&chat).unwrap().unwrap().picked;
+    assert_eq!(picked(&chats), Some(("claude-fable-5-2".to_owned(), "high".to_owned())), "a pick waits in the index");
     *log.fail_spawn.lock().unwrap() = true;
-    send_claude_sync(&chats, &chat, "two").unwrap_err();
-    assert_eq!(models_of(&chats, &chat), pair("claude-opus-5-5", "claude-opus-5-5"));
+    assert_eq!(send_claude_sync(&chats, &chat, "two").unwrap_err().kind, "claude_model_failed");
+    assert_eq!((models_of(&chats, &chat), picked(&chats)), (pair("claude-opus-5-5", "claude-opus-5-5"), None));
+    // the same failure without a change of model says what it always did, and the talk goes on where it was
+    assert_eq!(send_claude_sync(&chats, &chat, "two").unwrap_err().kind, "claude_start_failed");
     *log.fail_spawn.lock().unwrap() = false;
+    assert_eq!(send_claude_sync(&chats, &chat, "two").unwrap().text, "resumed:two");
+
+    // the new process starts but its init line names another model: the gate refuses it, and the chat falls back too
+    pick(&chats, &chat, "claude-fable-5-2", Some("high")).unwrap();
+    *log.init_model.lock().unwrap() = Some("claude-haiku-5-5");
+    assert_eq!(send_claude_sync(&chats, &chat, "gate").unwrap_err().kind, "claude_model_failed");
+    assert_eq!(models_of(&chats, &chat), pair("claude-opus-5-5", "claude-opus-5-5"));
+    *log.init_model.lock().unwrap() = None;
+    assert_eq!(send_claude_sync(&chats, &chat, "back").unwrap().text, "resumed:back");
+    assert_eq!(log.last(), Some((chat.clone(), "claude-opus-5-5".to_owned(), true)));
+
+    // a full pool or a Stop says nothing about the model: see the revert rule in `run_turn`
 
     // the new process starts and takes the message, then the turn fails: the new model stands, the old row stays
     pick(&chats, &chat, "claude-fable-5-2", Some("high")).unwrap();
@@ -1320,6 +1343,7 @@ fn s37_a_new_model_that_cannot_start_leaves_the_chat_on_the_old_one_and_a_failed
     *log.fail_file.lock().unwrap() = Some(fail);
     send_claude_sync(&chats, &chat, "three").unwrap_err();
     assert_eq!(models_of(&chats, &chat), pair("claude-fable-5-2", "claude-opus-5-5"));
+    assert_eq!(picked(&chats), Some(("claude-fable-5-2".to_owned(), "high".to_owned())), "not sent with yet: it still waits");
 }
 
 /// Security round 2 of the Codex swap, for a Claude target: a send while the new Claude chat is being made is busy and

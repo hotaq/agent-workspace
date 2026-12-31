@@ -22,8 +22,8 @@ PR 1, the list:
 
 PR 2, change model in a started chat:
 - [ ] The owner picks another Claude model in the same menu; it applies from the next message, also when picked while a reply runs. The talk is kept.
-- [ ] The init gate and every model check expect the new model, also after a reopen and after a crash. A pick with no message sent yet is kept while the app runs (as a Codex pick is); after the app is closed the chat is on the model of its last message.
-- [ ] A chat on Opus 5.5 or Sonnet 5.5 keeps that row, and can pick it again, until a message has been sent with the new model; then the row is gone. If the restart with the new model fails, the chat stays on the old model and the row stays.
+- [ ] The init gate and every model check expect the new model, also after a reopen and after a crash. A pick with no message sent yet is kept in the chat's index row, so it is there after the app is closed.
+- [ ] A chat on Opus 5.5 or Sonnet 5.5 keeps that row, and can pick it again, until a message has been sent with the new model; then the row is gone. If the restart with the new model fails, the chat stays on the old model and the row stays, and the card says so.
 - [ ] No line in the chat about a change of model.
 - [ ] A Thinking level the new model does not have becomes that model's default. The context ring uses the new model's window.
 
@@ -31,7 +31,9 @@ PR 2, change model in a started chat:
 - **The newer models and the pinned CLI (no bump).** CLI 2.1.309 passes the four ids and their levels unchanged, but counts Fable 5.2, Opus 5.6 and Sonnet 5.6 as 200k-window models. Rust gives it `<id>[1m]` where it builds the command line (`cli_model`), for these three only; it then counts 1M, sends the plain id to the API with the beta `context-1m-2025-08-07`, and names `<id>[1m]` back. Everything the app keeps, compares or shows is the plain id: what the CLI gives back is read through `plain_model`, which takes off `[1m]` from these three and no other suffix from any. A bump of the pinned CLI would need Security and a rerun of every probe and gate.
 - **One switch back** (`LONG_WINDOW` in `protocol.rs`): `false` sends the plain ids (200k window), for a real account that refuses the long window or charges extra for it. Seen with a fake API only.
 - **Change of model (PR 2): restart with `--resume --model` on the next message**, not the `set_model` control request. Reopen and crash already start the process that way, so there is one path; `set_model` also answers `success` to a model that does not exist.
-- **A pick is not written to the chat index.** The index refuses a file with any field it did not write, so a new field would make an older build refuse it.
+- **The line under Fable** is "May cost extra on some Claude plans" (the owner's choice, 2027-01-01 01:32, over "Uses your Claude limits faster"): Claude's docs say some plans bill Fable usage extra.
+- **A pick not sent with yet is kept in the chat index** (`picked`, written only while it waits), so it survives a restart of the app. The index refuses a file with a field it does not know, so an older build refuses it while a pick waits.
+- **A new model that does not start** (its process never passes the init gate) puts the chat back on its old model, keeps the talk and shows "Claude couldn’t start the new model / This chat stays on its old model. Send again to use it." (words beyond the approved pictures; the owner sees them before PR 2 merges). A Stop, a full pool, a sign-in or folder refusal keeps the pick.
 - **Not hardcoding the list (option, not built):** ask the CLI's `initialize` answer for its models. The pinned CLI knows none of the three newest, so it would not have helped here; it becomes useful only if the pinned CLI is updated often. The app never reads `~/.claude`.
 
 ## Known limits
@@ -72,3 +74,4 @@ PR 2, change model in a started chat:
 - 2027-01-01: created (draft); PR 1 started
 - 2027-01-01 00:59: the owner approved UX/UI's model menu pictures ("ผ่านภาพโมเดล", `Shared/uj-claude-models/`), shown with Engineering Lead's decisions: new chats and bots start on Sonnet 5.6; an older model can be picked again until the next message is sent. Words and layout are fixed.
 - 2027-01-01: PR 2 built: the next message restarts the CLI with `--resume --model`; menu words and layout as approved
+- 2027-01-01 01:32: the owner changed the line under Fable to "May cost extra on some Claude plans"; this differs from the approved pictures in these words only.

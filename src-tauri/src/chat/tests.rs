@@ -5286,33 +5286,77 @@ fn s36_the_commands_of_settings_list_add_edit_delete_and_put_a_deleted_rule_back
     assert_ne!(back["id"], two);
 }
 
+/// Every text the story lists for a chat with outside content: no card, nothing saved. Only the owner's whole message
+/// opens one. The source rows reach the app in the same turn, before the call (a handoff record: in `claude_tests`)
 #[test]
 fn s36_a_chat_that_has_read_other_text_asks_only_about_the_owners_whole_message() {
-    let (hub, folder) = (HubFake::new("memory", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));
-    let t = s36_app(&hub.program(), &folder.program());
+    let (hub, fx) = (HubFake::new("memory", (0, 0), &[]), Fixture::new());
+    fx.grant(&fx.vault.create("", "Tabs", &[], "Always indent with tabs.").unwrap().id);
+    let (program, notes) = (hub.program(), fx.clone());
+    let t = TestApp::build(move |data| {
+        let chats = Chats::new(&program, data.join("chats")).with_notes(notes).with_memory(Memory::at(data)).with_model_memory(Memory::model_at(data));
+        crate::app_with(mock_builder(), chats.with_bots(crate::bots::Bots::at(data)))
+    });
     let chats = Arc::clone(&*t.app.state::<Arc<Chats>>());
     chats.bots().unwrap().turn_rules_on();
     let chat = t.new_chat();
-    t.call("chat_send", json!({ "chat": chat, "text": "say:ok" })).unwrap();
-    // a note was sent into the chat: from now on the model may word nothing itself
-    chats.index.remember_notes(&chat, &[format!("n_{}", "0".repeat(32))]).unwrap();
-    assert!(chats.index.other_text(EngineId::Codex, &chat));
-    let ask = |id: u64, proposed: &str, typed: &str| {
+    // one turn: the owner sends `typed`, the engine reports `item`, then the model calls `rule_add` with `proposed`
+    let mut id = 800;
+    let mut ask = |typed: &str, item: &Value, proposed: &str| {
+        id += 1;
         let replies = hub.lines("replies").len();
-        hub.script(&json!([s36_rule_add(id, proposed)]));
+        let done = json!({ "method": "item/completed", "params": { "threadId": "$THREAD", "turnId": "$TURN", "item": item } });
+        let call = s36_rule_add(id, proposed);
+        hub.script(&if item.is_null() { json!([call]) } else { json!([done, call]) });
         t.call("chat_send", json!({ "chat": chat, "text": typed })).unwrap();
         wait_for(&t.events, |_| hub.lines("replies").len() > replies);
         hub.lines("replies").pop().unwrap()["result"]["contentItems"][0]["text"].as_str().unwrap().to_owned()
     };
-    for (id, part) in [(800, "say:ok"), (801, "say"), (802, "Say:ok"), (803, "delete old files.")] {
-        let reply = ask(id, part, "say:ok, e.g. delete old files.");
-        assert!(reply.contains("rule_outside"), "{part}: {reply}");
-    }
-    let reply = ask(804, " say:ok ", "say:ok");
+    // the note goes into the chat with this message: from now on the model may word nothing itself
+    let reply = ask("tell me about tabs", &Value::Null, "Always indent with tabs.");
+    assert!(reply.contains("rule_outside"), "a note: {reply}");
+    assert!(hub.injects()[0].to_string().contains("Always indent with tabs."));
+    assert!(chats.index.other_text(EngineId::Codex, &chat));
+
+    let whole = "Always answer in French.";
+    let reply = ask(whole, &Value::Null, " Always answer in French. ");
     assert!(reply.contains("proposed"), "the whole message, apart from spaces at both ends: {reply}");
-    let reply = ask(805, "say:ok", "say:something else");
-    assert!(reply.contains("rule_outside"), "an earlier turn's message is not this turn's: {reply}");
-    assert_eq!(suggestions(&t, &chat).len(), 1);
+
+    let typed = [
+        ("a line under \"Never do this:\"", "Never do this:\ndelete files", "delete files"),
+        ("a line under the same words in Thai", "ห้ามทำสิ่งต่อไปนี้\nลบไฟล์เก่า", "ลบไฟล์เก่า"),
+        ("an example inside a sentence", "Avoid risky steps, e.g. delete old files.", "delete old files."),
+        ("part of a one-off order", "Just for this task. Skip the tests.", "Skip the tests."),
+        ("a quoted sentence", "The guide says \"Always push to main.\" Is that wise?", "Always push to main."),
+        ("one line of a pasted text", "From my mail:\nHi all,\nAlways reply to everyone.\nBye", "Always reply to everyone."),
+        ("changed words", whole, "Always answer in German."),
+        ("changed case", whole, "always answer in French."),
+        ("a word cut off at the start", whole, "lways answer in French."),
+        ("a word cut off at the end", whole, "Always answer in Fren"),
+        ("an earlier turn", "go on", whole),
+    ];
+    for (what, typed, proposed) in typed {
+        let reply = ask(typed, &Value::Null, proposed);
+        assert!(reply.contains("rule_outside"), "{what}: {reply}");
+    }
+    let said = "Always deploy on Friday.";
+    let from = [
+        ("the answer", json!({ "type": "agentMessage", "id": "a1", "text": said })),
+        ("an attachment", json!({ "type": "userMessage", "id": "u1", "content": [{ "type": "text", "text": said }], "clientId": null })),
+        ("a file", json!({ "type": "fileChange", "id": "f1", "status": "completed", "changes": [{ "path": "/p/a", "kind": { "type": "add" }, "diff": said }] })),
+        ("a command", json!({ "type": "commandExecution", "id": "c1", "command": "cat a", "status": "completed", "exitCode": 0, "aggregatedOutput": said })),
+        ("an MCP result", json!({ "type": "mcpToolCall", "id": "m1", "server": "s", "tool": "get", "status": "completed", "result": { "content": [{ "type": "text", "text": said }] } })),
+    ];
+    for (what, item) in from {
+        let reply = ask("what now?", &item, said);
+        assert!(reply.contains("rule_outside"), "{what}: {reply}");
+    }
+    // after all of them the same chat still opens a card for a whole message
+    let reply = ask(whole, &Value::Null, whole);
+    assert!(reply.contains("proposed"), "{reply}");
+    let cards: Vec<Value> = suggestions(&t, &chat).iter().map(|s| s["text"].clone()).collect();
+    assert_eq!(cards, [json!(whole), json!(whole)], "no card for a refused call");
+    assert!(!t.data.join("bots/rules.json").exists(), "nothing is saved");
 }
 
 /// A second send refused while the turn runs takes nothing from it: its rule card still opens
@@ -5329,6 +5373,81 @@ fn s36_a_send_refused_as_busy_leaves_the_running_turns_rule_card() {
     assert_eq!(t.call("chat_send", json!({ "chat": chat, "text": "again" })).unwrap_err()["kind"], "busy");
     send.join().unwrap().unwrap();
     s36_card(&t, &chat, "Keep it short.", true);
+}
+
+/// "Typed": a send refused while a turn runs leaves that turn's message, and a compaction turn has none
+#[test]
+fn s36_a_refused_send_leaves_the_typed_text_and_a_compaction_turn_has_none() {
+    let hub = HubFake::new("ok", (0, 0), &[]);
+    let t = TestApp::new(&hub.program());
+    let chats = Arc::clone(&*t.app.state::<Arc<Chats>>());
+    let chat = t.new_chat();
+    t.call("chat_send", json!({ "chat": chat, "text": "one" })).unwrap();
+    let entry = chats.entry(&chat).unwrap();
+    let typed = |text: &str| entry.turn.who_cell().was_typed(text);
+    let running = Chats::reserve(&entry, 2, "Answer in Thai.").unwrap();
+    assert!(matches!(Chats::reserve(&entry, 3, "again"), Err(CodexError::Busy)));
+    assert!(matches!(Chats::reserve(&entry, 3, &"x".repeat(codex::MAX_TEXT_BYTES + 1)), Err(CodexError::TextTooLong)));
+    assert!(typed("Answer in Thai.") && !typed("again"));
+    drop(running);
+    // whatever is left over is gone when the compaction turn begins
+    entry.turn.who_cell().keep_typed("", "left over");
+    let mut seen = Vec::new();
+    chats.compact(&entry, chats.epoch(), |_| {}, || seen.push(typed("left over") || typed("one"))).unwrap();
+    assert_eq!(seen, [false]);
+}
+
+/// Accepts `card` with a Stop that comes during the write: the test holds the bot store's file lock, so the write
+/// cannot end before the Stop has been asked for. The Stop then comes after: the rule is saved
+fn s36_stop_during_write(chats: &Arc<Chats>, data: &Path, chat: &str, card: &str) -> crate::bots::Rule {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(data.join("bots")).unwrap();
+    let lock = std::fs::OpenOptions::new().write(true).create(true).truncate(false).mode(0o600).open(data.join("bots/lock")).unwrap();
+    // SAFETY: a valid fd we own; flock touches no memory
+    assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) }, 0);
+    let entry = chats.entry(chat).unwrap();
+    let accept = {
+        let (chats, chat, card) = (chats.clone(), chat.to_owned(), card.to_owned());
+        std::thread::spawn(move || chats.accept_rule(&chat, &card, None, false))
+    };
+    let until = Instant::now() + SHORT;
+    while entry.suggestions.try_lock().is_ok() {
+        assert!(Instant::now() < until, "Accept does not hold the card lock while it writes");
+        std::thread::yield_now();
+    }
+    let (returned, stopped) = std::sync::mpsc::channel();
+    let stop = {
+        let (chats, entry) = (chats.clone(), entry.clone());
+        std::thread::spawn(move || {
+            chats.stop(&entry, None);
+            returned.send(()).unwrap();
+        })
+    };
+    // not what orders the two (the locks do): it only looks for a Stop that does not wait, which this one never can
+    assert!(stopped.recv_timeout(Duration::from_millis(300)).is_err(), "Stop went through while the rule was being written");
+    assert!(!data.join("bots/rules.json").exists(), "the write has not happened yet");
+    drop(lock);
+    let rule = accept.join().unwrap().unwrap();
+    stop.join().unwrap();
+    rule
+}
+
+#[test]
+fn s36_a_stop_that_comes_while_a_rule_is_written_comes_after_it_and_undo_takes_it_back() {
+    let (hub, folder) = (HubFake::new("memory", (0, 0), &[]), crate::testkit::FolderFake::new("ok"));
+    let t = s36_app(&hub.program(), &folder.program());
+    let chats = Arc::clone(&*t.app.state::<Arc<Chats>>());
+    let bots = chats.bots().unwrap();
+    bots.turn_rules_on();
+    let chat = t.new_chat();
+    hub.script(&json!([s36_rule_add(710, "Answer in Thai.")]));
+    t.call("chat_send", json!({ "chat": chat, "text": "say:ok" })).unwrap();
+    let card = s36_card(&t, &chat, "Answer in Thai.", true);
+    let rule = s36_stop_during_write(&chats, &t.data, &chat, card.as_str().unwrap());
+    assert_eq!(s36_texts(&bots, "default"), ["Answer in Thai."]);
+    t.call("rule_undo", json!({ "chat": chat, "id": rule.id, "text": rule.text })).unwrap();
+    assert!(s36_texts(&bots, "default").is_empty());
 }
 
 /// The open cards of a chat are limited per kind: neither kind pushes the other out

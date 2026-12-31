@@ -632,7 +632,7 @@ describe("the engine groups in the menu (S16, #139)", () => {
     expect(claudeMark()!.getAttribute("aria-selected")).toBe("true");
     expect(labels(list)).toEqual(["Claude"]);
     const claudeRows = [...list.querySelectorAll("[role=menuitemradio]")];
-    expect(claudeRows.map((r) => r.textContent)).toEqual(["Claude Fable 5.2Uses your Claude limits faster", "Claude Opus 5.6", "Claude Sonnet 5.6", "Claude Haiku 5.5"]);
+    expect(claudeRows.map((r) => r.textContent)).toEqual(["Claude Fable 5.2May cost extra on some Claude plans", "Claude Opus 5.6", "Claude Sonnet 5.6", "Claude Haiku 5.5"]);
     expect(rows().every((r) => r.closest(".pick-list") === list)).toBe(true);
   });
 
@@ -835,7 +835,7 @@ describe("Claude's Thinking (S23)", () => {
     expect(picker()!.hasAttribute("data-locked")).toBe(false);
     await click(picker());
     expect(rows().map((r) => [r.textContent, r.hasAttribute("disabled"), r.getAttribute("aria-checked")])).toEqual([
-      ["Claude Fable 5.2Uses your Claude limits faster", true, "false"],
+      ["Claude Fable 5.2May cost extra on some Claude plans", true, "false"],
       ["Claude Opus 5.6", true, "false"],
       ["Claude Sonnet 5.6", true, "false"],
       ["Claude Haiku 5.5", true, "true"],

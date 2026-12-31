@@ -264,6 +264,10 @@ export const T = {
     } as Record<string, string>,
     /** S23: under the locked model rows of a Claude chat that has started (its Thinking level can still change) */
     stays: (model: string) => `This chat stays on ${model}. Start a new chat to use another.`,
+    /** S37: under the models of a started Claude chat while its reply runs */
+    afterReply: "Claude is still answering. A new model starts after this reply.",
+    /** S37: on the row of a model new chats can't take; only a chat that is on it shows the row */
+    older: "Older model. Once you switch, you can’t go back.",
     /** S37: one small line on a Claude model's row */
     note: { "claude-fable-5-2": "Uses your Claude limits faster" } as Record<string, string>,
     /** S18 L4: under Claude's models, in a chat that already has talk in it (look A: one tap, no confirm step) */

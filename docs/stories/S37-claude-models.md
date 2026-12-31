@@ -22,7 +22,7 @@ PR 1, the list:
 
 PR 2, change model in a started chat:
 - [ ] The owner picks another Claude model in the same menu; it applies from the next message, also when picked while a reply runs. The talk is kept.
-- [ ] The init gate and every model check expect the new model, also after a reopen and after a crash. A pick with no message sent yet is saved.
+- [ ] The init gate and every model check expect the new model, also after a reopen and after a crash. A pick with no message sent yet is kept while the app runs (as a Codex pick is); after the app is closed the chat is on the model of its last message.
 - [ ] A chat on Opus 5.5 or Sonnet 5.5 keeps that row, and can pick it again, until a message has been sent with the new model; then the row is gone. If the restart with the new model fails, the chat stays on the old model and the row stays.
 - [ ] No line in the chat about a change of model.
 - [ ] A Thinking level the new model does not have becomes that model's default. The context ring uses the new model's window.
@@ -30,6 +30,7 @@ PR 2, change model in a started chat:
 ## Choices
 - **The newer models and the pinned CLI (no bump).** CLI 2.1.309 passes the four ids and their levels unchanged, but counts Fable 5.2, Opus 5.6 and Sonnet 5.6 as 200k-window models. Rust gives it `<id>[1m]` on the command line (`cli_model`); it then counts 1M, sends the plain id to the API with the beta `context-1m-2025-08-07`, and names `<id>[1m]` at `system/init`. Saved sessions are read back without the mark. Still 32,000 max output tokens for these three (the model takes 128,000). A bump of the pinned CLI would need Security and a rerun of every probe and gate.
 - **Change of model (PR 2): restart with `--resume --model` on the next message**, not the `set_model` control request. Reopen and crash already start the process that way, so there is one path; `set_model` also answers `success` to a model that does not exist.
+- **A pick is not written to the chat index.** The index refuses a file with any field it did not write, so a new field would make an older build refuse it.
 - **Not hardcoding the list (option, not built):** ask the CLI's `initialize` answer for its models. The pinned CLI knows none of the three newest, so it would not have helped here; it becomes useful only if the pinned CLI is updated often. The app never reads `~/.claude`.
 
 ## Out of scope
@@ -58,3 +59,4 @@ PR 2, change model in a started chat:
 ## Log
 - 2027-01-01: created (draft); PR 1 started
 - 2027-01-01 00:59: the owner approved UX/UI's model menu pictures ("ผ่านภาพโมเดล", `Shared/uj-claude-models/`), shown with Engineering Lead's decisions: new chats and bots start on Sonnet 5.6; an older model can be picked again until the next message is sent. Words and layout are fixed.
+- 2027-01-01: PR 2 built: the next message restarts the CLI with `--resume --model`; menu words and layout as approved

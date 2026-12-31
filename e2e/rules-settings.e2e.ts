@@ -257,6 +257,30 @@ for (const width of [420, 1200]) {
     await expect(page.locator(".pane.settings")).toHaveCount(0);
   });
 
+  test(`${width} px: a rule that can't be saved still says why after another row is pressed`, async ({ page }) => {
+    await open(page, width, "Review", [A, B]);
+    const field = page.getByRole("textbox", { name: "Rule" });
+    const save = page.getByRole("button", { name: "Save", exact: true });
+    const other = page.locator('[data-row="b"]');
+    await page.locator('[data-row="a"]').click();
+    await field.fill(NEW);
+    await save.click();
+    await settle(page, "rule_update", false, { kind: "rule_secret", message: "x" });
+    await settle(page, "rule_list", true, [A, B]);
+    for (const [words, said, shot] of [
+      [NEW, "Rule not saved. It looks like a password or key.", "21-held-refused"],
+      [LONG, `${[...LONG.trim()].length - 200} characters too long. Make it shorter to save it.`, "22-held-too-long"],
+    ] as const) {
+      await field.fill(words);
+      await other.click();
+      await expect(page.getByRole("alert")).toHaveText(said);
+      await expect(field).toHaveValue(words);
+      await expect(field).toBeFocused();
+      await expect(save).toBeDisabled();
+      await fits(page, width, shot);
+    }
+  });
+
   test(`${width} px: a rule opened and not changed, or one whose file can't be read, lets the page go`, async ({ page }) => {
     await open(page, width, "Review", [A]);
     const out = width <= 560 ? page.locator(".pane.settings header").getByRole("button").first() : page.locator(".pane.settings .memory-close");

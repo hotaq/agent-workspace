@@ -22,15 +22,28 @@ pub(crate) fn is_allowed_model(model: &str) -> bool {
     MODELS.contains(&model)
 }
 
-/// The name `model` takes on the command line, and so at `system/init`. The pinned CLI 2.1.309 does not know the three newest
-/// models: it counts a 200k window for them and compacts at 167k. With `[1m]` it counts their 1M window and still sends the
-/// plain name to the API (0-token probe, `docs/probes/s37-claude-models-probe.py`). Everywhere else the name is the plain one.
-/// ponytail: by name, until a pinned CLI knows these models.
+/// The models the pinned CLI 2.1.309 does not know: it counts a 200k window for them and compacts at 167k. With `[1m]` on the
+/// name it counts their 1M window and still sends the plain name to the API (0-token probe,
+/// `docs/probes/s37-claude-models-probe.py`). ponytail: by name, until a pinned CLI knows them.
+const LONG_WINDOW_MODELS: [&str; 3] = ["claude-fable-5-2", "claude-opus-5-6", "claude-sonnet-5-6"];
+/// The one switch: `false` sends their plain names (a 200k window), should a real account refuse the long window or charge
+/// extra for it. So far it was seen with a fake API only.
+const LONG_WINDOW: bool = true;
+
+/// The name `model` takes on the command line. Everywhere else the name is the plain one ([`plain_model`]).
 pub(crate) fn cli_model(model: &str) -> String {
-    match model {
-        "claude-fable-5-2" | "claude-opus-5-6" | "claude-sonnet-5-6" => format!("{model}[1m]"),
-        _ => model.to_owned(),
+    if LONG_WINDOW && LONG_WINDOW_MODELS.contains(&model) {
+        format!("{model}[1m]")
+    } else {
+        model.to_owned()
     }
+}
+
+/// A name the CLI gave back (`system/init`, a session file) as the app keeps, compares and shows it: the `[1m]` of
+/// [`cli_model`] is taken off those models, and no other suffix off any. Not tied to [`LONG_WINDOW`]: a session file
+/// written with it on stays readable.
+pub(crate) fn plain_model(name: &str) -> &str {
+    name.strip_suffix("[1m]").filter(|model| LONG_WINDOW_MODELS.contains(model)).unwrap_or(name)
 }
 
 /// The Thinking levels of a Claude model, in the order the slider shows them, and the model's own default (S23). The
@@ -722,7 +735,7 @@ impl Decoder {
                     .model
                     .bytes()
                     .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_' || c == b'.')
-                || value.get("model").and_then(Value::as_str) != Some(cli_model(&self.model).as_str())
+                || value.get("model").and_then(Value::as_str).map(plain_model) != Some(self.model.as_str())
                 || value.get("session_id").and_then(Value::as_str) != Some(self.session.as_str())
                 || cwd.as_deref() != Some(self.cwd.as_path())
                 || (!self.tools_on() && !empty("tools"))
@@ -753,7 +766,7 @@ impl Decoder {
                     eprintln!("Claude plugin categories (policy, telemetry, other built-in, synced, other): {plugin_counts:?}");
                     eprintln!(
                         "Claude init matches: model={}, session={}, cwd={}",
-                        value.get("model").and_then(Value::as_str) == Some(cli_model(&self.model).as_str()),
+                        value.get("model").and_then(Value::as_str).map(plain_model) == Some(self.model.as_str()),
                         value.get("session_id").and_then(Value::as_str)
                             == Some(self.session.as_str()),
                         cwd.as_deref() == Some(self.cwd.as_path()),
@@ -855,6 +868,14 @@ impl Decoder {
                 }
                 _ => Message::Ignore,
             }),
+            // S37: what the CLI says about the plan's limits and extra usage (times and fixed words, no secret), on the
+            // first reply of a process and on a change. Shown to a developer's terminal only, for the real-app try.
+            "rate_limit_event" => {
+                if cfg!(debug_assertions) {
+                    eprintln!("Claude rate_limit_event: {}", value["rate_limit_info"]);
+                }
+                Ok(Message::Ignore)
+            }
             "result" => {
                 self.compact = Compact::No;
                 let is_error = value["is_error"]
@@ -1772,21 +1793,28 @@ mod tests {
     // ---- S37: the models the pinned CLI does not know ----
 
     #[test]
-    fn a_newer_model_takes_the_1m_name_on_the_command_line_and_at_init_only() {
-        for (model, cli) in [("claude-fable-5-2", "claude-fable-5-2[1m]"), ("claude-opus-5-6", "claude-opus-5-6[1m]"), ("claude-sonnet-5-6", "claude-sonnet-5-6[1m]"),
-            ("claude-haiku-5-5", "claude-haiku-5-5"), ("claude-opus-5-5", "claude-opus-5-5"), ("claude-sonnet-5-5", "claude-sonnet-5-5")] {
+    fn only_the_three_newest_models_take_the_1m_name_and_only_on_the_command_line() {
+        let cwd = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+        let init = |named: &str| serde_json::json!({"type":"system","subtype":"init","model":named,"cwd":cwd,"session_id":SESSION,
+            "tools":[],"mcp_servers":[],"plugins":[]}).to_string();
+        let gate = |model: &str, named: &str| Decoder::new(model, cwd.clone(), SESSION).read(&init(named)).is_ok();
+        for model in MODELS {
+            let long = ["claude-fable-5-2", "claude-opus-5-6", "claude-sonnet-5-6"].contains(&model);
+            let suffixed = format!("{model}[1m]");
+            let cli = if long && LONG_WINDOW { &suffixed } else { model };
             for args in [text_args(model, SESSION, true, None).unwrap(), folder_args(model, SESSION, true, &[], None).unwrap()] {
                 assert_eq!(args[args.iter().position(|a| a == "--model").unwrap() + 1], cli);
             }
-            let cwd = std::fs::canonicalize(std::env::temp_dir()).unwrap();
-            let init = |named: &str| serde_json::json!({"type":"system","subtype":"init","model":named,"cwd":cwd,"session_id":SESSION,
-                "tools":[],"mcp_servers":[],"plugins":[]}).to_string();
-            assert!(Decoder::new(model, cwd.clone(), SESSION).read(&init(&cli)).is_ok(), "{model}");
-            let other = if cli == model { format!("{model}[1m]") } else { model.to_owned() };
-            assert!(Decoder::new(model, cwd.clone(), SESSION).read(&init(&other)).is_err(), "{model}");
+            // what the CLI gives back is read as the plain name, for these three only
+            assert!(gate(model, model) && gate(model, cli), "{model}");
+            assert_eq!((gate(model, &suffixed), plain_model(&suffixed) == model), (long, long), "{model}");
+            for other in ["[2m]", "[200k]", "[1M]", "[1m][1m]", " [1m]"] {
+                let named = format!("{model}{other}");
+                assert!(!gate(model, &named) && plain_model(&named) != model, "{named}");
+            }
+            // the suffixed name is never one of the app's own names
+            assert!(!is_allowed_model(&suffixed) && text_args(&suffixed, SESSION, false, None).is_err(), "{model}");
         }
-        // the suffixed name is never one of the app's own names
-        assert!(!is_allowed_model("claude-sonnet-5-6[1m]") && text_args("claude-sonnet-5-6[1m]", SESSION, false, None).is_err());
     }
 
     #[test]

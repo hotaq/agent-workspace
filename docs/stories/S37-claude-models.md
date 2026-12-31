@@ -1,6 +1,6 @@
 # S37: Claude's new models, and changing model in a started chat
 
-Status: in progress · Owner: Dev · PR: — · Plan step: after S36
+Status: in progress · Owner: Dev · PR: #398, #399 · Plan step: after S36
 
 ## Goal
 The owner picks Fable 5.2, Opus 5.6, Sonnet 5.6 or Haiku 5.5 for a Claude chat or bot, and (PR 2) can change the Claude model of a chat that has started, keeping the talk.
@@ -28,10 +28,19 @@ PR 2, change model in a started chat:
 - [ ] A Thinking level the new model does not have becomes that model's default. The context ring uses the new model's window.
 
 ## Choices
-- **The newer models and the pinned CLI (no bump).** CLI 2.1.309 passes the four ids and their levels unchanged, but counts Fable 5.2, Opus 5.6 and Sonnet 5.6 as 200k-window models. Rust gives it `<id>[1m]` on the command line (`cli_model`); it then counts 1M, sends the plain id to the API with the beta `context-1m-2025-08-07`, and names `<id>[1m]` at `system/init`. Saved sessions are read back without the mark. Still 32,000 max output tokens for these three (the model takes 128,000). A bump of the pinned CLI would need Security and a rerun of every probe and gate.
+- **The newer models and the pinned CLI (no bump).** CLI 2.1.309 passes the four ids and their levels unchanged, but counts Fable 5.2, Opus 5.6 and Sonnet 5.6 as 200k-window models. Rust gives it `<id>[1m]` where it builds the command line (`cli_model`), for these three only; it then counts 1M, sends the plain id to the API with the beta `context-1m-2025-08-07`, and names `<id>[1m]` back. Everything the app keeps, compares or shows is the plain id: what the CLI gives back is read through `plain_model`, which takes off `[1m]` from these three and no other suffix from any. A bump of the pinned CLI would need Security and a rerun of every probe and gate.
+- **One switch back** (`LONG_WINDOW` in `protocol.rs`): `false` sends the plain ids (200k window), for a real account that refuses the long window or charges extra for it. Seen with a fake API only.
 - **Change of model (PR 2): restart with `--resume --model` on the next message**, not the `set_model` control request. Reopen and crash already start the process that way, so there is one path; `set_model` also answers `success` to a model that does not exist.
 - **A pick is not written to the chat index.** The index refuses a file with any field it did not write, so a new field would make an older build refuse it.
 - **Not hardcoding the list (option, not built):** ask the CLI's `initialize` answer for its models. The pinned CLI knows none of the three newest, so it would not have helped here; it becomes useful only if the pinned CLI is updated often. The app never reads `~/.claude`.
+
+## Known limits
+- **Output of the three newest models: 32,000 tokens at most** on the pinned CLI 2.1.309 (the models take 128,000). The same CLI gives Opus 5.5, Sonnet 5.5 and Haiku 5.5 128,000, so a long answer that fits on 5.5 can be cut on 5.6. A reason to bump the pinned CLI later. (The probe also saw `CLAUDE_CODE_MAX_OUTPUT_TOKENS=128000` raise it without a bump; not built.)
+
+## Limits and extra charges (the real-app try)
+- The CLI says it in the stdout event `rate_limit_event`, field `rate_limit_info`: `isUsingOverage` (the plan is used up and extra usage pays), `overageInUse`, `overageStatus`, `status`. It comes with a claude.ai sign-in only, on the first reply of a CLI process and on a change. The CLI writes it to no file and the app shows it nowhere; a debug build (`npm run tauri dev`) prints `Claude rate_limit_event: {…}` in the terminal.
+- **Not proven:** that the real service marks a charge for the long window, or for Fable, in those fields. The sure check is the extra-usage balance on the owner's Claude usage page, before and after.
+- Claude Code's model page (read 2027-01-01) says Fable 5 and later, Opus 4.7 and later and Sonnet 5 and later run with the 1M window by default, and names no extra-usage need for it on 5.6. It also says Fable usage can bill to usage credits on some plans, and that `-p` (which the app uses) bills it without asking.
 
 ## Out of scope
 - Codex to Claude stays as it is; Claude to Codex in a started chat stays out.
@@ -51,6 +60,9 @@ PR 2, change model in a started chat:
 | The same with `[1m]` | 1,000,000 / 967,000 | probe `long` |
 | Window, Haiku 5.5 / Opus 5.5 / Sonnet 5.5, plain id | 1,000,000 | probe `models` |
 | Thinking levels accepted and sent to the API, all six models | low, medium, high, xhigh, max | probe `models` |
+| Output limit sent to the API, Fable 5.2 / Opus 5.6 / Sonnet 5.6 | 32,000 | probe `models` |
+| The same, Haiku 5.5 / Opus 5.5 / Sonnet 5.5 | 128,000 | probe `models` |
+| `rate_limit_event` with a made-up claude.ai token / made-up API key | sent / not sent | probe `limits` |
 
 ## Reviews
 | Reviewer | Result | Commit | Link |

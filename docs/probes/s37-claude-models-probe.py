@@ -4,7 +4,7 @@
 ZERO real model requests: the S27 probe's lab (fake HOME, fake config folder, loopback-only sandbox, made-up key) with a
 fake API that records what the CLI asked for. Nothing of the real ~/.claude is read.
 
-    python3 -I docs/probes/s37-claude-models-probe.py --cli <pinned claude binary> [--only models|set_model|resume|long|limits]
+    python3 -I docs/probes/s37-claude-models-probe.py --cli <pinned claude binary> [--only models|set_model|resume|kill|limits]
 
 Prints facts only: model ids, effort and thinking fields, beta names, window numbers, event names, limit fields.
 """
@@ -51,7 +51,7 @@ class Api:
                 users = [m for m in body.get('messages') or [] if m.get('role') == 'user']
                 outer.seen.append({'model': model, 'output_config': body.get('output_config'), 'thinking': body.get('thinking'),
                                    'max_tokens': body.get('max_tokens'), 'messages': len(body.get('messages') or []),
-                                   'first_marker': 'S37-ONE' in json.dumps(users[:1]),
+                                   'first_marker': 'S37-ONE' in json.dumps(users[:1]), 'history': json.dumps((body.get('messages') or [])[:-1]),
                                    'betas': (self.headers.get('anthropic-beta') or '').split(','), 'stream': bool(body.get('stream'))})
                 if not body.get('stream'):
                     return self.json({'id': 'msg_s37', 'type': 'message', 'role': 'assistant', 'model': model,
@@ -190,35 +190,37 @@ def sc_resume(lab):
         again.cli.close()
 
 
-def sc_long(lab):
-    """The CLI's own `[1m]` suffix, the way to tell an older CLI that a model has the long window"""
-    for model in ('claude-fable-5-2', 'claude-opus-5-6', 'claude-sonnet-5-6'):
-        chat = Chat(lab, model + '[1m]', effort='low')
-        s27.show(model + '[1m]', {'turn': chat.turn(), 'context': chat.context()})
-        if model == 'claude-sonnet-5-6':
-            answer = chat.control('set_model', model='claude-opus-5-6[1m]')
-            s27.show('set_model claude-opus-5-6[1m]', {'answer': answer, 'turn': chat.turn('next'), 'context': chat.context()})
-            session = chat.session
-            chat.cli.close()
-            again = Chat(lab, 'claude-fable-5-2[1m]', session=session, resume=True, effort='low')
-            s27.show('--resume --model claude-fable-5-2[1m]', {'turn': again.turn('next'), 'context': again.context()})
+def sc_kill(lab):
+    """I179: the app SIGKILLs the CLI (`process.rs` `signal`), which writes the session file through a delayed queue. Kill it
+    the moment `result` is read, after a full reply and after a Stop, and see what a `--resume` still has"""
+    def saved(session, text):
+        for root, _, files in os.walk(lab.config):
+            if session + '.jsonl' in files:
+                return text in open(os.path.join(root, session + '.jsonl')).read()
+        return False
+
+    for stop in (False, True):
+        kept = []
+        for i in range(20):
+            chat = Chat(lab, 'claude-sonnet-5-6', effort='low')
+            mark = 'S37-KILL-%d' % i
+            lab.api.delay = 2.0 if stop else 0.0
+            chat.cli.user(mark)
+            if stop:
+                time.sleep(0.5)
+                chat.cli.control('interrupt', 'stop')
+            done = chat.cli.wait(s27.is_result)
+            chat.cli.p.kill()
+            chat.cli.p.wait()
+            lab.api.delay = 0.0
+            again = Chat(lab, 'claude-opus-5-6', session=chat.session, resume=True, effort='low')
+            start = len(lab.api.seen)
+            again.turn('next')
+            history = lab.api.seen[-1]['history'] if len(lab.api.seen) > start else ''
+            kept.append((done is not None, mark in history, stop or 'S37-OK' in history, saved(chat.session, mark)))
             again.cli.close()
-            saved, suffixed = set(), []
-            for root, _, files in os.walk(lab.config):
-                for f in files:
-                    if f == session + '.jsonl':
-                        for line in open(os.path.join(root, f)):
-                            v = json.loads(line)
-                            if '[1m]' in line:
-                                suffixed.append((v.get('type'), v.get('subtype'), [k for k in v if '[1m]' in json.dumps(v[k])]))
-                            if v.get('type') == 'assistant':
-                                saved.add(v['message'].get('model'))
-                            elif 'requestedModel' in v:
-                                saved.add('requestedModel=' + str(v['requestedModel']))
-            s27.show('model ids in the session file', sorted(saved))
-            s27.show('session file lines that carry [1m] (type, subtype, keys)', suffixed)
-        else:
-            chat.cli.close()
+        s27.show('killed at result, %s: of %d runs' % ('after Stop' if stop else 'after a full reply', len(kept)),
+                 dict(zip(('result seen', 'message still sent on resume', 'reply still sent on resume (full reply runs only)', 'message in the file'), map(sum, zip(*kept)))))
 
 
 def sc_limits(lab):
@@ -233,7 +235,7 @@ def sc_limits(lab):
     for sign_in, env in (('claude.ai sign-in (made-up token)', signed_in), ('API key (made-up)', {})):
         for name, headers in cases:
             lab.api.headers = dict(base, **headers)
-            chat = Chat(lab, 'claude-sonnet-5-6[1m]', effort='low', env=env)
+            chat = Chat(lab, 'claude-sonnet-5-6', effort='low', env=env)
             start = len(chat.cli.events)
             chat.turn()
             events = chat.cli.events[start:]
@@ -249,7 +251,7 @@ def main():
     p.add_argument('--cli', required=True)
     p.add_argument('--only')
     a = p.parse_args()
-    for name, scenario in (('models', sc_models), ('set_model', sc_set_model), ('resume', sc_resume), ('long', sc_long), ('limits', sc_limits)):
+    for name, scenario in (('models', sc_models), ('set_model', sc_set_model), ('resume', sc_resume), ('kill', sc_kill), ('limits', sc_limits)):
         if a.only and a.only != name:
             continue
         print('\n######## ' + name)

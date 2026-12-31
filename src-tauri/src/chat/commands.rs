@@ -650,7 +650,7 @@ pub async fn chat_model(state: State<'_, Arc<Chats>>, chat: String) -> Result<Ch
 
 /// Picks `model` and `effort` for chat `chat`'s next messages, and as the pick a new chat starts with (S14). Allowed
 /// while a turn runs: it applies from the next one. Only a pair in the latest list is taken (`bad_model`). A Claude chat
-/// (S23) keeps its model: only a level of its own model is taken, from the app's fixed table.
+/// (S23, S37) takes a model and one of its levels from the app's fixed table ([`Chats::set_claude_pick`]).
 #[tauri::command]
 pub fn chat_model_set(state: State<'_, Arc<Chats>>, chat: String, model: String, effort: Option<String>) -> Result<Pick, ErrorPayload> {
     let chats = chats(&state);

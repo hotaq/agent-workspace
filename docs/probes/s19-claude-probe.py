@@ -20,9 +20,14 @@ TEXT_SETTINGS = """{
     "disableClaudeAiConnectors": true,
     "syncClaudeAiPlugins": false,
     "syncClaudeAiSkills": false,
+    "switchModelsOnFlag": false,
     "enabledPlugins": {
         "cc-plugin-agents-md@builtin": false,
-        "cc-plugin-plugin-authoring@builtin": false
+        "cc-plugin-plugin-authoring@builtin": false,
+        "cc-plugin-privacy@builtin": false,
+        "cc-plugin-flag-gate@builtin": false,
+        "cc-plugin-flag@builtin": false,
+        "cc-plugin-verbs@builtin": false
     }
 }"""
 MODEL = "claude-haiku-5-5"

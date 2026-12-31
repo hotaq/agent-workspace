@@ -66,7 +66,7 @@ impl SpawnLog {
                 .arg("saved-session")
                 .env("FAKE_CWD", &cwd)
                 .env("FAKE_SESSION_ID", id)
-                .env("FAKE_MODEL", crate::engine::claude::protocol::cli_model(log.init_model.lock().unwrap().unwrap_or(model)))
+                .env("FAKE_MODEL", log.init_model.lock().unwrap().unwrap_or(model))
                 .env("FAKE_SESSION_FILE", &session_file)
                 .env("FAKE_RESUME", if resume { "1" } else { "0" })
                 .stdin(Stdio::piped())
@@ -3792,7 +3792,7 @@ fn a_bad_pick_is_bad_model_changes_nothing_and_sends_nothing() {
         ("claude-haiku-5-5", Some("--effort max")),
         ("claude-haiku-5-5", Some("{\"x\":1}")),
         ("claude-other-9", Some("low")),            // a model the app does not know
-        ("claude-sonnet-5-6[1m]", Some("low")),     // the CLI's name for it is not a pick
+        ("claude-sonnet-5-6[1m]", Some("low")),     // a suffixed name is not a pick
         ("gpt-5", Some("low")),                     // a Codex model
         ("", Some("low")),
         ("model-a", Some("low")),

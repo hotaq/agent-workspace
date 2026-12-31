@@ -22,38 +22,14 @@ pub(crate) fn is_allowed_model(model: &str) -> bool {
     MODELS.contains(&model)
 }
 
-/// The models the pinned CLI 2.1.309 does not know: it counts a 200k window for them and compacts at 167k. With `[1m]` on the
-/// name it counts their 1M window and still sends the plain name to the API (0-token probe,
-/// `docs/probes/s37-claude-models-probe.py`). ponytail: by name, until a pinned CLI knows them.
-const LONG_WINDOW_MODELS: [&str; 3] = ["claude-fable-5-2", "claude-opus-5-6", "claude-sonnet-5-6"];
-/// The one switch: `false` sends their plain names (a 200k window), should a real account refuse the long window or charge
-/// extra for it. So far it was seen with a fake API only.
-const LONG_WINDOW: bool = true;
-
-/// The name `model` takes on the command line. Everywhere else the name is the plain one ([`plain_model`]).
-pub(crate) fn cli_model(model: &str) -> String {
-    if LONG_WINDOW && LONG_WINDOW_MODELS.contains(&model) {
-        format!("{model}[1m]")
-    } else {
-        model.to_owned()
-    }
-}
-
-/// A name the CLI gave back (`system/init`, a session file) as the app keeps, compares and shows it: the `[1m]` of
-/// [`cli_model`] is taken off those models, and no other suffix off any. Not tied to [`LONG_WINDOW`]: a session file
-/// written with it on stays readable.
-pub(crate) fn plain_model(name: &str) -> &str {
-    name.strip_suffix("[1m]").filter(|model| LONG_WINDOW_MODELS.contains(model)).unwrap_or(name)
-}
-
 /// The Thinking levels of a Claude model, in the order the slider shows them, and the model's own default (S23). The
-/// pinned CLI 2.1.309 lists the same five levels for every model alias (0-token probe, `initialize` answer) and reports
+/// CLI 2.1.309 lists the same five levels for every model alias (0-token probe, `initialize` answer) and reports
 /// no default. The defaults are the CLI's own: the model catalog Anthropic serves to Claude Code (cached at
 /// `~/.claude/cache/model-catalog/*-cc.json`, `runtime.default_effort`, read 2026-12-17) says `medium` for all three models.
 /// The catalog is served, so it can change later; CLI 2.1.332 picks the level as: the user's setting, a remote flag, the
 /// catalog's `default_effort`, then `high`. (The API docs' `high` for Sonnet is not what the CLI starts at.) The same
 /// cache, read 2027-01-01, says `medium` for Fable 5.2, Opus 5.6 and Sonnet 5.6 too, and the CLI takes all five levels for
-/// them (S37 probe). A model of
+/// them (S37 probe, CLI 2.1.358). A model of
 /// [`MODELS`] without a row here has no level to choose (`levels` empty); a test keeps the two lists together.
 pub(crate) const LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 pub(crate) const MODEL_EFFORTS: [(&str, &[&str], &str); 6] = [
@@ -102,6 +78,8 @@ pub(crate) fn model_list() -> Vec<crate::codex::models::ModelInfo> {
 }
 
 // The pinned CLI also loads optional product plugins without user settings.
+// CLI 2.1.358 (S37) turns four more on by itself, even with `--safe-mode`; all four must be off, one left on still loads them.
+// `switchModelsOnFlag: false`: a flagged message is never sent to another model (with the env in `runtime`, S37).
 // Managed policy may still load plugins, in which case the init gate refuses the session.
 // `autoMemoryEnabled: false` (the name is in the pinned CLI 2.1.309; its meaning, "false, Claude will not read or write the
 // auto-memory directory", was read from a 2.1.332 CLI) keeps the CLI from saving what a chat says, notes included, into its own memory (S18 B8).
@@ -111,9 +89,14 @@ const TEXT_SETTINGS: &str = r#"{
     "disableClaudeAiConnectors": true,
     "syncClaudeAiPlugins": false,
     "syncClaudeAiSkills": false,
+    "switchModelsOnFlag": false,
     "enabledPlugins": {
         "cc-plugin-agents-md@builtin": false,
-        "cc-plugin-plugin-authoring@builtin": false
+        "cc-plugin-plugin-authoring@builtin": false,
+        "cc-plugin-privacy@builtin": false,
+        "cc-plugin-flag-gate@builtin": false,
+        "cc-plugin-flag@builtin": false,
+        "cc-plugin-verbs@builtin": false
     }
 }"#;
 
@@ -171,7 +154,7 @@ pub(crate) fn text_args_with(model: &str, session: &str, resume: bool, effort: O
     } else {
         ["--permission-prompts", "none"].as_slice()
     }.iter().copied())
-    .chain(["--model", &cli_model(model), session_flag, session])
+    .chain(["--model", model, session_flag, session])
     .map(str::to_owned)
     .chain(effort)
     .collect())
@@ -263,7 +246,7 @@ pub(crate) fn folder_args(model: &str, session: &str, resume: bool, deny: &[Path
         "--permission-prompt-tool",
         "stdio",
         "--model",
-        &cli_model(model),
+        model,
         session_flag,
         session,
     ]
@@ -388,8 +371,10 @@ fn auth_failed(value: &Value) -> bool {
 /// chat (it could be a tool's), so these two are taken only in this order, after the boundary, and only here
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Compact {
-    /// Not asked: every `user` record is refused. An `auto` compaction of the CLI is also this: its records are unverified
+    /// Not asked: every `user` record is refused
     No,
+    /// The CLI compacted by itself (`auto`): its one summary record may follow
+    Auto,
     /// Rust wrote its compaction line; the boundary is not here yet
     Asked,
     Boundary,
@@ -409,6 +394,8 @@ pub(super) struct Decoder {
     /// S34: model requests seen so far (`message_start`), and the input tokens of the last one
     requests: u32,
     interrupt_marker_pending: bool,
+    /// S37: the one record of a refusal's second try has come (`refusal_retry`)
+    refusal_retried: bool,
     /// A read-only folder chat: its own init gate, and its tools' records and permission requests are read
     folder: bool,
     /// A folder chat with commands on: also the SDK MCP server `thoth` and its one tool (the commands init gate)
@@ -442,6 +429,7 @@ impl Decoder {
             content_seen: false,
             requests: 0,
             interrupt_marker_pending: false,
+            refusal_retried: false,
             folder: false,
             commands: false,
             servers: Vec::new(),
@@ -514,6 +502,7 @@ impl Decoder {
         self.input_tokens = None;
         self.content_seen = false;
         self.interrupt_marker_pending = false;
+        self.refusal_retried = false;
     }
 
     /// S25: the turn that has begun is a compaction that Rust asked for; the host calls it right after `start_turn`
@@ -526,6 +515,7 @@ impl Decoder {
         let (flag, next) = match self.compact {
             Compact::Boundary => ("isSynthetic", Compact::Summary),
             Compact::Summary => ("isReplay", Compact::Echo),
+            Compact::Auto => ("isSynthetic", Compact::No),
             _ => return false,
         };
         // text only: a tool's result or any other block is never taken, and a record with no content says nothing
@@ -536,9 +526,14 @@ impl Decoder {
         };
         // the keys a CLI's replay record has (2.1.332 binary text; the interrupt marker's list plus the two flags); any other key is not this record
         let keys = record.as_object().is_some_and(|r| {
-            r.keys().all(|k| matches!(k.as_str(), "type" | "message" | "session_id" | "parent_tool_use_id" | "uuid" | "timestamp" | "isSynthetic" | "isReplay" | "origin" | "file_attachments"))
+            r.keys().all(|k| matches!(k.as_str(), "type" | "message" | "session_id" | "parent_tool_use_id" | "uuid" | "timestamp" | "isSynthetic" | "isReplay" | "origin" | "file_attachments" | "local_command_run"))
+        });
+        // CLI 2.1.358 names the command on its replay record: only that record, and only our own `/compact`
+        let run = record.get("local_command_run").is_none_or(|run| {
+            flag == "isReplay" && run.as_object().is_some_and(|r| r.len() == 2) && run["command"] == "compact" && run["args"].is_string()
         });
         let ok = keys
+            && run
             && record[flag] == true
             && record["session_id"] == self.session
             && record["message"]["role"] == "user"
@@ -548,6 +543,40 @@ impl Decoder {
             self.compact = next;
         }
         ok
+    }
+
+    /// S37: after a safeguard refusal CLI 2.1.358 tries the same model once more (switching is off) and writes this
+    /// record for it. Once a turn, text only, and only these keys; the turn then ends with its own `result`
+    fn refusal_retry(&mut self, record: &Value) -> bool {
+        let text_only = record["message"]["content"].as_array().is_some_and(|parts| !parts.is_empty() && parts.iter().all(|part| part["type"] == "text"));
+        let ok = !self.refusal_retried
+            && record.as_object().is_some_and(|r| {
+                r.keys().all(|k| matches!(k.as_str(), "type" | "message" | "session_id" | "parent_tool_use_id" | "uuid" | "timestamp" | "isSynthetic" | "refusal_retry" | "refused_message_id"))
+            })
+            && record["isSynthetic"] == true
+            && record["refusal_retry"] == true
+            && record["refused_message_id"].is_string()
+            && record["session_id"] == self.session
+            && record["message"]["role"] == "user"
+            && record.get("parent_tool_use_id").is_none_or(Value::is_null)
+            && text_only;
+        self.refusal_retried |= ok;
+        ok
+    }
+
+    /// S37: the model that answers is the one this process was started with, or the turn stops before its text is shown.
+    /// `<synthetic>` is a line the CLI wrote itself; a dated name of the same model (`-20270101`) is the same model
+    fn check_model(&self, message: &Value) -> Result<(), CodexError> {
+        let same = |got: &str| {
+            got == "<synthetic>"
+                || got.strip_prefix(self.model.as_str()).is_some_and(|date| {
+                    date.is_empty() || (date.len() == 9 && date.starts_with('-') && date[1..].bytes().all(|b| b.is_ascii_digit()))
+                })
+        };
+        match message["model"].as_str() {
+            Some(got) if !same(got) => Err(CodexError::Unsafe("Claude answered with another model")),
+            _ => Ok(()),
+        }
     }
 
     pub(super) fn interrupt_sent(&mut self) {
@@ -575,6 +604,10 @@ impl Decoder {
             .get("type")
             .and_then(Value::as_str)
             .ok_or(CodexError::Protocol("missing Claude message type"))?;
+        // CLI 2.1.333+ may send this while nothing has happened yet; after init it falls through to `Ignore` anyway
+        if !self.initialized && value == serde_json::json!({"type": "keep_alive"}) {
+            return Ok(Message::Ignore);
+        }
         if value
             .get("parent_tool_use_id")
             .is_some_and(|id| !id.is_null())
@@ -610,7 +643,7 @@ impl Decoder {
                 return Ok(Message::Ignore);
             }
         }
-        if kind == "user" && self.initialized && self.compaction_user(&value) {
+        if kind == "user" && self.initialized && (self.compaction_user(&value) || self.refusal_retry(&value)) {
             return Ok(Message::Ignore);
         }
         if matches!(
@@ -735,7 +768,7 @@ impl Decoder {
                     .model
                     .bytes()
                     .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_' || c == b'.')
-                || value.get("model").and_then(Value::as_str).map(plain_model) != Some(self.model.as_str())
+                || value.get("model").and_then(Value::as_str) != Some(self.model.as_str())
                 || value.get("session_id").and_then(Value::as_str) != Some(self.session.as_str())
                 || cwd.as_deref() != Some(self.cwd.as_path())
                 || (!self.tools_on() && !empty("tools"))
@@ -766,7 +799,7 @@ impl Decoder {
                     eprintln!("Claude plugin categories (policy, telemetry, other built-in, synced, other): {plugin_counts:?}");
                     eprintln!(
                         "Claude init matches: model={}, session={}, cwd={}",
-                        value.get("model").and_then(Value::as_str).map(plain_model) == Some(self.model.as_str()),
+                        value.get("model").and_then(Value::as_str) == Some(self.model.as_str()),
                         value.get("session_id").and_then(Value::as_str)
                             == Some(self.session.as_str()),
                         cwd.as_deref() == Some(self.cwd.as_path()),
@@ -790,6 +823,7 @@ impl Decoder {
                 self.content_seen = true;
                 let event = &value["event"];
                 if event["type"] == "message_start" {
+                    self.check_model(&event["message"])?;
                     self.requests = self.requests.saturating_add(1);
                     let usage = &event["message"]["usage"];
                     self.input_tokens = usage["input_tokens"]
@@ -838,6 +872,7 @@ impl Decoder {
                 if auth_failed(&value) {
                     return Ok(Message::Failure(SIGNED_OUT));
                 }
+                self.check_model(&value["message"])?;
                 let content = value["message"]["content"]
                     .as_array()
                     .ok_or(CodexError::Protocol("invalid Claude assistant message"))?;
@@ -863,6 +898,8 @@ impl Decoder {
                 Some("compact_boundary") => {
                     if self.compact == Compact::Asked {
                         self.compact = Compact::Boundary;
+                    } else if self.compact == Compact::No && value["compact_metadata"]["trigger"] == "auto" {
+                        self.compact = Compact::Auto;
                     }
                     Message::Compacted { pre: value["compact_metadata"]["pre_tokens"].as_u64() }
                 }
@@ -1336,7 +1373,7 @@ mod tests {
         }
     }
 
-    /// The init line the pinned CLI (2.1.309) wrote in a folder chat started with these arguments (every other key kept as
+    /// The init line CLI 2.1.309 wrote in a folder chat started with these arguments (every other key kept as
     /// it was, text of the long ones cut): the app's own first Claude folder chat never got past it, because without
     /// `--disable-slash-commands` the CLI lists its 15 built-in skills in `skills` and the gate takes no skill
     #[test]
@@ -1345,7 +1382,7 @@ mod tests {
         for model in MODELS {
             let cwd = std::fs::canonicalize(std::env::temp_dir()).unwrap();
             let init = serde_json::json!({"type":"system","subtype":"init","cwd":cwd,"session_id":SESSION,
-                "tools":["Edit","Glob","Grep","Read","Write"],"mcp_servers":[],"model":cli_model(model),"permissionMode":"default",
+                "tools":["Edit","Glob","Grep","Read","Write"],"mcp_servers":[],"model":model,"permissionMode":"default",
                 "slash_commands":[],"apiKeySource":"none","claude_code_version":"2.1.309","output_style":"default",
                 "agents":[],"skills":[],"plugins":[],"uuid":"u","original_cwd":cwd});
             let mut decoder = Decoder::for_folder(model, cwd, SESSION);
@@ -1790,33 +1827,6 @@ mod tests {
         assert!(MODELS.iter().all(|id| default(id).as_deref() == Some("medium")));
     }
 
-    // ---- S37: the models the pinned CLI does not know ----
-
-    #[test]
-    fn only_the_three_newest_models_take_the_1m_name_and_only_on_the_command_line() {
-        let cwd = std::fs::canonicalize(std::env::temp_dir()).unwrap();
-        let init = |named: &str| serde_json::json!({"type":"system","subtype":"init","model":named,"cwd":cwd,"session_id":SESSION,
-            "tools":[],"mcp_servers":[],"plugins":[]}).to_string();
-        let gate = |model: &str, named: &str| Decoder::new(model, cwd.clone(), SESSION).read(&init(named)).is_ok();
-        for model in MODELS {
-            let long = ["claude-fable-5-2", "claude-opus-5-6", "claude-sonnet-5-6"].contains(&model);
-            let suffixed = format!("{model}[1m]");
-            let cli = if long && LONG_WINDOW { &suffixed } else { model };
-            for args in [text_args(model, SESSION, true, None).unwrap(), folder_args(model, SESSION, true, &[], None).unwrap()] {
-                assert_eq!(args[args.iter().position(|a| a == "--model").unwrap() + 1], cli);
-            }
-            // what the CLI gives back is read as the plain name, for these three only
-            assert!(gate(model, model) && gate(model, cli), "{model}");
-            assert_eq!((gate(model, &suffixed), plain_model(&suffixed) == model), (long, long), "{model}");
-            for other in ["[2m]", "[200k]", "[1M]", "[1m][1m]", " [1m]"] {
-                let named = format!("{model}{other}");
-                assert!(!gate(model, &named) && plain_model(&named) != model, "{named}");
-            }
-            // the suffixed name is never one of the app's own names
-            assert!(!is_allowed_model(&suffixed) && text_args(&suffixed, SESSION, false, None).is_err(), "{model}");
-        }
-    }
-
     #[test]
     fn every_claude_model_starts_at_medium_like_the_cli_catalog() {
         // CLI model catalog `runtime.default_effort`, read 2026-12-17 and 2027-01-01: medium for all six. Served data, so a change
@@ -1969,11 +1979,8 @@ mod tests {
 
     #[test]
     fn a_user_record_outside_a_compaction_rust_asked_for_is_a_hard_stop() {
-        // never asked: the two records are refused, also after the CLI's own (auto) boundary
+        // never asked and no boundary: the two records are refused
         for flag in ["isSynthetic", "isReplay"] {
-            let mut d = after_init(false);
-            assert_eq!(d.read(&boundary(serde_json::json!({"trigger":"auto","pre_tokens":9}))).unwrap(), Message::Compacted { pre: Some(9) });
-            assert_eq!(d.read(&compact_user(flag).to_string()).unwrap_err(), UNSAFE, "{flag}");
             assert_eq!(after_init(false).read(&compact_user(flag).to_string()).unwrap_err(), UNSAFE, "{flag}");
         }
         // asked, but no boundary yet: a record that comes before it is no part of the compaction
@@ -2030,6 +2037,123 @@ mod tests {
         // an ordinary user record, or one with a tool's result, is refused in the middle of a compaction as everywhere
         let plain = serde_json::json!({"type":"user","message":{"role":"user","content":"x"},"session_id":ID,"parent_tool_use_id":null});
         assert_eq!(after_boundary().read(&line(&plain)).unwrap_err(), UNSAFE);
+    }
+
+    /// S37: 420,000 tokens are enough for CLI 2.1.358 to compact by itself; its one summary record is taken, nothing more
+    #[test]
+    fn the_cli_s_own_compaction_brings_one_summary_record() {
+        let auto = || {
+            let mut d = after_init(false);
+            assert_eq!(d.read(&boundary(serde_json::json!({"trigger":"auto","pre_tokens":9}))).unwrap(), Message::Compacted { pre: Some(9) });
+            d
+        };
+        let mut d = auto();
+        assert_eq!(d.read(&compact_user("isSynthetic").to_string()).unwrap(), Message::Ignore);
+        assert_eq!(d.read(&compact_user("isSynthetic").to_string()).unwrap_err(), UNSAFE);
+        assert_eq!(auto().read(&compact_user("isReplay").to_string()).unwrap_err(), UNSAFE);
+        let mut d = after_init(false);
+        d.read(&boundary(serde_json::json!({"trigger":"other"}))).unwrap();
+        assert_eq!(d.read(&compact_user("isSynthetic").to_string()).unwrap_err(), UNSAFE);
+    }
+
+    /// S37: CLI 2.1.358 names the command on the replay record of `/compact`
+    #[test]
+    fn the_replay_record_of_compact_may_name_its_command_and_nothing_else() {
+        let replay = |run: Value, flag: &str| {
+            let mut record = compact_user(flag);
+            record["local_command_run"] = run;
+            record.to_string()
+        };
+        let summary = || {
+            let mut d = after_boundary();
+            d.read(&compact_user("isSynthetic").to_string()).unwrap();
+            d
+        };
+        let good = serde_json::json!({"command":"compact","args":""});
+        assert_eq!(summary().read(&replay(good.clone(), "isReplay")).unwrap(), Message::Ignore);
+        assert_eq!(after_boundary().read(&replay(good, "isSynthetic")).unwrap_err(), UNSAFE);
+        for run in [
+            serde_json::json!({"command":"clear","args":""}),
+            serde_json::json!({"command":"compact"}),
+            serde_json::json!({"command":"compact","args":1}),
+            serde_json::json!({"command":"compact","args":"","more":1}),
+            serde_json::json!("compact"),
+            Value::Null,
+        ] {
+            assert_eq!(summary().read(&replay(run.clone(), "isReplay")).unwrap_err(), UNSAFE, "{run}");
+        }
+    }
+
+    /// S37: the record CLI 2.1.358 writes when it tries a refused message once more
+    #[test]
+    fn a_refusal_s_second_try_is_one_text_record() {
+        let record = || {
+            let mut record = compact_user("isSynthetic");
+            record["refusal_retry"] = true.into();
+            record["refused_message_id"] = "msg_1".into();
+            record
+        };
+        let mut d = after_init(false);
+        assert_eq!(d.read(&record().to_string()).unwrap(), Message::Ignore);
+        assert_eq!(d.read(&record().to_string()).unwrap_err(), UNSAFE);
+        // the next turn has its own one
+        let mut d = after_init(false);
+        d.read(&record().to_string()).unwrap();
+        d.start_turn();
+        assert_eq!(d.read(&record().to_string()).unwrap(), Message::Ignore);
+        for (key, value) in [
+            ("refusal_retry", Value::from(false)),
+            ("refused_message_id", Value::Null),
+            ("isSynthetic", false.into()),
+            ("session_id", "other".into()),
+            ("tool_use_result", 1.into()),
+            ("message", serde_json::json!({"role":"user","content":[{"type":"tool_result","content":"x"}]})),
+            ("message", serde_json::json!({"role":"assistant","content":[{"type":"text","text":"x"}]})),
+        ] {
+            let mut record = record();
+            record[key] = value;
+            assert!(after_init(false).read(&record.to_string()).is_err(), "{key}");
+        }
+    }
+
+    /// S37: switching models after a refusal is off; an answer of another model stops the turn all the same
+    #[test]
+    fn an_answer_of_another_model_is_a_hard_stop() {
+        let lines = |model: &str| {
+            [
+                serde_json::json!({"type":"stream_event","event":{"type":"message_start","message":{"model":model}}}).to_string(),
+                serde_json::json!({"type":"assistant","message":{"model":model,"content":[{"type":"text","text":"x"}]}}).to_string(),
+            ]
+        };
+        for model in ["model-a", "model-a-20270101", "<synthetic>"] {
+            for line in lines(model) {
+                assert!(after_init(false).read(&line).is_ok(), "{model}");
+            }
+        }
+        for model in ["model-b", "model-a-1", "model-a-2027010x", "model-a-fallback"] {
+            for line in lines(model) {
+                assert_eq!(after_init(false).read(&line).unwrap_err(), CodexError::Unsafe("Claude answered with another model"), "{model}");
+            }
+        }
+    }
+
+    /// S37: CLI 2.1.333+ may send it before init; only this exact line is passed over
+    #[test]
+    fn a_bare_keep_alive_before_init_is_passed_over() {
+        let mut d = decoder();
+        assert_eq!(d.read(r#"{"type":"keep_alive"}"#).unwrap(), Message::Ignore);
+        assert_eq!(d.read(&init()).unwrap(), Message::Init);
+        assert!(decoder().read(r#"{"type":"keep_alive","more":1}"#).is_err());
+    }
+
+    /// S37: CLI 2.1.358 has plugins of its own that `--safe-mode` leaves on, and it may answer a refusal with another model
+    #[test]
+    fn the_settings_turn_the_new_plugins_and_the_model_switch_off() {
+        let settings: Value = serde_json::from_str(TEXT_SETTINGS).unwrap();
+        for plugin in ["cc-plugin-privacy", "cc-plugin-flag-gate", "cc-plugin-flag", "cc-plugin-verbs"] {
+            assert_eq!(settings["enabledPlugins"][format!("{plugin}@builtin")], false, "{plugin}");
+        }
+        assert_eq!(settings["switchModelsOnFlag"], false);
     }
 
     #[test]

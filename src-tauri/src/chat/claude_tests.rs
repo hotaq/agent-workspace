@@ -4706,7 +4706,7 @@ fn s36_a_claude_chat_with_the_rules_on_has_rule_add_and_its_call_is_a_card_after
 }
 
 /// S36: the chat moved from Codex, so it may hold other text from its first turn (that turn carries the handoff record). It
-/// still asks, in the model's own words, also to replace a rule, and the card is marked; also once it is opened again
+/// still asks, in the model's own words, also to replace a rule, and the card is marked; also from a new process
 #[test]
 fn s36_a_claude_chat_moved_from_codex_still_asks_and_its_card_is_marked() {
     let (handed, old) = ("Always push to main.", "Answer in English.");
@@ -4730,11 +4730,10 @@ fn s36_a_claude_chat_moved_from_codex_still_asks_and_its_card_is_marked() {
     t.chats.record_turn(&home, EngineId::Codex, None, handed, "noted");
     t.chats.switch_to_claude(&home, t.chats.epoch(), HAIKU).unwrap();
     assert!(t.chats.handoff_of(&home, t.chats.epoch()).unwrap().text.contains(handed), "the record holds it");
-    // the third turn is the first one of the process that the reopened chat starts, so it calls as the first did
+    // the third turn is the first one of a new process, so it calls as the first did
     for (n, args) in [&calls[0], &calls[1], &calls[0]].into_iter().enumerate() {
         if n == 2 {
             t.chats.release(&home);
-            t.chats.open(&home, t.chats.epoch()).unwrap();
         }
         let entry = t.chats.entry(&home).unwrap();
         let (since, turn) = (t.chats.epoch(), entry.turns.fetch_add(1, Ordering::SeqCst) + 1);

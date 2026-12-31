@@ -262,12 +262,6 @@ pub(crate) fn read_session_for(data: &Path, account: &str, folder: Option<&Path>
     parse_session_file(file, id, true)
 }
 
-/// A session file also holds the command line's name of a model (`requestedModel`, `api-request`): the `[1m]` of
-/// [`super::protocol::cli_model`] is not part of the model (S37)
-fn plain_model(name: &str) -> String {
-    name.strip_suffix("[1m]").unwrap_or(name).to_owned()
-}
-
 fn parse_session_file(file: File, id: &str, full: bool) -> Result<SavedSession, CodexError> {
     let mtime = file
         .metadata()
@@ -341,7 +335,7 @@ fn parse_session_file(file: File, id: &str, full: bool) -> Result<SavedSession, 
             "system" if full => compacted |= value["subtype"] == "compact_boundary",
             "api-request" if full => {
                 if let Some(m) = value["params"]["model"].as_str() {
-                    request_model = Some(plain_model(m));
+                    request_model = Some(super::protocol::plain_model(m).to_owned());
                 }
             }
             "user" => {
@@ -429,7 +423,7 @@ fn parse_session_file(file: File, id: &str, full: bool) -> Result<SavedSession, 
                     .and_then(Value::as_str)
                     .or_else(|| obj.get("requestedModel").and_then(Value::as_str))
                 {
-                    assistant_model = Some(plain_model(m));
+                    assistant_model = Some(super::protocol::plain_model(m).to_owned());
                 }
                 for block in message.get("content").and_then(Value::as_array).into_iter().flatten() {
                     if block.get("type").and_then(Value::as_str) == Some("tool_use")

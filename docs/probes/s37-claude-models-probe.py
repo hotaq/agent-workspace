@@ -4,9 +4,9 @@
 ZERO real model requests: the S27 probe's lab (fake HOME, fake config folder, loopback-only sandbox, made-up key) with a
 fake API that records what the CLI asked for. Nothing of the real ~/.claude is read.
 
-    python3 -I docs/probes/s37-claude-models-probe.py --cli <pinned claude binary> [--only models|set_model|resume|long]
+    python3 -I docs/probes/s37-claude-models-probe.py --cli <pinned claude binary> [--only models|set_model|resume|long|limits]
 
-Prints facts only: model ids, effort and thinking fields, beta names, window numbers, event names.
+Prints facts only: model ids, effort and thinking fields, beta names, window numbers, event names, limit fields.
 """
 import argparse
 import http.server
@@ -31,7 +31,7 @@ class Api:
     """Answers every /v1/messages with one text block; `delay` holds the answer back (a reply that is still running)"""
 
     def __init__(self):
-        self.seen, self.gets, self.delay, outer = [], [], 0.0, self
+        self.seen, self.gets, self.delay, self.headers, outer = [], [], 0.0, {}, self
 
         class H(http.server.BaseHTTPRequestHandler):
             def log_message(self, *a):
@@ -59,6 +59,8 @@ class Api:
                 time.sleep(outer.delay)
                 self.send_response(200)
                 self.send_header('content-type', 'text/event-stream')
+                for k, v in outer.headers.items():
+                    self.send_header(k, v)
                 self.end_headers()
                 usage = {'input_tokens': 1000, 'output_tokens': 5, 'cache_read_input_tokens': 0, 'cache_creation_input_tokens': 0}
                 for name, data in (('message_start', {'message': {'id': 'msg_s37_%d' % len(outer.seen), 'type': 'message', 'role': 'assistant', 'model': model,
@@ -96,9 +98,9 @@ def args_for(model, session, resume=False, effort=None):
 
 
 class Chat:
-    def __init__(self, lab, model, session=None, resume=False, effort=None):
+    def __init__(self, lab, model, session=None, resume=False, effort=None, env=None):
         self.lab, self.session, self.n = lab, session or str(uuid.uuid4()), 0
-        self.cli = lab.start(args_for(model, self.session, resume, effort))
+        self.cli = lab.start(args_for(model, self.session, resume, effort), **(env or {}))
         self.init = self.control('initialize')
 
     def control(self, subtype, **fields):
@@ -219,12 +221,35 @@ def sc_long(lab):
             chat.cli.close()
 
 
+def sc_limits(lab):
+    """What the CLI says on stdout about the plan's limits and extra usage, from the API's response headers"""
+    base = {'anthropic-ratelimit-unified-reset': '1900000000', 'anthropic-ratelimit-unified-representative-claim': 'five_hour',
+            'anthropic-ratelimit-unified-5h-reset': '1900000000', 'anthropic-ratelimit-unified-5h-utilization': '0.4'}
+    cases = (('within the plan', {'anthropic-ratelimit-unified-status': 'allowed', 'anthropic-ratelimit-unified-overage-status': 'allowed'}),
+             ('the plan is used up, extra usage pays', {'anthropic-ratelimit-unified-status': 'rejected', 'anthropic-ratelimit-unified-overage-status': 'allowed'}),
+             ('within the plan, extra usage in use', {'anthropic-ratelimit-unified-status': 'allowed', 'anthropic-ratelimit-unified-overage-status': 'allowed',
+                                                      'anthropic-ratelimit-unified-overage-in-use': 'true'}))
+    signed_in = {'ANTHROPIC_API_KEY': None, 'CLAUDE_CODE_OAUTH_TOKEN': 'sk-ant-oat01-S37FAKETOKEN0000000000000000000000'}
+    for sign_in, env in (('claude.ai sign-in (made-up token)', signed_in), ('API key (made-up)', {})):
+        for name, headers in cases:
+            lab.api.headers = dict(base, **headers)
+            chat = Chat(lab, 'claude-sonnet-5-6[1m]', effort='low', env=env)
+            start = len(chat.cli.events)
+            chat.turn()
+            events = chat.cli.events[start:]
+            result = next((e for e in events if s27.is_result(e)), {})
+            s27.show('%s / %s' % (sign_in, name), {
+                'rate_limit_event': [e.get('rate_limit_info') for e in events if e.get('type') == 'rate_limit_event'],
+                'result': (result.get('subtype'), result.get('is_error'), sorted((result.get('usage') or {}).keys()))})
+            chat.cli.close()
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('--cli', required=True)
     p.add_argument('--only')
     a = p.parse_args()
-    for name, scenario in (('models', sc_models), ('set_model', sc_set_model), ('resume', sc_resume), ('long', sc_long)):
+    for name, scenario in (('models', sc_models), ('set_model', sc_set_model), ('resume', sc_resume), ('long', sc_long), ('limits', sc_limits)):
         if a.only and a.only != name:
             continue
         print('\n######## ' + name)

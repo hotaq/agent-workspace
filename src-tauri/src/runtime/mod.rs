@@ -1300,6 +1300,7 @@ fn spawn_text_with_cache(
             .env("CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS", "1")
             .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
             .env("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1") // S26 Q5: with `autoMemoryEnabled: false`, the CLI never keeps its own memory
+            .env("CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK", "1") // S37: a refused message never goes to another model by itself
             .current_dir(&cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

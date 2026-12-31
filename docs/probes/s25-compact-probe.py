@@ -30,8 +30,12 @@ import uuid
 CORE_ENV = ('HOME', 'USER', 'LOGNAME', 'PATH', 'SHELL', 'TMPDIR', 'LANG', 'LC_ALL', 'LC_CTYPE')
 SETTINGS = json.dumps({
     'autoMemoryEnabled': False, 'cleanupPeriodDays': 36500, 'disableClaudeAiConnectors': True,
-    'syncClaudeAiPlugins': False, 'syncClaudeAiSkills': False,
-    'enabledPlugins': {'cc-plugin-agents-md@builtin': False, 'cc-plugin-plugin-authoring@builtin': False},
+    'syncClaudeAiPlugins': False, 'syncClaudeAiSkills': False, 'switchModelsOnFlag': False,
+    'enabledPlugins': {'cc-plugin-agents-md@builtin': False, 'cc-plugin-plugin-authoring@builtin': False,
+                       'cc-plugin-privacy@builtin': False,
+                       'cc-plugin-flag-gate@builtin': False,
+                       'cc-plugin-flag@builtin': False,
+                       'cc-plugin-verbs@builtin': False},
 })
 MODEL_CALLS_ALLOWED = 2  # hard counter: the turn and the /compact line, nothing else
 

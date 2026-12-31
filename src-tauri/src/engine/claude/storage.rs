@@ -702,6 +702,37 @@ pub(crate) fn delete_session_for(data: &Path, account: &str, folder: Option<&Pat
             return Err(CodexError::Unsafe("could not delete Claude session file"));
         }
     }
+    // S37: CLI 2.1.358 also keeps a folder of the session's name (after a compaction)
+    if let Some(session) = open_subdir(&proj_dir, id, None)? {
+        empty_dir(&session)?;
+        remove_entry(&proj_dir, id, libc::AT_REMOVEDIR)?;
+    }
+    Ok(())
+}
+
+/// Removes everything in `dir`, through its descriptor: a symlink is removed itself, never followed
+fn empty_dir(dir: &File) -> Result<(), CodexError> {
+    for name in matching_entries(dir, "")? {
+        if name == "." || name == ".." {
+            continue;
+        }
+        // not a directory (a file, a symlink): removed as it is
+        if remove_entry(dir, &name, 0).is_err() {
+            let Some(sub) = open_subdir(dir, &name, None)? else { continue };
+            empty_dir(&sub)?;
+            remove_entry(dir, &name, libc::AT_REMOVEDIR)?;
+        }
+    }
+    Ok(())
+}
+
+fn remove_entry(dir: &File, name: &str, flag: libc::c_int) -> Result<(), CodexError> {
+    let c_name = CString::new(name).map_err(|_| CodexError::Unsafe("invalid session file name"))?;
+    // SAFETY: dir is a valid directory fd and c_name is NUL-terminated.
+    let rc = unsafe { libc::unlinkat(dir.as_raw_fd(), c_name.as_ptr(), flag) };
+    if rc != 0 && io::Error::last_os_error().raw_os_error() != Some(libc::ENOENT) {
+        return Err(CodexError::Unsafe("could not delete Claude session file"));
+    }
     Ok(())
 }
 
@@ -1150,10 +1181,23 @@ mod tests {
         write_private(&p1, "a");
         write_private(&p1_sidecar, "b");
         write_private(&p2, "c");
+        // S37: the folder CLI 2.1.358 keeps beside the file, with a link that points out of it
+        let folder = p1.with_extension("");
+        let calls = folder.join("subagents/model-calls");
+        fs::create_dir_all(&calls).unwrap();
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+        write_private(&calls.join("calls.jsonl.record"), "d");
+        let outside = root.join("outside");
+        fs::create_dir(&outside).unwrap();
+        write_private(&outside.join("kept"), "e");
+        std::os::unix::fs::symlink(&outside, folder.join("to-dir")).unwrap();
+        std::os::unix::fs::symlink(outside.join("kept"), calls.join("to-file")).unwrap();
 
         delete_session(&root, "default", id1).unwrap();
         assert!(!p1.exists());
         assert!(!p1_sidecar.exists());
+        assert!(!folder.exists());
+        assert!(outside.join("kept").exists());
         assert!(p2.exists());
 
         // Missing file does not error

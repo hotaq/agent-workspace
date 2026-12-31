@@ -431,28 +431,29 @@ impl Chats {
         self.last_claude_effort.lock().unwrap().clone().filter(|level| protocol::is_allowed_effort(model, level))
     }
 
-    /// S23: picks the Thinking level of the Claude chat `entry`. The model is the session's own (a started chat keeps its
-    /// model) and the level one of that model's ([`protocol::is_allowed_effort`]); anything else is `bad_model` and changes
-    /// nothing. Allowed while a reply runs: it applies from the next message. It is also the level a new Claude chat starts with.
+    /// S23/S37: picks the model and Thinking level of the Claude chat `entry`'s next messages. The model is one of
+    /// [`protocol::MODELS`] and the level one of that model's ([`protocol::is_allowed_effort`]); anything else is `bad_model`
+    /// and changes nothing. Allowed while a reply runs: it applies from the next message. The level is also the one a new
+    /// Claude chat starts with.
     pub(super) fn set_claude_pick(&self, entry: &Entry, model: &str, effort: Option<&str>) -> Result<Pick, ErrorPayload> {
         let bad = || error("bad_model", "That Claude model or thinking level is not available");
         let session = entry.claude.as_ref().ok_or_else(bad)?;
         let level = effort.ok_or_else(bad)?;
-        if session.model() != model {
+        if !protocol::is_allowed_effort(model, level) {
             return Err(bad());
         }
+        session.set_model(model).map_err(|_| bad())?;
         session.set_effort(level).map_err(|_| bad())?;
         *self.last_claude_effort.lock().unwrap() = Some(level.to_owned());
         Ok(Pick { model: model.to_owned(), effort: Some(level.to_owned()) })
     }
 
-    /// S23: `chat_model` of a Claude chat: its pick (none until a level is picked or a new chat took the last one) and the
-    /// model it runs on, which is the session's own and never changes
+    /// S23/S37: `chat_model` of a Claude chat: its pick (none until a level is picked or a new chat took the last one) and
+    /// the model its last message went out with (the screen keeps that one's row until a message goes out on another)
     pub(super) fn claude_chat_model(&self, entry: &Entry) -> Result<ChatModel, ErrorPayload> {
         let session = entry.claude.as_ref().ok_or_else(|| error("bad_model", "That Claude model or thinking level is not available"))?;
-        let model = session.model().to_owned();
-        let pick = session.effort().map(|level| Pick { model: model.clone(), effort: Some(level) });
-        Ok(ChatModel { pick, in_use: Some(InUse { model, effort: None }), bot: None })
+        let pick = session.effort().map(|level| Pick { model: session.model(), effort: Some(level) });
+        Ok(ChatModel { pick, in_use: Some(InUse { model: session.sent_model(), effort: None }), bot: None })
     }
 
     pub(super) fn new_claude_chat(&self, since: u64, model: Option<&str>) -> Result<NewChat, ErrorPayload> {
@@ -947,7 +948,7 @@ impl Chats {
 
     /// S18 L0b: a finished turn goes into the chat's transcript, after the screen has the answer (best effort)
     pub(super) fn keep_claude_turn(&self, chat: &str, entry: &Entry, user: &str, answer: &Answer) {
-        self.record_turn(chat, EngineId::Claude, entry.claude.as_ref().map(|s| s.model()), user, &answer.text);
+        self.record_turn(chat, EngineId::Claude, entry.claude.as_ref().map(|s| s.sent_model()).as_deref(), user, &answer.text);
     }
 
     /// What must hold before a Claude process of `chat`'s session starts (a reply's and a compaction's alike)
@@ -959,7 +960,7 @@ impl Chats {
             return Err(CodexError::NotSignedIn);
         }
         if resume {
-            if !codex::valid_id(session.id()) || !protocol::is_allowed_model(session.model()) {
+            if !codex::valid_id(session.id()) || !protocol::is_allowed_model(&session.model()) {
                 return Err(CodexError::NotOurs);
             }
             let owned = self

@@ -4488,7 +4488,7 @@ fn s33_a_claude_bot_starts_its_chat_with_its_engine_level_and_instructions() {
     chats.refresh_empty(); // as `chat_send` does before the first message
     let entry = chats.entry(&chat).unwrap();
     let claude = entry.claude.as_ref().expect("a Claude chat");
-    assert_eq!((claude.model(), claude.effort().as_deref()), ("claude-sonnet-5-6", Some("high")));
+    assert_eq!((claude.model().as_str(), claude.effort().as_deref()), ("claude-sonnet-5-6", Some("high")));
     assert_eq!(claude.instructions(), Some(format!("{INSTRUCTIONS_HEADER}\n\nalways end with HERON")));
     let owned = t.call("chat_new", json!({ "bot": a, "model": "claude-sonnet-5-5" })).unwrap()["chat"].as_str().unwrap().to_owned();
     assert_eq!(chats.entry(&owned).unwrap().claude.as_ref().unwrap().effort(), None, "the owner's model drops the bot's level");

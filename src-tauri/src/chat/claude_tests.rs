@@ -64,7 +64,7 @@ impl SpawnLog {
                 .arg("saved-session")
                 .env("FAKE_CWD", &cwd)
                 .env("FAKE_SESSION_ID", id)
-                .env("FAKE_MODEL", model)
+                .env("FAKE_MODEL", crate::engine::claude::protocol::cli_model(model))
                 .env("FAKE_SESSION_FILE", &session_file)
                 .env("FAKE_RESUME", if resume { "1" } else { "0" })
                 .stdin(Stdio::piped())
@@ -1264,6 +1264,62 @@ fn failed_model_swap_keeps_the_empty_claude_chat_as_it_was() {
     assert_eq!(send_claude_sync(&chats, &old.chat, "still here").unwrap().text, "new:still here");
     assert_eq!(chats.entry(&old.chat).unwrap().turns.load(Ordering::SeqCst), 1);
     chats.close();
+}
+
+/// S37: `chat_model`'s model pair of a Claude chat: what the next message goes to, and what the last one went out with
+fn models_of(chats: &Chats, chat: &str) -> (String, String) {
+    let got = chats.claude_chat_model(&chats.entry(chat).unwrap()).unwrap();
+    let sent = got.in_use.unwrap().model;
+    (got.pick.map_or_else(|| sent.clone(), |p| p.model), sent)
+}
+
+fn pair(picked: &str, sent: &str) -> (String, String) {
+    (picked.to_owned(), sent.to_owned())
+}
+
+#[test]
+fn s37_a_claude_chat_changes_model_from_its_next_message_and_keeps_it_after_a_restart() {
+    let (data, log, chats, _ctl) = effort_setup("s37-switch");
+    let _clean = DirCleanup(data.clone());
+    let chat = chats.new_claude_chat(chats.epoch(), Some("claude-opus-5-5")).unwrap().chat;
+    send_claude_sync(&chats, &chat, "one").unwrap();
+    pick(&chats, &chat, "claude-opus-5-6", Some("high")).unwrap();
+    assert_eq!((log.count(), models_of(&chats, &chat)), (1, pair("claude-opus-5-6", "claude-opus-5-5")), "a pick starts nothing");
+    assert_eq!(send_claude_sync(&chats, &chat, "two").unwrap().text, "resumed:two");
+    assert_eq!(log.last(), Some((chat.clone(), "claude-opus-5-6".to_owned(), true)));
+    assert_eq!(models_of(&chats, &chat), pair("claude-opus-5-6", "claude-opus-5-6"));
+    assert_eq!(chats.claude_live_processes(), 1, "the old model's process is gone");
+    send_claude_sync(&chats, &chat, "three").unwrap();
+    assert_eq!(log.count(), 2, "the same model keeps its process");
+    chats.close();
+
+    let again = make_chats("/nonexistent-codex", &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
+    let opened = again.open_claude(&chat, again.epoch(), |_| {}).unwrap();
+    assert_eq!(opened.model.as_deref(), Some("claude-opus-5-6"));
+    send_claude_sync(&again, &chat, "four").unwrap();
+    assert_eq!(log.last(), Some((chat.clone(), "claude-opus-5-6".to_owned(), true)));
+}
+
+#[test]
+fn s37_a_new_model_that_cannot_start_leaves_the_chat_on_the_old_one_and_a_failed_turn_keeps_the_old_row() {
+    let (data, log, chats, _ctl) = effort_setup("s37-fail");
+    let _clean = DirCleanup(data.clone());
+    let chat = chats.new_claude_chat(chats.epoch(), Some("claude-opus-5-5")).unwrap().chat;
+    send_claude_sync(&chats, &chat, "one").unwrap();
+
+    pick(&chats, &chat, "claude-fable-5-2", Some("high")).unwrap();
+    *log.fail_spawn.lock().unwrap() = true;
+    send_claude_sync(&chats, &chat, "two").unwrap_err();
+    assert_eq!(models_of(&chats, &chat), pair("claude-opus-5-5", "claude-opus-5-5"));
+    *log.fail_spawn.lock().unwrap() = false;
+
+    // the new process starts and takes the message, then the turn fails: the new model stands, the old row stays
+    pick(&chats, &chat, "claude-fable-5-2", Some("high")).unwrap();
+    let fail = data.join("fail");
+    std::fs::write(&fail, "").unwrap();
+    *log.fail_file.lock().unwrap() = Some(fail);
+    send_claude_sync(&chats, &chat, "three").unwrap_err();
+    assert_eq!(models_of(&chats, &chat), pair("claude-fable-5-2", "claude-opus-5-5"));
 }
 
 /// Security round 2 of the Codex swap, for a Claude target: a send while the new Claude chat is being made is busy and
@@ -3711,8 +3767,8 @@ fn a_bad_pick_is_bad_model_changes_nothing_and_sends_nothing() {
         ("claude-haiku-5-5", Some("high ")),
         ("claude-haiku-5-5", Some("--effort max")),
         ("claude-haiku-5-5", Some("{\"x\":1}")),
-        ("claude-opus-5-5", Some("low")),           // another listed model: a started chat keeps its own
-        ("claude-sonnet-5-5", Some("low")),
+        ("claude-other-9", Some("low")),            // a model the app does not know
+        ("claude-sonnet-5-6[1m]", Some("low")),     // the CLI's name for it is not a pick
         ("gpt-5", Some("low")),                     // a Codex model
         ("", Some("low")),
         ("model-a", Some("low")),
@@ -3902,8 +3958,8 @@ fn a_folder_chat_takes_a_pick_and_its_gate_still_refuses_every_request_after_eac
     let state = t.chats.claude_chat_model(&entry).unwrap();
     assert!(state.pick.is_none());
     assert_eq!(state.in_use.unwrap().model, "claude-haiku-5-5");
-    // a pick of another model, or a level it has not, is refused in a folder chat as in a text chat
-    assert_eq!(t.chats.set_claude_pick(&entry, "claude-opus-5-5", Some("low")).unwrap_err().kind, "bad_model");
+    // a pick of an unknown model, or a level it has not, is refused in a folder chat as in a text chat
+    assert_eq!(t.chats.set_claude_pick(&entry, "claude-other-9", Some("low")).unwrap_err().kind, "bad_model");
     assert_eq!(t.chats.set_claude_pick(&entry, "claude-haiku-5-5", Some("banana")).unwrap_err().kind, "bad_model");
     assert!(!ctl.exists(), "nothing was written by a pick, good or bad");
 
@@ -3985,8 +4041,8 @@ fn the_commands_route_a_claude_chat_to_its_own_pick_and_list() {
     let picked = t.call("chat_model_set", json!({ "chat": chat, "model": "claude-sonnet-5-5", "effort": "xhigh" })).unwrap();
     assert_eq!(picked, json!({ "model": "claude-sonnet-5-5", "effort": "xhigh" }));
     assert_eq!(t.call("chat_model", json!({ "chat": chat })).unwrap()["pick"], picked);
-    // refused: another model, no level, a level that is not one; each with the same error kind and nothing changed
-    for (model, effort) in [("claude-opus-5-5", json!("low")), ("claude-sonnet-5-5", Value::Null), ("claude-sonnet-5-5", json!("banana")), ("gpt-5", json!("low"))] {
+    // refused: an unknown model, no level, a level that is not one; each with the same error kind and nothing changed
+    for (model, effort) in [("claude-other-9", json!("low")), ("claude-sonnet-5-5", Value::Null), ("claude-sonnet-5-5", json!("banana")), ("gpt-5", json!("low"))] {
         let err = t.call("chat_model_set", json!({ "chat": chat, "model": model, "effort": effort })).unwrap_err();
         assert_eq!(err["kind"], "bad_model", "{model} {effort}");
         assert_eq!(err["chat"], json!(chat));

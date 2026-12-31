@@ -69,7 +69,11 @@ export const R = {
     },
     unreadable: (bot: string) => `Thoth can’t read ${bot}’s rules. New chats start without them until this is fixed.`,
     tryAgain: "Try again",
-    /** Takes the place of BS.defaultLead when the section is switched on (PR 5) */
+    /** under `unreadable`, when the refused file is rules.json (owner's choice A, 2026-12-29) */
+    stuck: "Still not working? Move rules.json to your Desktop and try again. All bots then have no rules. The file keeps the old ones.",
+    show: "Show in Finder",
+    // not in the approved pictures: proposed words, for UX/UI and the owner
+    noFinder: "Finder didn’t open. Click Show in Finder again.",
     defaultLead: "Default is the bot Thoth starts with. You can change its rules and its place in the list.",
   },
 };

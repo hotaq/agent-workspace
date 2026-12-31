@@ -43,6 +43,13 @@ async fn rules_work<T: Send + 'static>(state: State<'_, Arc<Chats>>, f: impl FnO
     work(move || f(&bots).map_err(|e| crate::bots::payload(&e))).await
 }
 
+/// S36: shows `bots/rules.json` in Finder, for a file that can't be read. Nothing from the page goes in, no path goes back,
+/// and nothing is opened; the page has no opener permission for this.
+#[tauri::command]
+pub async fn rule_reveal(state: State<'_, Arc<Chats>>) -> Result<(), ErrorPayload> {
+    rules_work(state, |b| tauri_plugin_opener::reveal_item_in_dir(b.rules_shown()).map_err(|_| crate::bots::BotsError::Rule("rule_not_shown", "Finder could not show the rules file"))).await
+}
+
 /// S36: the rules of `bot` (`default` too), oldest first
 #[tauri::command]
 pub async fn rule_list(state: State<'_, Arc<Chats>>, bot: String) -> Result<Vec<Rule>, ErrorPayload> {

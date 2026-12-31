@@ -5,6 +5,7 @@ import { describe, expect, test } from "vitest";
 import { MAX_PANES } from "./Chats.tsx";
 import { B } from "../copy/bots.ts";
 import { BS } from "../copy/botsettings.ts";
+import { R } from "../copy/rules.ts";
 import { click, dom, fakeHub, key, mountShell, NO_FOLDERS, row, typeIn, useHarness } from "../lib/test/chat-harness.tsx";
 import type { BotInfo, BotListing } from "../features/bots/listing.ts";
 import { effectiveLevel } from "../features/notes/level.ts";
@@ -205,7 +206,7 @@ describe("Bot settings (S33 PR 8c)", () => {
 
   test("Default: no fields and no delete", async () => {
     const w = await open("default");
-    expect(w.page()!.textContent).toContain(BS.defaultLead);
+    expect(w.page()!.textContent).toContain(R.settings.defaultLead);
     expect(w.$("[data-field]")).toBeNull();
     expect(w.button(BS.deleteOpen)).toBeUndefined();
   });

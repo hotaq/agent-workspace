@@ -17,8 +17,8 @@ const WHY: Record<string, Why> = { rule_long: "tooLong", rule_full: "full", rule
 const kindOf = (e: unknown) => (e as ErrorPayload | undefined)?.kind ?? "";
 
 /** The line of a `rule_add` call Rust refused before any card (the activity row). `null`: nothing to tell the owner */
-export function refusedView(error: string): RuleLineView | null {
-  if (error === "rule_same") return { kind: "already", text: "" }; // the row carries no rule text
+export function refusedView(error: string, text = ""): RuleLineView | null {
+  if (error === "rule_same") return { kind: "already", text }; // a row that names no rule shows the words alone
   const why: Why | undefined = error === "rule_outside" ? "outside" : error === "rule_changed" ? "stale" : WHY[error];
   return why ? { kind: "problem", why } : null;
 }

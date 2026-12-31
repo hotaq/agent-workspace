@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, test } from "vitest";
 import { ChatPane as App } from "../../app/ChatPane.tsx";
-import { type Api } from "../chat/chat.ts";
+import { type Api, RULES_UNREAD } from "../chat/chat.ts";
 import { ACTIVITY } from "../folder/folder.ts";
 import { SUGGESTION, type Suggestion } from "../memory/SuggestCard.tsx";
 
@@ -264,6 +264,23 @@ test("a save that finishes after Stop still shows its line, and the status says 
   await tauri.resolve("rule_card_accept", { id: "r1", text: "one" });
   expect(lines()).toEqual(["Rule added“one”Undo"]);
   expect($("header .status")!.textContent).toContain("Rule added “one”");
+});
+
+test("a rule that is one already is quoted when the row carries it", async () => {
+  await mount("Coder");
+  await activity("m1", { tool: "rule_add", error: "rule_same", text: "one" });
+  await answer();
+  expect(lines()).toEqual(["Already a rule“one”"]);
+});
+
+test("a chat told nothing of its rules says so once, under the running turn, and opens the rules", async () => {
+  await mount("Coder");
+  await tauri.emit(RULES_UNREAD, { chat: "a" });
+  await tauri.emit(RULES_UNREAD, { chat: "a" });
+  await answer();
+  expect(lines()).toEqual(["This chat started without Coder’s rules. Thoth can’t read them.Open rules"]);
+  await click("Open rules");
+  expect(opened).toBe(1);
 });
 
 test("a rule_add Rust refused shows its rule line, never a memory line or Rust's words", async () => {

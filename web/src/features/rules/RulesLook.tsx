@@ -9,7 +9,7 @@ import "./rules.css";
 export const RULES_MAX = 20;
 export const RULE_CHARS = 200;
 /** How many characters are too many; counted by code point, like the memory card */
-export const tooMany = (text: string) => Math.max(0, [...text].length - RULE_CHARS);
+export const tooMany = (text: string) => Math.max(0, [...text.trim()].length - RULE_CHARS); // Rust trims, then counts
 
 /** The one-line field that grows with its text. `note`: the id of the line that says what is wrong with it */
 function RuleField({ text, note, onText }: { text: string; note?: string; onText?: (text: string) => void }) {
@@ -86,29 +86,51 @@ export function RuleLine({ line, bot, onAct, onText, host, busy, error }: { line
   );
 }
 
-/** `gone`: just deleted, its row holds the Undo */
-export type RuleRow = { id: string; text: string; gone?: boolean };
+/** `gone`: just deleted, its row holds the Undo. `error`: why that Undo saved nothing */
+export type RuleRow = { id: string; text: string; gone?: boolean; error?: string };
 /** The open field: over the row `id`, or a new rule (`id: null`). `error`: why this text was refused
- *  (R.settings.refused). It keeps Save off like a text that is too long, so the caller keeps `text` and clears `error` on the next change */
-export type RulePanel = { id: string | null; text: string; error?: string };
+ *  (R.settings.refused). It keeps Save off like a text that is too long, so the caller keeps `text` and clears `error` on the next change.
+ *  `failed`: the write itself failed, so Save stays on. `held`: another row or leaving was refused while this is unsaved */
+export type RulePanel = { id: string | null; text: string; error?: string; failed?: string; held?: string };
 
 /** The Rules section, under Instructions (Default: under its Role). `rows: null`: the rules can't be read, so nothing here can write over them */
-export function RulesSection({ bot, rows, panel, onAdd, onEdit, onUndo, onText, onDelete, onCancel, onSave, onRetry }: {
+export function RulesSection({ bot, rows, busy, panel, onAdd, onEdit, onUndo, onText, onDelete, onCancel, onSave, onRetry, onShow, noFinder }: {
   bot: string; rows: RuleRow[] | null; panel?: RulePanel;
+  /** a read or write is in flight: Try again waits */
+  busy?: boolean;
   onAdd: () => void; onEdit: (id: string) => void; onUndo: (id: string) => void; onText?: (text: string) => void;
   onDelete: () => void; onCancel: () => void; onSave: () => void; onRetry: () => void;
+  /** only when the refused file is `rules.json`; `noFinder`: the last press showed nothing */
+  onShow?: () => void; noFinder?: boolean;
 }) {
   const id = useId();
   const S = R.settings;
   const title = <h3 id={`${id}t`}>{S.title}</h3>;
-  if (!rows) return <>{title}<p className="rule-err" role="alert">{S.unreadable(bot)}</p><button type="button" className="act quiet" onClick={onRetry}>{S.tryAgain}</button></>;
+  if (!rows) return (
+    <>
+      {title}
+      <p className="rule-err" role="alert">{S.unreadable(bot)}</p>
+      {onShow && <p className="why rule-stuck">{S.stuck}</p>}
+      <div className="rule-bar">
+        <button type="button" className="act quiet" data-retry aria-disabled={busy || undefined} onClick={onRetry}>{S.tryAgain}</button>
+        {onShow && <button type="button" className="act quiet" onClick={onShow}>{S.show}</button>}
+      </div>
+      {noFinder && <p className="rule-err" role="alert">{S.noFinder}</p>}
+    </>
+  );
 
   const over = panel ? tooMany(panel.text) : 0;
   const error = over ? S.tooLong(over) : panel?.error;
+  const said = panel?.held ?? error;
   const box = panel && (
-    <div className="mem-panel" role="group" aria-label={R.field}>
+    <div className="mem-panel" role="group" aria-label={R.field} onKeyDown={(e) => {
+      if (e.key !== "Escape" || e.nativeEvent.isComposing) return;
+      e.preventDefault(); // Esc closes the field, not the page
+      e.stopPropagation();
+      onCancel();
+    }}>
       <RuleField text={panel.text} note={error ? `${id}e` : undefined} onText={onText} />
-      {error && <p className="rule-err" id={`${id}e`} role="status">{error}</p>}
+      {said ? <p key={panel.held ? "held" : "why"} className="rule-err" id={`${id}e`} role={panel.held ? "alert" : "status"}>{said}</p> : panel.failed && <p className="rule-err" role="alert">{panel.failed}</p>}
       <div className="bar">
         {panel.id !== null && <button type="button" className="act quiet flat" onClick={onDelete}>{S.delete}</button>}
         <button type="button" className="act quiet" onClick={onCancel}>{R.cancel}</button>
@@ -125,16 +147,16 @@ export function RulesSection({ bot, rows, panel, onAdd, onEdit, onUndo, onText, 
         <ul className="mem-list" aria-labelledby={`${id}t`}>
           {rows.map((r) => (
             <li key={r.id}>
-              {r.gone ? <div className="mem-gone"><span role="status">{S.deleted}</span><button type="button" className="mini" onClick={() => onUndo(r.id)}>{R.undo}</button></div>
+              {r.gone ? <div className="mem-gone"><span role="status">{S.deleted}</span>{r.error && <span className="rule-err" role="alert">{r.error}</span>}<button type="button" className="mini" data-undo={r.id} onClick={() => onUndo(r.id)}>{R.undo}</button></div>
                 : panel?.id === r.id ? box
-                : <button type="button" className="mem-row" onClick={() => onEdit(r.id)}><span className="txt">{r.text}</span></button>}
+                : <button type="button" className="mem-row" data-row={r.id} onClick={() => onEdit(r.id)}><span className="txt">{r.text}</span></button>}
             </li>
           ))}
         </ul>
       )}
       {panel?.id === null ? box : full ? (
-        <div className="rule-full"><button type="button" className="act quiet" aria-disabled="true" aria-describedby={`${id}f`}>{R.add}</button><p className="why" id={`${id}f`}>{S.full}</p></div>
-      ) : <button type="button" className="act quiet add" onClick={onAdd}>{R.add}</button>}
+        <div className="rule-full"><button type="button" className="act quiet" data-add aria-disabled="true" aria-describedby={`${id}f`}>{R.add}</button><p className="why" id={`${id}f`}>{S.full}</p></div>
+      ) : <button type="button" className="act quiet add" data-add onClick={onAdd}>{R.add}</button>}
       {rows.length > 0 && <p className="why rule-when">{S.when}</p>}
     </>
   );

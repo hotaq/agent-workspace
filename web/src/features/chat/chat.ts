@@ -17,6 +17,8 @@ export type Answer = { turn: number; text: string; parts?: string[] };
  *  S19: `compact` is where Codex compacted the context (live only, never saved) */
 export type Seg = { kind: "answer"; item: string; text: string } | { kind: "steer"; key: number; text: string; pending: boolean; after?: number } | { kind: "compact"; key: number; text: "" };
 export const COMPACTED = "chat://compacted";
+/** S36: the chat was told nothing of its bot's rules, as they can't be read; `{ chat }` */
+export const RULES_UNREAD = "chat://rules-unread";
 
 /** S29: the answer part being streamed ends here (a row or a line came): the text that follows starts a new part, below it */
 export function endPart(segs: Seg[]): Seg[] {

@@ -14,7 +14,6 @@ const reasons: Record<string, string> = {
 export const BS = {
   close: "Close",
   lead: "Changes save as you go. New chats start with them.",
-  defaultLead: "Default is the bot Thoth starts with. You can change only its place in the list.",
   identity: "Identity",
   inList: "In the list",
   folder: "Folder",

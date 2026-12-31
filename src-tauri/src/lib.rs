@@ -126,6 +126,7 @@ fn with_commands<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
             chat::memory_suggestion_save,
             chat::memory_suggestion_dismiss,
             chat::rule_list,
+            chat::rule_reveal,
             chat::rule_create,
             chat::rule_update,
             chat::rule_delete,

@@ -5,8 +5,8 @@
 use super::*;
 use std::sync::atomic::Ordering;
 
-/// The one build switch of S36: off until the settings page has the rules (PR 5). Off, no chat is told one.
-pub(super) const RULES_ON: bool = false;
+/// The one build switch of S36, on since the settings page has the rules. Off, no chat is told one.
+pub(super) const RULES_ON: bool = true;
 pub const MAX_RULES: usize = 20;
 pub const RULE_CHARS: usize = 200;
 
@@ -127,6 +127,13 @@ impl Bots {
     #[cfg(test)]
     pub(crate) fn turn_rules_on(&self) {
         self.rules_on.store(true, Ordering::SeqCst);
+    }
+
+    /// What Finder is asked to show when the file is refused. A link there is not followed: its folder is shown, as moving
+    /// what it points at would leave the link, and the refusal, in place.
+    pub(crate) fn rules_shown(&self) -> std::path::PathBuf {
+        let file = self.dir.join("rules.json");
+        if std::fs::symlink_metadata(&file).is_ok_and(|m| m.is_symlink()) { self.dir.clone() } else { file }
     }
 
     /// The rules of `bot` (`default` too), oldest first; an error while the file is refused

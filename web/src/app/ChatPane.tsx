@@ -4,7 +4,7 @@
 import { Fragment, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { T } from "../copy/strings.ts";
 import { DRAG, NO_DRAG } from "./titlebar.ts";
-import { type Answer, type Api, type ErrorPayload, type PiecePayload, type BoxState, type QueuePart, type Seg, type HistoryTurn, type Opened, type DefaultFolder, type FolderSkipped, type SwitchOptions, type Switched, type Handoff, type SteerModes, STEER_DEFAULT, steerModes, NOT_SAVED, RESTARTED, MAX_TEXT_BYTES, QUEUE_SEQ, edited, emptyBox, putBack, queueLines, addPiece, answerParts, answerText, applyParts, endPart, joinBack, PIECE, COMPACTED, byteLength, errorCopy, restartingText, startingText, waitingText, STOPPING_HINT, STOPPING_LONG_MS, stoppingLongText } from "../features/chat/chat.ts";
+import { type Answer, type Api, type ErrorPayload, type PiecePayload, type BoxState, type QueuePart, type Seg, type HistoryTurn, type Opened, type DefaultFolder, type FolderSkipped, type SwitchOptions, type Switched, type Handoff, type SteerModes, STEER_DEFAULT, steerModes, NOT_SAVED, RESTARTED, MAX_TEXT_BYTES, QUEUE_SEQ, edited, emptyBox, putBack, queueLines, addPiece, answerParts, answerText, applyParts, endPart, joinBack, PIECE, COMPACTED, RULES_UNREAD, byteLength, errorCopy, restartingText, startingText, waitingText, STOPPING_HINT, STOPPING_LONG_MS, stoppingLongText } from "../features/chat/chat.ts";
 import { ClaudeEmpty, ClosedCard, SignInCard, type SignInPhase } from "../features/claude/ClaudeLook.tsx";
 import { Mark } from "../ui/Brand.tsx";
 import { EngineIcon, ErrGlyph } from "../ui/icons.tsx";
@@ -29,6 +29,7 @@ import { R } from "../copy/rules.ts";
 import { MemoryLine, type UndoResult } from "../features/memory/MemoryLine.tsx";
 import { FolderChip, type FolderPick } from "../features/folder/FolderChip.tsx";
 import { McpChip, useMcpServers } from "../features/folder/McpChip.tsx";
+import { RuleLine } from "../features/rules/RulesLook.tsx";
 
 export type Phase = "starting" | "start_error" | "ready" | "working";
 /** `unsaved`: a saved turn opened again that has no answer (stopped, failed, or Codex stopped) */
@@ -46,6 +47,8 @@ export type Turn = {
   /** The error's action was used (it shows once) */
   used?: boolean;
   sentAt: number;
+  /** S36: this chat was told nothing of its bot's rules: the line under this turn says so */
+  unruled?: boolean;
   /** S29: when it ended (done, stopped or failed), for the fold line's time */
   doneAt?: number;
   /** Codex was started again just before this turn (S8: it still remembers the chat) */
@@ -1158,6 +1161,8 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
     on<Suggestion>(SUGGESTION, (p) => latest.current.onSuggestion(p)); // S11
     on<unknown>(CONTEXT, (p) => latest.current.onContext(p)); // S13: as Codex reports it during a turn
     on<unknown>(COMPACTED, (p) => latest.current.onCompacted(p)); // S19
+    // S36: it comes while a message or a Compact runs, so it belongs under the last turn (live only, like the compact line)
+    on(RULES_UNREAD, () => setTurns((ts) => ts.map((t, i) => (i === ts.length - 1 ? { ...t, unruled: true } : t))));
     const keep = boxState;
     const onHide = () => {
       closing.current = true;
@@ -2001,6 +2006,7 @@ const TurnView = memo(function TurnView({ turn: t, claude = false, latest, now, 
           {lead}
           {body}
           {/* S11: after the reply, the lines of answered suggestions, then the one that waits (one at a time in the chat) */}
+          {t.unruled && <RuleLine line={{ kind: "problem", why: "startedWithout" }} bot={botName} onAct={() => onOpenRules?.()} />}
           {sugLines.map(lineOf)}
           {askLine}
           {sug?.rule && <RuleCard key={sug.suggestionId} s={sug} bot={botName} focus={sugFocus} onSave={(cmd, text) => onSaveRule!(sug, cmd, text)} onEnd={(how, done) => onEndSuggestion?.(sug, how, undefined, done)} />}

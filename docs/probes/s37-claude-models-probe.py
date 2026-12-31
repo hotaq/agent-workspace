@@ -191,7 +191,7 @@ def sc_resume(lab):
 
 
 def sc_kill(lab):
-    """I179: the app SIGKILLs the CLI (`process.rs` `signal`), which writes the session file through a delayed queue. Kill it
+    """The app SIGKILLs the CLI (`process.rs` `signal`), which writes the session file through a delayed queue. Kill it
     the moment `result` is read, after a full reply and after a Stop, and see what a `--resume` still has"""
     def saved(session, text):
         for root, _, files in os.walk(lab.config):

@@ -192,7 +192,7 @@ for (const width of [1200, 420]) {
     expect(ring).toBe("solid");
     await shot(page, "focus", width);
     await page.keyboard.press("ArrowRight");
-    await expect(menu(page).getByRole("menuitemradio", { name: "Claude Opus 5.6" })).toBeFocused();
+    await expect(menu(page).getByRole("menuitemradio", { name: "Claude Fable 5.2" })).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(menu(page)).toHaveCount(0);
     await expect(picker(page)).toBeFocused();

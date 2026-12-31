@@ -60,8 +60,8 @@ for (const width of [1200, 420]) {
 
     await openMenu(page);
     const rows = menu(page).locator("[role=menuitemradio]");
-    await expect(rows).toHaveCount(3);
-    for (let i = 0; i < 3; i++) await expect(rows.nth(i)).toBeDisabled();
+    await expect(rows).toHaveCount(5); // the four offered ones, and the older one this chat is on (S37)
+    for (let i = 0; i < 5; i++) await expect(rows.nth(i)).toBeDisabled();
     await expect(menu(page).locator("[role=menuitemradio][aria-checked=true]")).toHaveText("Claude Sonnet 5.5");
     await expect(menu(page).locator(".eng-note")).toHaveText("This chat stays on Claude Sonnet 5.5. Start a new chat to use another.");
     await expect(slider(page)).toBeFocused(); // no model row to land on

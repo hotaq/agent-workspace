@@ -53,8 +53,12 @@ import time
 CORE_ENV = ('USER', 'LOGNAME', 'PATH', 'SHELL', 'TMPDIR', 'LANG', 'LC_ALL', 'LC_CTYPE')  # HOME is the fake one
 SETTINGS = json.dumps({
     'autoMemoryEnabled': False, 'cleanupPeriodDays': 36500, 'disableClaudeAiConnectors': True,
-    'syncClaudeAiPlugins': False, 'syncClaudeAiSkills': False,
-    'enabledPlugins': {'cc-plugin-agents-md@builtin': False, 'cc-plugin-plugin-authoring@builtin': False},
+    'syncClaudeAiPlugins': False, 'syncClaudeAiSkills': False, 'switchModelsOnFlag': False,
+    'enabledPlugins': {'cc-plugin-agents-md@builtin': False, 'cc-plugin-plugin-authoring@builtin': False,
+                       'cc-plugin-privacy@builtin': False,
+                       'cc-plugin-flag-gate@builtin': False,
+                       'cc-plugin-flag@builtin': False,
+                       'cc-plugin-verbs@builtin': False},
 })
 WORDS = {'folder': 'FALCON', 'local': 'OSPREY', 'rules': 'KESTREL', 'agents': 'HARRIER', 'parent': 'MERLIN',
          'notes': 'PELICAN', 'owner': 'CONDOR', 'changed': 'HERON', 'late': 'ROBIN', 'import': 'SWIFT'}

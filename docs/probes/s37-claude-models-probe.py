@@ -4,7 +4,7 @@
 ZERO real model requests: the S27 probe's lab (fake HOME, fake config folder, loopback-only sandbox, made-up key) with a
 fake API that records what the CLI asked for. Nothing of the real ~/.claude is read.
 
-    python3 -I docs/probes/s37-claude-models-probe.py --cli <pinned claude binary> [--only models|set_model|resume|long|limits]
+    python3 -I docs/probes/s37-claude-models-probe.py --cli <pinned claude binary> [--only models|set_model|resume|limits]
 
 Prints facts only: model ids, effort and thinking fields, beta names, window numbers, event names, limit fields.
 """
@@ -190,37 +190,6 @@ def sc_resume(lab):
         again.cli.close()
 
 
-def sc_long(lab):
-    """The CLI's own `[1m]` suffix, the way to tell an older CLI that a model has the long window"""
-    for model in ('claude-fable-5-2', 'claude-opus-5-6', 'claude-sonnet-5-6'):
-        chat = Chat(lab, model + '[1m]', effort='low')
-        s27.show(model + '[1m]', {'turn': chat.turn(), 'context': chat.context()})
-        if model == 'claude-sonnet-5-6':
-            answer = chat.control('set_model', model='claude-opus-5-6[1m]')
-            s27.show('set_model claude-opus-5-6[1m]', {'answer': answer, 'turn': chat.turn('next'), 'context': chat.context()})
-            session = chat.session
-            chat.cli.close()
-            again = Chat(lab, 'claude-fable-5-2[1m]', session=session, resume=True, effort='low')
-            s27.show('--resume --model claude-fable-5-2[1m]', {'turn': again.turn('next'), 'context': again.context()})
-            again.cli.close()
-            saved, suffixed = set(), []
-            for root, _, files in os.walk(lab.config):
-                for f in files:
-                    if f == session + '.jsonl':
-                        for line in open(os.path.join(root, f)):
-                            v = json.loads(line)
-                            if '[1m]' in line:
-                                suffixed.append((v.get('type'), v.get('subtype'), [k for k in v if '[1m]' in json.dumps(v[k])]))
-                            if v.get('type') == 'assistant':
-                                saved.add(v['message'].get('model'))
-                            elif 'requestedModel' in v:
-                                saved.add('requestedModel=' + str(v['requestedModel']))
-            s27.show('model ids in the session file', sorted(saved))
-            s27.show('session file lines that carry [1m] (type, subtype, keys)', suffixed)
-        else:
-            chat.cli.close()
-
-
 def sc_limits(lab):
     """What the CLI says on stdout about the plan's limits and extra usage, from the API's response headers"""
     base = {'anthropic-ratelimit-unified-reset': '1900000000', 'anthropic-ratelimit-unified-representative-claim': 'five_hour',
@@ -233,7 +202,7 @@ def sc_limits(lab):
     for sign_in, env in (('claude.ai sign-in (made-up token)', signed_in), ('API key (made-up)', {})):
         for name, headers in cases:
             lab.api.headers = dict(base, **headers)
-            chat = Chat(lab, 'claude-sonnet-5-6[1m]', effort='low', env=env)
+            chat = Chat(lab, 'claude-sonnet-5-6', effort='low', env=env)
             start = len(chat.cli.events)
             chat.turn()
             events = chat.cli.events[start:]
@@ -249,7 +218,7 @@ def main():
     p.add_argument('--cli', required=True)
     p.add_argument('--only')
     a = p.parse_args()
-    for name, scenario in (('models', sc_models), ('set_model', sc_set_model), ('resume', sc_resume), ('long', sc_long), ('limits', sc_limits)):
+    for name, scenario in (('models', sc_models), ('set_model', sc_set_model), ('resume', sc_resume), ('limits', sc_limits)):
         if a.only and a.only != name:
             continue
         print('\n######## ' + name)

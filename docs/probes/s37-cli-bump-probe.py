@@ -32,7 +32,7 @@ class Api:
     """One text block per request; `used` is the input size it reports, `refuse` a safeguard category for marked messages"""
 
     def __init__(self):
-        self.seen, self.used, self.refuse, outer = [], 1000, None, self
+        self.seen, self.turns, self.used, self.refuse, outer = [], [], 1000, None, self
 
         class H(http.server.BaseHTTPRequestHandler):
             def log_message(self, *a):
@@ -50,6 +50,7 @@ class Api:
                 model = body.get('model', '?')
                 # On for the whole refused turn, so that a retry by the CLI is refused too
                 refused = outer.refuse
+                outer.turns.append([m for m in ('S37-OLD-TALK', 'S37-NEW-TALK') if m in json.dumps(body.get('messages'))])
                 outer.seen.append({'model': model, 'max_tokens': body.get('max_tokens'), 'refused': bool(refused)})
                 stop = {'stop_reason': 'refusal', 'stop_details': {'type': 'refusal', 'category': outer.refuse, 'explanation': 'x'}} if refused else {'stop_reason': 'end_turn'}
                 usage = {'input_tokens': outer.used, 'output_tokens': 5, 'cache_read_input_tokens': 0, 'cache_creation_input_tokens': 0}
@@ -164,7 +165,7 @@ def main():
     run('manual compaction', manual)
     for used in (420000, 990000):
         run('auto compaction at %d' % used, lambda lab, chat, used=used: auto(lab, chat, used))
-    for category in ('cyber', 'bio'):
+    for category in ('cyber', 'bio', 'cryptanalysis'):
         def refusal(lab, chat, category=category):
             lab.api.refuse = category
             chat.turn('refused (%s)' % category, 'S37-REFUSE')

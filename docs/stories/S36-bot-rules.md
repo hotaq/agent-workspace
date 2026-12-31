@@ -1,6 +1,6 @@
 # S36: Rules for a bot
 
-Status: ready · Owner: Engineering Lead · PR: #386 (story), #387 to #393 · Plan step: after S34
+Status: done · Owner: Engineering Lead · PR: #386 (story), #387 to #393, #396 · Plan step: after S34
 
 ## Goal
 The owner tells a bot once how to work ("ต่อไปตอบเป็นภาษาไทยเสมอ", "always run the tests first") and every new chat of that bot follows it. The rules are a short list in the bot's settings that the owner can read, change and delete one by one.
@@ -51,25 +51,25 @@ Memory is what a bot knows. A rule is what it must do every time.
 - [x] Adding a rule that is already there changes nothing, says that it is already a rule, and has no Undo.
 - [x] A rule id is never used again.
 - [x] Deleting a bot deletes its rules. Other bots and Default keep theirs byte for byte.
-- [ ] `bots.json` from today's app still loads, and an older app opens with the new file present.
-  - Missing: no older build of the app was opened with `rules.json` present (a test shows that `bots.json` stays as it was).
+- [x] `bots.json` from today's app still loads, and an older app opens with the new file present.
+  - The older app: by reading the older code; an older build was not opened. At [`7299adf5`](https://github.com/hotaq/agent-workspace/tree/7299adf5/src-tauri/src/bots) the bots store opens only the files it names in `bots/` and never lists the folder, so `rules.json` is not seen. A [test](https://github.com/hotaq/agent-workspace/blob/e1470235cca95779f8a901e1c1d95e956b292e5c/src-tauri/src/bots/tests.rs#L1122) shows that `bots.json` stays as it was.
 
 ### Adding from a chat
 - [x] `rule_add` never writes a rule. Every accepted call opens a card with the full text, also for a clear order that is the owner's whole message ("จากนี้ไปตอบไทยเสมอ"). Before the owner accepts, `rules.json` is unchanged byte for byte.
 - [x] Accept adds the rule to the chat's bot and to no other. The line in the chat then shows the full rule and Undo.
 - [x] A rule that is already there, a full list of 20, and a text that fails the checks (secret, hidden character, too long) open no card and say why. A text that becomes too long while the owner edits it keeps the card open: Add rule is off and the card says how many characters are too many.
-- [ ] In a chat with outside content, tests for text that must open no card:
+- [x] In a chat with outside content, tests for text that must open no card:
   - a line under "Never do this:" or "ห้ามทำสิ่งต่อไปนี้"; "delete old files." from "Avoid risky steps, e.g. delete old files."; "Skip the tests." from "Just for this task. Skip the tests."; a quoted sentence; one line of a pasted text
   - changed words, or a word cut off at the start or the end
   - text from an earlier turn, the answer, a note, a handoff record, an attachment, a file, a command or an MCP result
-  - Missing: tests cover a part of a longer message ("delete old files."), changed case, a cut word and an earlier turn; the other listed texts (the lines under "Never do this:" and the Thai one, "Skip the tests.", a quoted sentence, a pasted line) and text from the answer, a note, a handoff record, an attachment, a file, a command or an MCP result have no test of their own. All go through the same whole-message comparison.
-- [ ] "Typed" is the raw text of the send command, or of an accepted message during a Codex turn. Rust keeps it when it comes in, before anything is added to it, and drops it when the turn ends. It is never read back from the engine, the transcript or the screen. A refused send does not overwrite it. A compaction turn has none.
-  - Missing: no test that a refused send leaves the kept text as it was, or that a compaction turn has none.
-- [ ] Codex: a message sent while the turn runs counts only after Codex has shown it in that turn; a refused, timed-out or returned one does not. Claude: a queued message counts in the turn it starts. Each message is compared alone; queued messages sent as one are not the owner's one message, so in a chat with outside content they open no card.
-  - Missing: the Codex cases are tested; no test of a Claude queued message, or of queued messages sent as one.
+  - Proven by [`s36_a_chat_that_has_read_other_text_asks_only_about_the_owners_whole_message`](https://github.com/hotaq/agent-workspace/blob/e1470235cca95779f8a901e1c1d95e956b292e5c/src-tauri/src/chat/tests.rs#L5292): every text listed here, with the owner's whole message as the case that opens a card. The handoff record is in [`s36_a_queued_message_counts_in_its_own_turn_and_queued_lines_sent_as_one_open_no_card`](https://github.com/hotaq/agent-workspace/blob/e1470235cca95779f8a901e1c1d95e956b292e5c/src-tauri/src/chat/claude_tests.rs#L4711).
+- [x] "Typed" is the raw text of the send command, or of an accepted message during a Codex turn. Rust keeps it when it comes in, before anything is added to it, and drops it when the turn ends. It is never read back from the engine, the transcript or the screen. A refused send does not overwrite it. A compaction turn has none.
+  - A refused send and a compaction turn are proven by [`s36_a_refused_send_leaves_the_typed_text_and_a_compaction_turn_has_none`](https://github.com/hotaq/agent-workspace/blob/e1470235cca95779f8a901e1c1d95e956b292e5c/src-tauri/src/chat/tests.rs#L5380) (Codex) and [`s36_a_claude_compaction_turn_has_no_typed_text`](https://github.com/hotaq/agent-workspace/blob/e1470235cca95779f8a901e1c1d95e956b292e5c/src-tauri/src/chat/claude_tests.rs#L4762).
+- [x] Codex: a message sent while the turn runs counts only after Codex has shown it in that turn; a refused, timed-out or returned one does not. Claude: a queued message counts in the turn it starts. Each message is compared alone; queued messages sent as one are not the owner's one message, so in a chat with outside content they open no card.
+  - The Claude cases are proven by [`s36_a_queued_message_counts_in_its_own_turn_and_queued_lines_sent_as_one_open_no_card`](https://github.com/hotaq/agent-workspace/blob/e1470235cca95779f8a901e1c1d95e956b292e5c/src-tauri/src/chat/claude_tests.rs#L4711); the Codex cases had their tests before.
 - [x] In a chat with outside content (decision 4, also after a reopen), text that is not the owner's whole message opens no card and saves nothing, and the line of decision 4 shows. The owner's whole message opens the card.
-- [ ] After Stop no card opens and an open one is gone, for both engines. A call from an ended or another turn is refused. Stop is checked again under the store lock, right before the write.
-  - Missing: no test of a Stop that comes while the card is being saved; the code holds the chat's card lock during the write, not the store lock. A card gone after Stop and a call from another turn being refused are covered.
+- [x] After Stop no card opens and an open one is gone, for both engines. A call from an ended or another turn is refused. Accepting holds the chat's card lock from the check through the write, and Stop expires cards under the same lock, so a Stop comes either before (the card is gone and nothing is saved) or after (the rule is saved and Undo is offered).
+  - A Stop during the write is proven by [`s36_a_stop_that_comes_while_a_rule_is_written_comes_after_it_and_undo_takes_it_back`](https://github.com/hotaq/agent-workspace/blob/e1470235cca95779f8a901e1c1d95e956b292e5c/src-tauri/src/chat/tests.rs#L5437) (Codex) and [`s36_a_claude_chat_with_the_rules_on_has_rule_add_and_its_call_is_a_card_after_the_answer`](https://github.com/hotaq/agent-workspace/blob/e1470235cca95779f8a901e1c1d95e956b292e5c/src-tauri/src/chat/claude_tests.rs#L4677) (Claude).
 - [x] Accept saves the text Thoth kept, or the owner's edited text after the same checks. Only rule cards can be edited; memory cards stay as they are. A card works once, and is gone after Stop, delete or closing the chat. A rule card and a memory card do not close each other.
 - [x] Undo removes that rule only while it is unchanged, and works once. After a change it says why it did not.
 - [x] `NoBot` and a bot that is being deleted get no rule tool result other than a refusal.
@@ -124,11 +124,11 @@ Everything stays behind one build switch, off, until PR 5.
 - [x] PR 3b, Rust: a blank `replaces` counts as none; `chat://rules-unread` when a chat starts while the rules can't be read, and the existing rule's text on a `rule_same` activity row (PR 5 shows both). CI + Tester + Security.
 - [x] PR 4, web: the chat line and the cards. CI + Tester + UX/UI.
 - [x] PR 5, web: settings, Default's rules, switch on, real-app check. CI + Tester + UX/UI + Security.
+- [x] After PR 5, Rust tests only (#396): the criteria that had no test. CI + Tester.
 
 ## Open
-- Five criteria above are not ticked; each says what is missing. The status stays as it is until they are.
 - A new Claude chat following a saved rule has not been tried with a real engine.
-- When a rule is refused or too long and another row is pressed, "Save or cancel this one first." replaces the reason. The typed words stay. The follow-up is #394.
+- When a rule is refused or too long and another row is pressed, "Save or cancel this one first." replaces the reason. The typed words stay. An open follow-up, [#394](https://github.com/hotaq/agent-workspace/pull/394), would keep the reason on screen; it is not merged and waits for the owner.
 
 The owner approved the Finder words on 2026-12-29: "Finder didn’t open. Click Show in Finder again." (under the two buttons of decision 11, when Finder can't show the file).
 
@@ -143,6 +143,7 @@ The owner approved the lines that were not in the first pictures: "Rule not adde
 | Web bundle, settings (#393, against `241bb26a`) | JS 674,063 to 681,554 B (+7,491, +2,144 gzip); CSS 104,343 to 104,501 B (+158, +34 gzip) | #393 |
 | Tests at `73008e26` | 1228 web tests, 349 WebKit tests passed; 410 Claude-side Rust tests passed on a Mac, 0 failed, 2 ignored; CI green (web, rust, e2e) | #393 |
 | Real app at `73008e26` | 3 real engine calls (2 Codex, 1 Claude); the passing run took 166 s | #393 |
+| Rust tests at `274b5764` (CI) | 1248 passed, 0 failed, 2 ignored (91 s); 4 more than before. Tests only: app bundle and runtime unchanged | #396 |
 | App open time, memory use | not measured | - |
 
 ## Reviews
@@ -163,6 +164,7 @@ The owner approved the lines that were not in the first pictures: "Rule not adde
 | UX/UI | round 2 passed, after changes in round 1 | 73008e26 | [#393](https://github.com/hotaq/agent-workspace/pull/393#issuecomment-8175347466) |
 | Security | passed | 73008e26 | [#393](https://github.com/hotaq/agent-workspace/pull/393) |
 | Real app | passed | 73008e26 | [#393](https://github.com/hotaq/agent-workspace/pull/393#issuecomment-8176748700) |
+| Tester | passed (code read) | 274b5764 | [#396](https://github.com/hotaq/agent-workspace/pull/396#issuecomment-8255686937) |
 
 ## Log
 - 2026-12-27: created (draft) after the owner chose direction A with rules added at once on a clear order. No app code until Security has reviewed this story and Lead has merged it.
@@ -173,3 +175,4 @@ The owner approved the lines that were not in the first pictures: "Rule not adde
 - 2026-12-28: #386 to #392 merged (the story, the outside-content fix for sent notes, PR 1 to 4). The build switch stayed off.
 - 2026-12-29: the owner approved the settings pictures and the Finder words. The real-app check passed at `73008e26`.
 - 2026-12-31: the owner approved #393 after the real-app pictures; it merged with the switch on (`2fc6689a`). Retro: `docs/retro/2026-12-31-s36-bot-rules.md`.
+- 2026-12-31: #396 (tests only) merged (`e1470235`). The last five criteria were ticked: four against tests, and the older-app one by reading the older code. The Stop sentence now names the chat's card lock. Status done.

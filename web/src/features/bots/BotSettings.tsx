@@ -58,10 +58,12 @@ const rulesOf = (access: Access | null | undefined, agent: string) => {
   return rules;
 };
 
-export function BotSettings({ api, bot, bots, place, deletion, narrow, toolbar, behind, allowClaude, guard, returnFocus, onSaved, onMemory, onDelete, onClose }: {
+export function BotSettings({ api, bot, bots, place, deletion, narrow, toolbar, behind, allowClaude, guard, returnFocus, toRules, onSaved, onMemory, onDelete, onClose }: {
   api: Api; bot: Bot; bots: Bot[]; place: Place; deletion?: Deletion; narrow: boolean; toolbar?: ReactNode; behind: boolean; allowClaude: boolean;
   /** Back from the Memory page: focus returns to Open memory (with its ring when true) */
   returnFocus?: boolean;
+  /** S36: opened by "Open rules": the page lands on its Rules section */
+  toRules?: boolean;
   guard: LeaveGuard; onSaved: (bot: Bot) => void; onMemory: () => void; onDelete: () => void; onClose: (showRing: boolean) => void;
 }) {
   const id = useId();
@@ -307,7 +309,7 @@ export function BotSettings({ api, bot, bots, place, deletion, narrow, toolbar, 
               <p className="mem-lead">{R.settings.defaultLead}</p>
               <h3>{BS.identity}</h3>
               <div className="fld"><span className="lb">{C.role}</span><div className="v val">{bot.role}</div></div>
-              <BotRules api={api} bot={bot.id} name={bot.name} guard={rulesGuard} />
+              <BotRules api={api} bot={bot.id} name={bot.name} guard={rulesGuard} land={toRules} />
               {inList}
               <h3>{BS.notes}</h3>
               <p className="why">{BS.notesDefault}</p>
@@ -353,7 +355,7 @@ export function BotSettings({ api, bot, bots, place, deletion, narrow, toolbar, 
                 </Field>
               </div>
 
-              <BotRules api={api} bot={bot.id} name={saved.current.name} guard={rulesGuard} />
+              <BotRules api={api} bot={bot.id} name={saved.current.name} guard={rulesGuard} land={toRules} />
 
               {inList}
 

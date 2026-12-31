@@ -30,7 +30,7 @@ const merge = (shown: RuleRow[], live: Rule[]) => {
 /** Asked before the window leaves the page. null: nothing typed would be lost; else the field to go back to */
 export type RulesGuard = RefObject<(() => Promise<HTMLElement | null>) | null>;
 
-export function BotRules({ api, bot, name, guard }: { api: Api; bot: string; name: string; guard?: RulesGuard }) {
+export function BotRules({ api, bot, name, guard, land = false }: { api: Api; bot: string; name: string; guard?: RulesGuard; /** S36: "Open rules" brought you here */ land?: boolean }) {
   const [rows, setRows] = useState<RuleRow[]>();
   /** why the list can't be read; the ref is for the guard, which can't wait for a render (so is `typed`) */
   const [broken, setBrokenShown] = useState<string>();
@@ -60,6 +60,20 @@ export function BotRules({ api, bot, name, guard }: { api: Api; bot: string; nam
     next.current = undefined;
     focusWithDeferredRing(element, { showRing: keys.current, preventScroll: false });
     if (element instanceof HTMLTextAreaElement) element.setSelectionRange(element.value.length, element.value.length);
+  });
+
+  // once the list is read (or can't be): the section at the top, focus on Add rule. With 20 rules Add rule is off, and
+  // with no list it is missing: then the first control that works
+  const landing = useRef(land);
+  useLayoutEffect(() => {
+    const at = root.current;
+    if (!landing.current || !at) return;
+    landing.current = false;
+    const to = at.querySelector<HTMLElement>("[data-add]:not([aria-disabled])") ?? at.querySelector<HTMLElement>("[data-retry], [data-row]");
+    at.scrollIntoView?.({ block: "start" });
+    if (!to) return;
+    focusWithDeferredRing(to);
+    to.scrollIntoView?.({ block: "nearest" });
   });
 
   const kind = (e: unknown) => (e as ErrorPayload | undefined)?.kind ?? "other";

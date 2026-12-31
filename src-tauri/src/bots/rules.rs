@@ -24,8 +24,6 @@ pub(crate) const SAME: BotsError = BotsError::Rule("rule_same", "that is already
 const UNREADABLE: BotsError = BotsError::Rule("rule_unreadable", "the rules can't be read");
 const NOT_SAVED: BotsError = BotsError::Rule("rule_not_saved", "the rules could not be written to disk");
 const CHANGED: BotsError = BotsError::Rule("rule_changed", "this rule was changed or deleted");
-/// `rule_add` in a chat that may hold text its owner did not type
-pub(crate) const OUTSIDE: BotsError = BotsError::Rule("rule_outside", "this chat has read other text, so only the owner's whole message can be a rule, unchanged, and no rule can be replaced");
 /// A second `rule_add` in one turn
 pub(crate) const TURN: BotsError = BotsError::Rule("rule_turn", "only one rule can be asked for in one turn");
 

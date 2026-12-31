@@ -864,10 +864,7 @@ impl Chats {
         if text.len() > codex::MAX_TEXT_BYTES {
             return Err(CodexError::TextTooLong);
         }
-        let turn = entry.turn.begin(label, DEFAULT_TIMEOUT)?;
-        // S36: as the owner typed it, before anything is added; a refused send has changed nothing
-        entry.turn.who_cell().keep_typed("", text);
-        Ok(turn)
+        entry.turn.begin(label, DEFAULT_TIMEOUT)
     }
 
     /// I93: a Codex folder chat's folder passes the guard before every message, and is still the same one: its process

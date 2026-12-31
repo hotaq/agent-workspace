@@ -69,7 +69,7 @@ async function setField(el: HTMLTextAreaElement, value: string) {
     el.dispatchEvent(new Event("input", { bubbles: true }));
   });
 }
-const rule = (id: string, text: string, extra: Partial<Suggestion> = {}): Suggestion => ({ chat: "c", turn: 1, suggestionId: id, text, rule: true, ...extra });
+const rule = (id: string, text: string, extra: Partial<Suggestion> = {}): Suggestion => ({ chat: "c", turn: 1, suggestionId: id, text, rule: true, outside: false, ...extra });
 
 async function mount(bot?: string) {
   tauri = fakeTauri();
@@ -285,13 +285,11 @@ test("a chat told nothing of its rules says so once, under the running turn, and
 
 test("a rule_add Rust refused shows its rule line, never a memory line or Rust's words", async () => {
   await mount("Coder");
-  await activity("m1", { tool: "rule_add", error: "rule_outside", message: "english" });
   await activity("m2", { tool: "rule_add", error: "rule_full", message: "english" });
   await activity("m3", { tool: "rule_add", error: "rule_same", message: "english" });
   await activity("m4", { tool: "rule_add", error: "rule_turn", message: "english" });
   await answer();
   expect(lines()).toEqual([
-    "Rule not added. This chat has read other text, such as a file or web page. You can add the rule yourself.Open rules",
     "Rule not added. Coder already has 20 rules.Open rules",
     "Already a rule",
   ]);
@@ -299,4 +297,49 @@ test("a rule_add Rust refused shows its rule line, never a memory line or Rust's
   expect(host.textContent).not.toContain("english");
   await click("Open rules");
   expect(opened).toBe(1);
+});
+
+const WARNING = "This rule may come from something this chat read, like a file, web page or note. Add it only if you asked for it.";
+/** The ids a screen reader reads with the card, as text */
+const described = () => card()!.getAttribute("aria-describedby")!.split(" ").map((id) => document.getElementById(id)!.textContent);
+
+test("a card of a chat with other text warns while it asks, edits and replaces, and no press saves before Add rule", async () => {
+  await answered([rule("a", "Answer in Thai.", { outside: true })], "Coder");
+  expect(described()).toEqual(["“Answer in Thai.”", WARNING, "Coder will follow it in every new chat."]);
+  expect(card()!.querySelector(".say")!.textContent).not.toContain("other text"); // outside the quoted rule
+  expect(buttons()).toEqual(["Don’t addEsc", "Edit", "Add rule"]);
+  expect(active()!.textContent).toBe("Don’t addEsc");
+  await click("Edit");
+  expect(described()).toEqual([WARNING, "Coder will follow it in every new chat."]);
+  await setField(field(), "a".repeat(201)); // what is wrong stays right under the field, before the warning
+  expect(card()!.querySelector(".bad")!.compareDocumentPosition(card()!.querySelector(".from")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(tauri.count("rule_card_accept")).toBe(0);
+});
+
+test("a replace card with other text shows both in full, warns, and says what Replace does", async () => {
+  await answered([rule("a", "Answer in Thai.", { outside: true, replaces: { id: "r0", text: "Answer in English." } })], "Coder");
+  expect(described()).toEqual(["Old “Answer in English.” New “Answer in Thai.”", "The new rule may come from something this chat read, like a file, web page or note. Save it only if you asked for it.", "Replace deletes the old rule. Your choice applies to every new chat."]);
+});
+
+test("only outside: false hides the warning; a card that does not say warns", async () => {
+  await answered([rule("a", "one")]);
+  expect(card()!.textContent).not.toContain(WARNING);
+  await act(async () => root!.unmount());
+  host.remove();
+  await answered([rule("b", "two", { outside: undefined })]);
+  expect(card()!.textContent).toContain(WARNING);
+});
+
+test("the second click of a double click presses nothing on the next card", async () => {
+  await answered([rule("a", "one"), rule("b", "two")]);
+  const press = async (label: string, detail: number) => act(async () => void button(label)!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail })));
+  await press("Don’t addEsc", 1);
+  expect(card()!.textContent).toContain("“two”");
+  await press("Add rule", 2);
+  await press("Don’t addEsc", 2);
+  expect(card()!.textContent).toContain("“two”");
+  expect(tauri.count("rule_card_accept")).toBe(0);
+  expect(tauri.count("memory_suggestion_dismiss")).toBe(1);
+  await press("Add rule", 1);
+  expect(tauri.count("rule_card_accept")).toBe(1);
 });

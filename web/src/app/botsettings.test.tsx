@@ -6,7 +6,8 @@ import { MAX_PANES } from "./Chats.tsx";
 import { B } from "../copy/bots.ts";
 import { BS } from "../copy/botsettings.ts";
 import { R } from "../copy/rules.ts";
-import { click, dom, fakeHub, key, mountShell, NO_FOLDERS, row, typeIn, useHarness } from "../lib/test/chat-harness.tsx";
+import { click, dom, fakeHub, key, mountShell, NO_FOLDERS, row, send, typeIn, useHarness } from "../lib/test/chat-harness.tsx";
+import { RULES_UNREAD } from "../features/chat/chat.ts";
 import type { BotInfo, BotListing } from "../features/bots/listing.ts";
 import { effectiveLevel } from "../features/notes/level.ts";
 
@@ -298,5 +299,62 @@ describe("Bot settings (S33 PR 8c)", () => {
     await w.hub.resolve("bot_chats", undefined, { chats: [], next: null, total: 0 });
     expect(w.$(".bot-ask p")!.textContent).toBe(`1 chat and its memory will be deleted. This can’t be undone. Your notes stay.${kept}`);
     expect(fullPath(w)).toBe(false);
+  });
+});
+
+describe("\"Open rules\" on a chat's line (S36)", () => {
+  const RULES = [{ id: "r1", text: "Answer in Thai." }];
+  /** A chat of `id` with a rules line, its "Open rules" pressed, and the settings page's rules answered */
+  async function openRules(id: "default" | "rev", rules: typeof RULES | "unreadable") {
+    const hub = fakeHub(true);
+    const host = await mountShell(hub, MAX_PANES, true);
+    await hub.resolve("chat_list", undefined, { chats: [], next: null });
+    await hub.resolve("chat_new");
+    await hub.resolve("chat_folders", undefined, NO_FOLDERS);
+    await hub.resolve("bot_list", undefined, listing([REV]));
+    const { $, boxOf } = dom(host);
+    if (id === "rev") {
+      await click(host.querySelector('nav [data-bot="rev"]'));
+      await hub.resolve("chat_new");
+    }
+    await send(boxOf(), "Keep answers short");
+    await hub.emit(RULES_UNREAD, { chat: id === "rev" ? "made-2" : "made-1" });
+    await click([...$("section.pane:not([hidden])")!.querySelectorAll("button")].find((b) => b.textContent === R.chat.openRules) ?? null);
+    await act(async () => void (await import("../features/bots/BotSettings.tsx")));
+    await hub.resolve("bot_list", undefined, listing([REV]));
+    if (rules === "unreadable") await hub.reject("rule_list", undefined, "rule_unreadable");
+    else await hub.resolve("rule_list", undefined, rules);
+    const page = () => $(`section[aria-label="${B.settings}"]`)!;
+    return { hub, host, page, $ };
+  }
+
+  for (const id of ["default", "rev"] as const) {
+    test(`${id}: lands on Rules with the focus on Add rule`, async () => {
+      const w = await openRules(id, RULES);
+      expect(document.activeElement).toBe(w.page().querySelector("[data-add]"));
+      expect(document.activeElement!.textContent).toBe(R.add);
+      await click(document.activeElement); // it lands once: the field that opens keeps the focus
+      expect(document.activeElement).toBe(w.page().querySelector(".mem-panel textarea"));
+    });
+  }
+
+  test("with 20 rules Add rule is off: the first rule takes the focus", async () => {
+    const w = await openRules("rev", Array.from({ length: 20 }, (_, i) => ({ id: `r${i}`, text: `rule ${i}` })));
+    expect(document.activeElement).toBe(w.page().querySelector('[data-row="r0"]'));
+  });
+
+  test("rules that can't be read: Try again takes the focus", async () => {
+    const w = await openRules("rev", "unreadable");
+    expect(document.activeElement).toBe(w.page().querySelector("[data-retry]"));
+  });
+
+  test("settings opened any other way keeps the focus it had, also after a visit by Open rules", async () => {
+    const w = await openRules("rev", RULES);
+    await click(w.host.querySelector('nav [data-bot="default"]'));
+    await key(w.host.querySelector('nav [data-bot="rev"]')!, { key: "F10", shiftKey: true });
+    await click([...w.host.querySelectorAll('.bot-menu [role="menuitem"]')].find((e) => e.textContent === B.settings)!);
+    await w.hub.resolve("bot_list", undefined, listing([REV]));
+    await w.hub.resolve("rule_list", undefined, RULES);
+    expect(document.activeElement).toBe(w.$('[data-field="name"] input'));
   });
 });

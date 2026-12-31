@@ -19,7 +19,7 @@ const kindOf = (e: unknown) => (e as ErrorPayload | undefined)?.kind ?? "";
 /** The line of a `rule_add` call Rust refused before any card (the activity row). `null`: nothing to tell the owner */
 export function refusedView(error: string, text = ""): RuleLineView | null {
   if (error === "rule_same") return { kind: "already", text }; // a row that names no rule shows the words alone
-  const why: Why | undefined = error === "rule_outside" ? "outside" : error === "rule_changed" ? "stale" : WHY[error];
+  const why: Why | undefined = error === "rule_changed" ? "stale" : WHY[error];
   return why ? { kind: "problem", why } : null;
 }
 
@@ -86,7 +86,8 @@ export function RuleCard({ s, bot, focus, onSave, onEnd }: {
     else onEnd("dismissed", { view: s.replaces ? { kind: "kept", text: s.replaces.text } : { kind: "notAdded", text: s.text } });
   };
   const line: RuleLineView = draft !== null ? { kind: "edit", text: draft } : s.replaces ? { kind: "swap", old: s.replaces.text, text: s.text } : { kind: "ask", text: s.text };
-  return <RuleLine host={host} line={line} bot={bot} busy={busy} error={error} onAct={act}
+  // no warning only when Rust says the chat holds its owner's text alone
+  return <RuleLine host={host} line={line} outside={s.outside !== false} bot={bot} busy={busy} error={error} onAct={act}
     onText={busy ? undefined : (text) => { setDraft(text.replace(/[\r\n\u2028\u2029]+/g, " ")); setError(undefined); }} />;
 }
 

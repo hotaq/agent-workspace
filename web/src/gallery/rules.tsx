@@ -29,7 +29,9 @@ const LINES: Record<string, RuleLineView> = {
   kept: { kind: "kept", text: TH },
   already: { kind: "already", text: TH },
   toolong: why("tooLong"),
-  outside: why("outside"),
+  "outside-ask": { kind: "ask", text: TH },
+  "outside-edit": { kind: "edit", text: TH },
+  "outside-swap": { kind: "swap", old: TH, text: EN },
   full: why("full"),
   stale: why("stale"),
   without: why("startedWithout"),
@@ -55,7 +57,7 @@ const SECTIONS: Record<string, { rows: RuleRow[] | null; panel?: RulePanel; isDe
   empty: { rows: [], isDefault: true },
 };
 
-const line = (key: string) => <RuleLine key={key} line={LINES[key]!} bot={BOT} onAct={no} onText={no} />;
+const line = (key: string) => <RuleLine key={key} line={LINES[key]!} bot={BOT} onAct={no} onText={no} outside={key.startsWith("outside")} />;
 
 function Section({ rows, panel, isDefault }: (typeof SECTIONS)[string]) {
   return (

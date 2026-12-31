@@ -17,7 +17,11 @@ export const R = {
     edit: "Edit",
     tooLong: (n: number) => `${over(n)} Make it shorter to add it.`,
     swap: "Replace the old rule?",
-    swapNote: (bot: string) => `${bot} may not be able to follow both. Your choice applies to every new chat.`,
+    swapNote: "Replace deletes the old rule. Your choice applies to every new chat.",
+    /** Its own line before the buttons, when the chat has read other text or Thoth can't tell. "may": it is never sure */
+    outside: "This rule may come from something this chat read, like a file, web page or note. Add it only if you asked for it.",
+    /** The same on a replace: Keep both and Replace both save the new rule */
+    outsideSwap: "The new rule may come from something this chat read, like a file, web page or note. Save it only if you asked for it.",
     old: "Old",
     new: "New",
     keepOld: "Keep old",
@@ -38,7 +42,6 @@ export const R = {
     /** Why nothing was saved; never the refused text */
     problem: {
       tooLong: () => "Rule not added. It’s longer than 200 characters.",
-      outside: () => "Rule not added. This chat has read other text, such as a file or web page. You can add the rule yourself.",
       full: (bot: string) => `Rule not added. ${bot} already has 20 rules.`,
       unreadable: (bot: string) => `Rule not added. Thoth can’t read ${bot}’s rules.`,
       secret: () => "Rule not added. It looks like a password or key.",

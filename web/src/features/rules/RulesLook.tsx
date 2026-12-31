@@ -30,8 +30,9 @@ export type RuleLineView =
 /** `no` is the button with Esc: Don't add, Cancel or Keep old. `yes` is the last one: Add rule or Replace */
 export type RuleAct = "no" | "edit" | "both" | "yes" | "undo" | "open";
 
-/** `busy`: a save or Undo is in flight; buttons stay focusable but do nothing. `error`: why the last press saved nothing */
-export function RuleLine({ line, bot, onAct, onText, host, busy, error }: { line: RuleLineView; bot: string; onAct: (act: RuleAct) => void; onText?: (text: string) => void; host?: React.Ref<HTMLDivElement>; busy?: boolean; error?: string }) {
+/** `busy`: a save or Undo is in flight; buttons stay focusable but do nothing. `error`: why the last press saved nothing.
+ *  `outside`: the card's rule may come from other text the chat read; the card says so before its buttons */
+export function RuleLine({ line, bot, onAct, onText, host, busy, error, outside }: { line: RuleLineView; bot: string; onAct: (act: RuleAct) => void; onText?: (text: string) => void; host?: React.Ref<HTMLDivElement>; busy?: boolean; error?: string; outside?: boolean }) {
   const id = useId();
   const C = R.chat;
   const button = (act: RuleAct, label: string, off = false) => (
@@ -44,8 +45,9 @@ export function RuleLine({ line, bot, onAct, onText, host, busy, error }: { line
     const over = line.kind === "edit" ? tooMany(line.text) : 0;
     const title = line.kind === "swap" ? C.swap : C.ask;
     const said = error && !over ? error : undefined;
+    const about = [line.kind !== "edit" && `${id}t`, outside && `${id}o`, `${id}n`].filter(Boolean).join(" ");
     return (
-      <div ref={host} className={`step flat mem-step ask-line rule-line${line.kind === "ask" ? "" : ` rule-${line.kind}`}`} role="group" aria-label={title} aria-describedby={line.kind === "edit" ? `${id}n` : `${id}t ${id}n`} data-kind="rule" data-testid="rule-card"
+      <div ref={host} className={`step flat mem-step ask-line rule-line${line.kind === "ask" ? "" : ` rule-${line.kind}`}${outside ? " rule-outside" : ""}`} role="group" aria-label={title} aria-describedby={about} data-kind="rule" data-testid="rule-card"
         onKeyDown={(e) => {
           if (e.key !== "Escape" || e.nativeEvent.isComposing) return;
           e.preventDefault();
@@ -60,7 +62,8 @@ export function RuleLine({ line, bot, onAct, onText, host, busy, error }: { line
           {line.kind === "edit" && <div className="rule-box"><RuleField text={line.text} note={over || said ? `${id}e` : undefined} onText={onText} /></div>}
           {over > 0 && <span className="warn bad" id={`${id}e`} role="status">{C.tooLong(over)}</span>}
           {said && <span className="warn bad" id={`${id}e`} role="alert">{said}</span>}
-          <span className="warn" id={`${id}n`}>{line.kind === "swap" ? C.swapNote(bot) : C.askNote(bot)}</span>
+          {outside && <span className="from" id={`${id}o`}>{line.kind === "swap" ? C.outsideSwap : C.outside}</span>}
+          <span className="warn" id={`${id}n`}>{line.kind === "swap" ? C.swapNote : C.askNote(bot)}</span>
           <span className="meta">
             {line.kind === "ask" && [button("no", C.dontAdd), button("edit", C.edit), button("yes", R.add)]}
             {line.kind === "edit" && [button("no", R.cancel), button("yes", R.add, over > 0 || !line.text.trim())]}

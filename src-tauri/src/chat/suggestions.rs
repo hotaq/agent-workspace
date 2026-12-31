@@ -39,18 +39,18 @@ impl Chats {
         for text in notes.into_iter().take(crate::memory::suggest::MAX_PER_TURN) {
             let Some(id) = crate::workspace::approvals::nonce() else { continue }; // no random bits from the system: no card
             open.list.push(Suggested { id: id.clone(), text: text.clone(), model, rule: false, replaces: None });
-            emit(SuggestionPayload { chat: chat.to_owned(), turn, suggestion_id: id, text, folder: folder.clone(), model, rule: false, replaces: None });
+            emit(SuggestionPayload { chat: chat.to_owned(), turn, suggestion_id: id, text, folder: folder.clone(), model, rule: false, replaces: None, outside: None });
         }
         expire_oldest(&mut open.list, false);
     }
 
     /// S36: the card of the turn's `rule_add`, under the same expiry rule as [`Chats::offer`]
     pub(super) fn offer_rule(&self, entry: &Entry, since: u64, chat: &str, turn: u64, rule: Option<crate::memory::tools::Asked>, mut emit: impl FnMut(SuggestionPayload)) {
-        let Some((text, replaces)) = rule else { return };
+        let Some((text, replaces, outside)) = rule else { return };
         let mut open = entry.suggestions.lock().unwrap();
         let Some(id) = (open.expiries == since).then(crate::workspace::approvals::nonce).flatten() else { return };
         open.list.push(Suggested { id: id.clone(), text: text.clone(), model: false, rule: true, replaces: replaces.clone() });
-        emit(SuggestionPayload { chat: chat.to_owned(), turn, suggestion_id: id, text, folder: None, model: false, rule: true, replaces });
+        emit(SuggestionPayload { chat: chat.to_owned(), turn, suggestion_id: id, text, folder: None, model: false, rule: true, replaces, outside: Some(outside) });
         expire_oldest(&mut open.list, true);
     }
 

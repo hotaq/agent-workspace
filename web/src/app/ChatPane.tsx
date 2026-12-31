@@ -1752,7 +1752,8 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
         <p className="status label" role="status" data-phase={asking ? "needs" : phase}>{claude || signIn ? "Claude" : "Codex"} · {signIn ? T.claude.signIn.status : halting ? T.status.stopping : asking ? T.ask.status : STATUS[phase]}{said && <span className="sr"> · {said}</span>}</p>
         {asked && <div className="ask" aria-hidden="true" {...NO_DRAG}><p>{asked.you}</p></div>}
       </header>
-      <main ref={main} onScroll={onScroll}>
+      {/* the second click of a double click presses nothing on a card that took the first one's place */}
+      <main ref={main} onScroll={onScroll} onClickCapture={(e) => { if (e.detail > 1 && (e.target as Element).closest(".ask-card button, .ask-line button")) e.stopPropagation(); }}>
         {blank ? (
           <div className="col blank">
             {phase === "starting" && !opening && (

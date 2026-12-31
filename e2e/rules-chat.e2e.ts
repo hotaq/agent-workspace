@@ -9,15 +9,18 @@ const EN = "ต่อไปตอบเป็นภาษาอังกฤษ�
 const LONG = "ต่อไปตอบเป็นภาษาไทยเสมอ ใช้คำง่ายๆ ที่คนไม่เขียนโค้ดก็เข้าใจ บอกชื่อไฟล์และเลขบรรทัดของทุกปัญหา เรียงจากเรื่องสำคัญก่อน อย่าแก้โค้ดให้เองจนกว่าจะสั่ง และถ้าไม่แน่ใจตรงไหนให้ถามก่อนลงมือทำทุกครั้ง แล้วสรุปท้ายคำตอบสั้นๆ ว่าควรแก้อะไรก่อน";
 const SHOTS = process.env.SHOTS_DIR; // set to keep the screenshots for review
 
-type Card = { suggestionId: string; text: string; replaces?: { id: string; text: string } };
+type Card = { suggestionId: string; text: string; replaces?: { id: string; text: string }; outside?: boolean };
 
-/** One answered turn of a Default chat, with its activity rows (`refused` codes) and rule cards */
-async function asked(page: Page, width: number, cards: Card[], refused: string[] = []) {
+const DEFAULT = { id: "default", name: "Default", role: "General", color: 8, chats: 0, unread: 0 };
+const OWN = { id: "rev", name: "Review", role: "General", color: 1, chats: 0, unread: 0 };
+
+/** One answered turn of a chat of Default (`own`: of the bot Review), with its activity rows (`refused` codes) and rule cards */
+async function asked(page: Page, width: number, cards: Card[], refused: string[] = [], own = false) {
   await fakeTauri(page);
   await page.setViewportSize({ width, height: 760 });
   await page.goto("/");
   await settle(page, "chat_list", true, { chats: [], next: null });
-  await settle(page, "bot_list", true, { bots: [{ id: "default", name: "Default", role: "General", color: 8, chats: 0, unread: 0 }], pins: [], hidden: 0, broken: [], partial: false });
+  await settle(page, "bot_list", true, { bots: own ? [OWN, DEFAULT] : [DEFAULT], pins: [], hidden: 0, broken: [], partial: false });
   await settle(page, "chat_new", true, { chat: "c1", folder: null });
   const box = page.locator(`${pane} textarea`).last();
   await expect(box).toBeEnabled();
@@ -25,7 +28,7 @@ async function asked(page: Page, width: number, cards: Card[], refused: string[]
   await box.press("Enter");
   await expect(page.locator(`${pane} header .status`)).toHaveText(/· Working$/);
   for (const [i, error] of refused.entries()) await emit(page, "chat://activity", { chat: "c1", turn: 1, item: `m${i}`, kind: "memory", phase: "completed", status: "declined", detail: { tool: "rule_add", error } });
-  for (const c of cards) await emit(page, "chat://suggestion", { chat: "c1", turn: 1, rule: true, ...c });
+  for (const c of cards) await emit(page, "chat://suggestion", { chat: "c1", turn: 1, rule: true, outside: false, ...c });
   await settle(page, "chat_send", true, { turn: 1, text: "ได้เลย", parts: ["ได้เลย"] });
   await expect(page.locator(`${pane} header .status`)).toHaveText(/Ready/);
   return { box, card: page.locator(`${pane} [data-testid=rule-card]`), lines: page.locator(`${pane} [data-testid=rule-line]`) };
@@ -164,11 +167,11 @@ for (const width of [420, 1200]) {
   });
 
   test(`${width} px: the lines that say why nothing was saved; Open rules opens the bot's settings`, async ({ page }) => {
-    const { card, lines } = await asked(page, width, [{ suggestionId: "s1", text: EN, replaces: { id: "r0", text: THAI } }], ["rule_outside", "rule_full", "rule_long", "rule_unreadable", "rule_secret", "rule_hidden", "rule_same"]);
+    const { card, lines } = await asked(page, width, [{ suggestionId: "s1", text: EN, replaces: { id: "r0", text: THAI } }], ["rule_full", "rule_long", "rule_unreadable", "rule_secret", "rule_hidden", "rule_same"]);
     await card.getByRole("button", { name: "Replace" }).click();
     await settle(page, "rule_card_replace", false, { kind: "rule_changed", message: "x" });
     await settle(page, "memory_suggestion_dismiss", true);
-    await expect(lines).toHaveCount(8);
+    await expect(lines).toHaveCount(7);
     await expect(lines.last()).toHaveText("Rule not replaced. The old rule was changed or deleted, so nothing was saved.Open rules");
     await fits(page, width, "11-why-not");
     await page.locator(`${pane} main`).evaluate((m) => (m.scrollTop = 0));
@@ -177,6 +180,50 @@ for (const width of [420, 1200]) {
     await open.focus();
     await page.keyboard.press("Enter");
     await expect(page.locator(".bot-settings h2")).toHaveText("Default");
-    await expect(page.locator(".bot-settings h2")).toBeInViewport();
+  });
+
+  for (const own of [false, true]) test(`${width} px: Open rules lands on Rules with the focus on Add rule, ${own ? "a bot of its own" : "Default"}`, async ({ page }) => {
+    const { lines } = await asked(page, width, [], ["rule_long"], own);
+    // the button stands right under the words
+    const words = (await lines.locator(".verb").boundingBox())!;
+    const open = lines.getByRole("button", { name: "Open rules" });
+    const button = (await open.boundingBox())!;
+    expect(button.y).toBeGreaterThanOrEqual(words.y + words.height);
+    expect(Math.abs(button.x - words.x)).toBeLessThanOrEqual(1);
+    await open.click();
+    await settle(page, "rule_list", true, [{ id: "a", text: THAI }]);
+    const add = page.getByRole("button", { name: "Add rule" });
+    await expect(add).toBeFocused();
+    await expect(add).toBeInViewport();
+    await expect(page.locator(".bot-settings h2")).toHaveText(own ? "Review" : "Default");
+    await page.waitForTimeout(150); // the focus ring comes a moment later
+    if (SHOTS) await page.screenshot({ path: `${SHOTS}/open-rules-${own ? "own" : "default"}-${width}.png` });
+  });
+
+  test(`${width} px: a chat that read other text warns on the card, asking, editing and replacing`, async ({ page }) => {
+    const { card } = await asked(page, width, [{ suggestionId: "s1", text: THAI, outside: true }, { suggestionId: "s2", text: EN, outside: true, replaces: { id: "r0", text: THAI } }, { suggestionId: "s3", text: THAI }]);
+    const warning = card.locator(".from");
+    /** the buttons come after the warning, on a row under it */
+    const under = async () => expect((await card.getByRole("button").first().boundingBox())!.y).toBeGreaterThanOrEqual(await warning.boundingBox().then((b) => b!.y + b!.height));
+    await expect(card.getByRole("button", { name: "Don’t add" })).toBeFocused();
+    await expect(warning).toHaveText(/^This rule may come from something this chat read/);
+    await under();
+    await fits(page, width, "19-outside-ask");
+    await card.getByRole("button", { name: "Edit" }).click();
+    await expect(warning).toBeVisible();
+    await under();
+    await fits(page, width, "20-outside-edit");
+    await card.getByRole("button", { name: "Cancel" }).click();
+    await card.getByRole("button", { name: "Don’t add" }).click();
+    await settle(page, "memory_suggestion_dismiss", true);
+    await expect(card.getByRole("button", { name: "Keep old" })).toBeFocused();
+    await expect(warning).toHaveText(/^The new rule may come from something this chat read/);
+    await under();
+    await fits(page, width, "21-outside-replace");
+    await page.keyboard.press("Escape");
+    await settle(page, "memory_suggestion_dismiss", true);
+    await expect(card.locator(".tgt")).toHaveText(`“${THAI}”`);
+    await expect(warning).toHaveCount(0);
+    await fits(page, width, "22-no-warning");
   });
 }

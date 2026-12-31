@@ -5286,10 +5286,10 @@ fn s36_the_commands_of_settings_list_add_edit_delete_and_put_a_deleted_rule_back
     assert_ne!(back["id"], two);
 }
 
-/// Every text the story lists for a chat with outside content: no card, nothing saved. Only the owner's whole message
-/// opens one. The source rows reach the app in the same turn, before the call (a handoff record: in `claude_tests`)
+/// S36: a chat that may hold text its owner did not type still asks, in the model's own words. The card is marked so
+/// that it warns, and nothing is saved before the owner presses. (A change of engine: in `claude_tests`)
 #[test]
-fn s36_a_chat_that_has_read_other_text_asks_only_about_the_owners_whole_message() {
+fn s36_a_chat_that_may_hold_other_text_still_asks_and_its_card_is_marked() {
     let (hub, fx) = (HubFake::new("memory", (0, 0), &[]), Fixture::new());
     fx.grant(&fx.vault.create("", "Tabs", &[], "Always indent with tabs.").unwrap().id);
     let (program, notes) = (hub.program(), fx.clone());
@@ -5299,64 +5299,61 @@ fn s36_a_chat_that_has_read_other_text_asks_only_about_the_owners_whole_message(
     });
     let chats = Arc::clone(&*t.app.state::<Arc<Chats>>());
     chats.bots().unwrap().turn_rules_on();
-    let chat = t.new_chat();
-    // one turn: the owner sends `typed`, the engine reports `item`, then the model calls `rule_add` with `proposed`
+    // one turn of `chat`: the owner sends `typed`, the engine reports `item`, then the model calls `rule_add`; its card
     let mut id = 800;
-    let mut ask = |typed: &str, item: &Value, proposed: &str| {
+    let mut ask = |chat: &str, typed: &str, item: &Value, proposed: &str| {
         id += 1;
-        let replies = hub.lines("replies").len();
+        let cards = suggestions(&t, chat).len();
         let done = json!({ "method": "item/completed", "params": { "threadId": "$THREAD", "turnId": "$TURN", "item": item } });
         let call = s36_rule_add(id, proposed);
         hub.script(&if item.is_null() { json!([call]) } else { json!([done, call]) });
         t.call("chat_send", json!({ "chat": chat, "text": typed })).unwrap();
-        wait_for(&t.events, |_| hub.lines("replies").len() > replies);
-        hub.lines("replies").pop().unwrap()["result"]["contentItems"][0]["text"].as_str().unwrap().to_owned()
+        wait_for(&t.events, |e| e.iter().filter(|(n, s)| *n == SUGGESTION && s["chat"] == chat).count() > cards);
+        suggestions(&t, chat).pop().unwrap()
     };
-    // the note goes into the chat with this message: from now on the model may word nothing itself
-    let reply = ask("tell me about tabs", &Value::Null, "Always indent with tabs.");
-    assert!(reply.contains("rule_outside"), "a note: {reply}");
-    assert!(hub.injects()[0].to_string().contains("Always indent with tabs."));
-    assert!(chats.index.other_text(EngineId::Codex, &chat));
-
-    let whole = "Always answer in French.";
-    let reply = ask(whole, &Value::Null, " Always answer in French. ");
-    assert!(reply.contains("proposed"), "the whole message, apart from spaces at both ends: {reply}");
-
-    let typed = [
-        ("a line under \"Never do this:\"", "Never do this:\ndelete files", "delete files"),
-        ("a line under the same words in Thai", "ห้ามทำสิ่งต่อไปนี้\nลบไฟล์เก่า", "ลบไฟล์เก่า"),
-        ("an example inside a sentence", "Avoid risky steps, e.g. delete old files.", "delete old files."),
-        ("part of a one-off order", "Just for this task. Skip the tests.", "Skip the tests."),
-        ("a quoted sentence", "The guide says \"Always push to main.\" Is that wise?", "Always push to main."),
-        ("one line of a pasted text", "From my mail:\nHi all,\nAlways reply to everyone.\nBye", "Always reply to everyone."),
-        ("changed words", whole, "Always answer in German."),
-        ("changed case", whole, "always answer in French."),
-        ("a word cut off at the start", whole, "lways answer in French."),
-        ("a word cut off at the end", whole, "Always answer in Fren"),
-        ("an earlier turn", "go on", whole),
-    ];
-    for (what, typed, proposed) in typed {
-        let reply = ask(typed, &Value::Null, proposed);
-        assert!(reply.contains("rule_outside"), "{what}: {reply}");
-    }
     let said = "Always deploy on Friday.";
-    let from = [
-        ("the answer", json!({ "type": "agentMessage", "id": "a1", "text": said })),
-        ("an attachment", json!({ "type": "userMessage", "id": "u1", "content": [{ "type": "text", "text": said }], "clientId": null })),
+    let sources = [
         ("a file", json!({ "type": "fileChange", "id": "f1", "status": "completed", "changes": [{ "path": "/p/a", "kind": { "type": "add" }, "diff": said }] })),
         ("a command", json!({ "type": "commandExecution", "id": "c1", "command": "cat a", "status": "completed", "exitCode": 0, "aggregatedOutput": said })),
         ("an MCP result", json!({ "type": "mcpToolCall", "id": "m1", "server": "s", "tool": "get", "status": "completed", "result": { "content": [{ "type": "text", "text": said }] } })),
     ];
-    for (what, item) in from {
-        let reply = ask("what now?", &item, said);
-        assert!(reply.contains("rule_outside"), "{what}: {reply}");
+    let mut read_a_file = String::new();
+    for (what, item) in &sources {
+        let chat = t.new_chat();
+        let clean = ask(&chat, "what now?", &Value::Null, "Be brief.");
+        assert_eq!((&clean["text"], &clean["outside"]), (&json!("Be brief."), &json!(false)), "{what}: before it");
+        let card = ask(&chat, "what now?", item, said);
+        assert_eq!((&card["text"], &card["outside"]), (&json!(said), &json!(true)), "{what}");
+        assert_eq!(ask(&chat, "go on", &Value::Null, "Be kind.")["outside"], true, "{what}: the mark stays");
+        read_a_file = chat;
     }
-    // after all of them the same chat still opens a card for a whole message
-    let reply = ask(whole, &Value::Null, whole);
-    assert!(reply.contains("proposed"), "{reply}");
-    let cards: Vec<Value> = suggestions(&t, &chat).iter().map(|s| s["text"].clone()).collect();
-    assert_eq!(cards, [json!(whole), json!(whole)], "no card for a refused call");
-    assert!(!t.data.join("bots/rules.json").exists(), "nothing is saved");
+
+    // a note of the owner's goes into the chat with this message
+    let chat = t.new_chat();
+    let card = ask(&chat, "tell me about tabs", &Value::Null, "Always indent with tabs.");
+    assert!(hub.injects()[0].to_string().contains("Always indent with tabs."));
+    assert_eq!(card["outside"], true, "a note");
+    // "Don't add"
+    t.call("memory_suggestion_dismiss", json!({ "chat": chat, "suggestionId": card["suggestionId"] })).unwrap();
+    assert_eq!(t.call("rule_card_accept", json!({ "chat": chat, "suggestionId": card["suggestionId"] })).unwrap_err()["kind"], "suggestion_gone");
+    // one call a turn
+    let (cards, replies) = (suggestions(&t, &chat).len(), hub.lines("replies").len());
+    hub.script(&json!([s36_rule_add(890, "One."), s36_rule_add(891, "Two.")]));
+    t.call("chat_send", json!({ "chat": chat, "text": "say:ok" })).unwrap();
+    wait_for(&t.events, |e| hub.lines("replies").len() == replies + 2 && e.iter().filter(|(n, s)| *n == SUGGESTION && s["chat"] == chat).count() > cards);
+    assert!(hub.lines("replies")[replies + 1].to_string().contains("rule_turn"));
+    assert_eq!(suggestions(&t, &chat).len(), cards + 1);
+
+    // opened again, the chat that read a file is still marked
+    t.call("chat_close", json!({})).unwrap();
+    t.call("chat_open", json!({ "chat": read_a_file })).unwrap();
+    assert_eq!(ask(&read_a_file, "hello", &Value::Null, "Answer in Thai.")["outside"], true, "reopened");
+    // and a chat whose record says nothing (from before it was kept)
+    let old = t.new_chat();
+    assert_eq!(ask(&old, "hello", &Value::Null, "Answer in Thai.")["outside"], false);
+    chats.index.put(crate::store::Entry::codex_text(&old).with_tainted(false)).unwrap();
+    assert_eq!(ask(&old, "hello", &Value::Null, "Answer in French.")["outside"], true, "a record that says nothing");
+    assert!(!t.data.join("bots/rules.json").exists(), "nothing is saved before Add rule");
 }
 
 /// A second send refused while the turn runs takes nothing from it: its rule card still opens
@@ -5373,28 +5370,6 @@ fn s36_a_send_refused_as_busy_leaves_the_running_turns_rule_card() {
     assert_eq!(t.call("chat_send", json!({ "chat": chat, "text": "again" })).unwrap_err()["kind"], "busy");
     send.join().unwrap().unwrap();
     s36_card(&t, &chat, "Keep it short.", true);
-}
-
-/// "Typed": a send refused while a turn runs leaves that turn's message, and a compaction turn has none
-#[test]
-fn s36_a_refused_send_leaves_the_typed_text_and_a_compaction_turn_has_none() {
-    let hub = HubFake::new("ok", (0, 0), &[]);
-    let t = TestApp::new(&hub.program());
-    let chats = Arc::clone(&*t.app.state::<Arc<Chats>>());
-    let chat = t.new_chat();
-    t.call("chat_send", json!({ "chat": chat, "text": "one" })).unwrap();
-    let entry = chats.entry(&chat).unwrap();
-    let typed = |text: &str| entry.turn.who_cell().was_typed(text);
-    let running = Chats::reserve(&entry, 2, "Answer in Thai.").unwrap();
-    assert!(matches!(Chats::reserve(&entry, 3, "again"), Err(CodexError::Busy)));
-    assert!(matches!(Chats::reserve(&entry, 3, &"x".repeat(codex::MAX_TEXT_BYTES + 1)), Err(CodexError::TextTooLong)));
-    assert!(typed("Answer in Thai.") && !typed("again"));
-    drop(running);
-    // whatever is left over is gone when the compaction turn begins
-    entry.turn.who_cell().keep_typed("", "left over");
-    let mut seen = Vec::new();
-    chats.compact(&entry, chats.epoch(), |_| {}, || seen.push(typed("left over") || typed("one"))).unwrap();
-    assert_eq!(seen, [false]);
 }
 
 /// Accepts `card` with a Stop that comes during the write: the test holds the bot store's file lock, so the write
@@ -5459,7 +5434,7 @@ fn s36_rule_cards_and_memory_cards_do_not_push_each_other_out() {
         let entry = Entry::new("t", None, Arc::new(Turns::default()));
         let since = entry.expiries();
         let card = |rule: bool, text: String| match rule {
-            true => chats.offer_rule(&entry, since, "c", 1, Some((text, None)), |_| {}),
+            true => chats.offer_rule(&entry, since, "c", 1, Some((text, None, false)), |_| {}),
             false => chats.offer(&entry, since, "c", 1, vec![text], true, |_| {}),
         };
         card(!rules_over, "the one".into());
@@ -5530,19 +5505,22 @@ fn s36_a_replace_card_keeps_both_keeps_the_old_one_or_replaces_it_and_undo_puts_
     hub.script(&json!([s36_rule_add(903, "Be brief.")]));
     t.call("chat_send", json!({ "chat": chat, "text": "say:ok" })).unwrap();
     let id = s36_card(&t, &chat, "Be brief.", true);
-    assert!(suggestions(&t, &chat).iter().find(|s| s["suggestionId"] == id).unwrap().get("replaces").is_none());
+    let card = suggestions(&t, &chat).into_iter().find(|s| s["suggestionId"] == id).unwrap();
+    assert_eq!((card.get("replaces"), &card["outside"]), (None, &json!(false)), "a chat only its owner typed into: no mark");
     assert_eq!(choose("rule_card_replace", &id).unwrap_err()["kind"], "suggestion_gone");
     choose("rule_card_accept", &id).unwrap();
 
-    // a chat that has read other text opens no card, and its row says why
+    // a chat that has read other text still asks: the card is marked, shows the old rule, and nothing changes before a press
     chats.index.remember_notes(&chat, &[format!("n_{}", "0".repeat(32))]).unwrap();
-    let (cards, kept) = (suggestions(&t, &chat).len(), s36_texts(&bots, "default"));
-    let replies = hub.lines("replies").len();
-    hub.script(&json!([s36_replace(904, "say:ok", "Be brief.")]));
+    let kept = std::fs::read(t.data.join("bots/rules.json")).unwrap();
+    hub.script(&json!([s36_replace(904, "Be terse.", "Be brief.")]));
     t.call("chat_send", json!({ "chat": chat, "text": "say:ok" })).unwrap();
-    wait_for(&t.events, |_| hub.lines("replies").len() > replies);
-    assert!(hub.lines("replies").pop().unwrap().to_string().contains("rule_outside"));
-    assert_eq!((suggestions(&t, &chat).len(), s36_texts(&bots, "default")), (cards, kept));
+    let id = s36_card(&t, &chat, "Be terse.", true);
+    let card = suggestions(&t, &chat).into_iter().find(|s| s["suggestionId"] == id).unwrap();
+    assert_eq!((&card["outside"], &card["replaces"]["text"]), (&json!(true), &json!("Be brief.")));
+    assert_eq!(std::fs::read(t.data.join("bots/rules.json")).unwrap(), kept);
+    choose("rule_card_replace", &id).unwrap();
+    assert!(s36_texts(&bots, "default").contains(&"Be terse.".to_owned()));
 }
 
 /// A message sent the moment DONE is heard starts a turn that clears the rule: the card's rule is taken before that

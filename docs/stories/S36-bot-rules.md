@@ -1,6 +1,6 @@
 # S36: Rules for a bot
 
-Status: done; changed 2027-01-01 (a chat with outside content gets the card too, with a warning) · Owner: Engineering Lead · PR: #386 (story), #387 to #394, #396 · Plan step: after S34
+Status: done; changed 2027-01-01 (a chat with outside content gets the card too, with a warning) · Owner: Engineering Lead · PR: #386 (story), #387 to #394, #396, #397 · Plan step: after S34
 
 ## Goal
 The owner tells a bot once how to work ("ต่อไปตอบเป็นภาษาไทยเสมอ", "always run the tests first") and every new chat of that bot follows it. The rules are a short list in the bot's settings that the owner can read, change and delete one by one.

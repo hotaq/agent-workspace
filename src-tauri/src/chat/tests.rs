@@ -2942,7 +2942,7 @@ fn a_turn_offers_nothing_once_its_chat_expired_and_only_its_last_part_can_propos
     entry.expire_suggestions();
     let mut sent = vec![];
     chats.offer(&entry, since, "c", 1, vec!["Use tabs.".into()], false, |s| sent.push(s));
-    chats.offer_rule(&entry, since, "c", 1, Some(("Use tabs.".into(), None)), |s| sent.push(s)); // S36: a rule card neither
+    chats.offer_rule(&entry, since, "c", 1, Some(("Use tabs.".into(), None, false)), |s| sent.push(s)); // S36: a rule card neither
     assert!(sent.is_empty() && entry.suggestions.lock().unwrap().list.is_empty(), "no id opened after the expiry");
     // none since: opened and sent under the one lock, so no expiry falls between the two
     let since = entry.expiries();

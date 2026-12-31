@@ -21,6 +21,11 @@ async function asked(page: Page, width: number, cards: Card[], refused: string[]
   await page.goto("/");
   await settle(page, "chat_list", true, { chats: [], next: null });
   await settle(page, "bot_list", true, { bots: own ? [OWN, DEFAULT] : [DEFAULT], pins: [], hidden: 0, broken: [], partial: false });
+  if (own) {
+    // a new chat starts as Default's: open Review's from its row (a drawer at 420)
+    if (width <= 560) await page.locator("button.list-toggle:visible").click();
+    await page.locator('nav [data-bot="rev"]').click();
+  }
   await settle(page, "chat_new", true, { chat: "c1", folder: null });
   const box = page.locator(`${pane} textarea`).last();
   await expect(box).toBeEnabled();

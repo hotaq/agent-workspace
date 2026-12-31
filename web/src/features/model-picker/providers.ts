@@ -1,23 +1,36 @@
 // S16: the providers (engines) a chat can use, and the rules for which of them this chat may pick. Logic only: no
-// markup, no copy. The model menu (ModelPicker.tsx) draws what this gives it; ChatPane passes in what it knows.
+// markup; its one piece of copy is the line on a model's row. The model menu (ModelPicker.tsx) draws what this gives it; ChatPane passes in what it knows.
 // To add a provider: one entry in `providersFor` (and its models); the rules below do not change.
 import type { Phase } from "../../app/ChatPane.tsx";
 import type { SwitchOptions } from "../chat/chat.ts";
+import { T } from "../../copy/strings.ts";
 
 export type ProviderId = "codex" | "claude";
 
 /** What Rust says about the Claude program on this Mac (`claude_status`) */
 export type ClaudeStatus = "not_downloaded" | "downloading" | "signed_out" | "signing_in" | "ready" | "failed" | "unsupported";
 
-/** The Claude models: the ids Rust takes (`chat_new_claude`), the names the screen shows */
+/** The Claude models the menus offer: the ids Rust takes (`chat_new_claude`), the names the screen shows */
 export const CLAUDE_MODELS = [
-  ["claude-opus-5-5", "Claude Opus 5.5"],
-  ["claude-sonnet-5-5", "Claude Sonnet 5.5"],
+  ["claude-fable-5-2", "Claude Fable 5.2"],
+  ["claude-opus-5-6", "Claude Opus 5.6"],
+  ["claude-sonnet-5-6", "Claude Sonnet 5.6"],
   ["claude-haiku-5-5", "Claude Haiku 5.5"],
 ] as const;
+/** Not offered any more; a chat or a bot that is on one keeps it, with its name and its row (S37) */
+const EARLIER = [
+  ["claude-opus-5-5", "Claude Opus 5.5"],
+  ["claude-sonnet-5-5", "Claude Sonnet 5.5"],
+] as const;
+const KNOWN = [...CLAUDE_MODELS, ...EARLIER];
 
+export const isOlderClaudeModel = (id: string | null | undefined): boolean => EARLIER.some(([m]) => m === id);
 /** The name of a Claude model id, or null for one this version does not know */
-export const claudeModelName = (id: string | null | undefined): string | null => CLAUDE_MODELS.find(([m]) => m === id)?.[1] ?? null;
+export const claudeModelName = (id: string | null | undefined): string | null => KNOWN.find(([m]) => m === id)?.[1] ?? null;
+export const claudeModelId = (name: string | null | undefined): string | undefined => KNOWN.find(([, n]) => n === name)?.[0];
+/** The rows of a list of Claude models: the offered ones, and the one `current` is on when it is an earlier one */
+export const claudeModels = (current: string | null | undefined): { id: string; name: string }[] =>
+  [...CLAUDE_MODELS, ...EARLIER.filter(([id]) => id === current)].map(([id, name]) => ({ id, name }));
 
 /** Why this chat cannot move to a provider: it has started (it stays with its engine). A new chat in a folder may take Claude (S17) */
 export type LockWhy = "started" | "folder" | "note" | "note_unlisted" | "note_history_unknown";
@@ -75,6 +88,8 @@ export type ProvidersInput = {
   claude: boolean;
   /** The name the screen shows for the Claude chat's model (null: not a Claude chat, or not known yet) */
   claudeModel?: string | null;
+  /** S37: the earlier model this chat was on and has not yet sent a message without: its row stays, to go back to */
+  claudeOlder?: string | null;
   phase: Phase;
   /** A message was sent while starting and waits to go to Codex */
   pending?: boolean;
@@ -153,8 +168,8 @@ export function providersFor(i: ProvidersInput): Providers {
       name: i.names.claude,
       status: kind === null ? "ready" : "needs",
       locked: claudeWhy !== null,
-      models: kind === null ? CLAUDE_MODELS.map(([id, name]) => ({ id, name, description: null })) : null,
-      selected: i.claude ? CLAUDE_MODELS.find(([, name]) => name === i.claudeModel)?.[0] ?? null : null,
+      models: kind === null ? claudeModels(i.claude ? i.claudeOlder ?? claudeModelId(i.claudeModel) : null).map((m) => ({ ...m, description: T.model.note[m.id] ?? null })) : null,
+      selected: i.claude ? claudeModelId(i.claudeModel) ?? null : null,
       // a Claude chat takes another Claude model while it is empty (same rule as going back to Codex); once it has
       // started, its model is the one it started with
       choose: kind === null && (!i.claude || codexWhy === null) ? (id) => (moves(i) ? i.onSwitchClaude ?? i.onChooseClaude : i.onChooseClaude)(id, claudeModelName(id) ?? id) : null,

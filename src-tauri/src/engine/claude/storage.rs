@@ -262,6 +262,12 @@ pub(crate) fn read_session_for(data: &Path, account: &str, folder: Option<&Path>
     parse_session_file(file, id, true)
 }
 
+/// A session file also holds the command line's name of a model (`requestedModel`, `api-request`): the `[1m]` of
+/// [`super::protocol::cli_model`] is not part of the model (S37)
+fn plain_model(name: &str) -> String {
+    name.strip_suffix("[1m]").unwrap_or(name).to_owned()
+}
+
 fn parse_session_file(file: File, id: &str, full: bool) -> Result<SavedSession, CodexError> {
     let mtime = file
         .metadata()
@@ -335,7 +341,7 @@ fn parse_session_file(file: File, id: &str, full: bool) -> Result<SavedSession, 
             "system" if full => compacted |= value["subtype"] == "compact_boundary",
             "api-request" if full => {
                 if let Some(m) = value["params"]["model"].as_str() {
-                    request_model = Some(m.to_owned());
+                    request_model = Some(plain_model(m));
                 }
             }
             "user" => {
@@ -423,7 +429,7 @@ fn parse_session_file(file: File, id: &str, full: bool) -> Result<SavedSession, 
                     .and_then(Value::as_str)
                     .or_else(|| obj.get("requestedModel").and_then(Value::as_str))
                 {
-                    assistant_model = Some(m.to_owned());
+                    assistant_model = Some(plain_model(m));
                 }
                 for block in message.get("content").and_then(Value::as_array).into_iter().flatten() {
                     if block.get("type").and_then(Value::as_str) == Some("tool_use")
@@ -891,6 +897,17 @@ mod tests {
         assert!(enc.len() > 201);
         assert_eq!(&enc[..200], &long.replace('/', "-")[..200]);
         assert_eq!(enc.as_bytes()[200], b'-');
+    }
+
+    #[test]
+    fn the_1m_mark_of_the_command_line_is_not_part_of_a_saved_model() {
+        let root = tmp_dir("plain-model");
+        let _clean = Cleanup(root.clone());
+        let id = "01234567-89ab-cdef-0123-456789abcdef";
+        let user = r#"{"type":"user","timestamp":"2026-12-07T10:00:01Z","message":{"role":"user","content":"hi"}}"#;
+        let answer = r#"{"type":"assistant","requestedModel":"claude-sonnet-5-6[1m]","message":{"role":"assistant","content":[{"type":"text","text":"ok"}]}}"#;
+        write_private(&test_session_path(&root, "default", id), &[user, answer].join("\n"));
+        assert_eq!(read_session(&root, "default", id).unwrap().model, "claude-sonnet-5-6");
     }
 
     #[test]

@@ -3598,7 +3598,7 @@ fn i104_a_bots_own_folder_refused_for_a_name_says_which_reason() {
         // both reasons are Codex's own: a Claude chat of such a bot has its folder, so it never shows Codex's words
         let log = Arc::new(claude_tests::SpawnLog::default());
         t.app.state::<Arc<Chats>>().set_claude_test(ClaudeStatus::Ready, Duration::from_secs(60), log.spawner());
-        let made = t.call("chat_new", json!({ "bot": s35_bot(&t, None), "engine": "claude", "model": crate::engine::claude::protocol::MODELS[1] })).unwrap();
+        let made = t.call("chat_new", json!({ "bot": s35_bot(&t, None), "engine": "claude", "model": crate::engine::claude::protocol::DEFAULT_MODEL })).unwrap();
         assert_eq!((made["folder"].is_string(), made.get("folderSkipped")), (true, None), "{made}");
         t.app.state::<Arc<Chats>>().close();
     }
@@ -3630,7 +3630,7 @@ fn s35_default_gets_its_own_folder_at_the_first_send_and_keeps_its_servers_there
     // the other engine does not get it, and is told before it sends
     let held = t.call("default_folder", json!({ "engine": "claude" })).unwrap();
     assert_eq!((held["path"].as_str(), held["skipped"]["why"].as_str()), (own.to_str(), Some("in_use")), "{held}");
-    let error = t.call("chat_new", json!({ "ownFolder": true, "engine": "claude", "model": crate::engine::claude::protocol::MODELS[1] })).unwrap_err();
+    let error = t.call("chat_new", json!({ "ownFolder": true, "engine": "claude", "model": crate::engine::claude::protocol::DEFAULT_MODEL })).unwrap_err();
     assert_eq!((error["kind"].as_str(), error["why"].as_str()), (Some("bot_folder"), Some("in_use")), "{error}");
     // a bot's chat that the owner points there has no server
     let bot = s35_bot(&t, None);
@@ -3664,7 +3664,7 @@ fn s35_an_empty_chat_that_changes_engine_asks_for_the_bots_own_folder_again() {
     t.app.state::<Arc<Chats>>().set_claude_test(ClaudeStatus::Ready, Duration::from_secs(60), log.spawner());
     let bot = s35_bot(&t, None);
     let own = std::fs::canonicalize(&t.data).unwrap().join("me/Thoth/Bots/Scribe");
-    let to_claude = |old: &Value| t.call("chat_new", json!({ "engine": "claude", "model": crate::engine::claude::protocol::MODELS[1], "replace": old["chat"], "ownFolder": true })).unwrap();
+    let to_claude = |old: &Value| t.call("chat_new", json!({ "engine": "claude", "model": crate::engine::claude::protocol::DEFAULT_MODEL, "replace": old["chat"], "ownFolder": true })).unwrap();
     let first = t.call("chat_new", json!({ "bot": bot })).unwrap();
     let moved = to_claude(&first);
     assert_eq!((moved["folder"].as_str(), moved["ownFolder"].as_bool()), (own.to_str(), Some(true)), "{moved}");
@@ -4488,7 +4488,7 @@ fn s33_a_claude_bot_starts_its_chat_with_its_engine_level_and_instructions() {
     chats.refresh_empty(); // as `chat_send` does before the first message
     let entry = chats.entry(&chat).unwrap();
     let claude = entry.claude.as_ref().expect("a Claude chat");
-    assert_eq!((claude.model(), claude.effort().as_deref()), ("claude-sonnet-5-5", Some("high")));
+    assert_eq!((claude.model(), claude.effort().as_deref()), ("claude-sonnet-5-6", Some("high")));
     assert_eq!(claude.instructions(), Some(format!("{INSTRUCTIONS_HEADER}\n\nalways end with HERON")));
     let owned = t.call("chat_new", json!({ "bot": a, "model": "claude-sonnet-5-5" })).unwrap()["chat"].as_str().unwrap().to_owned();
     assert_eq!(chats.entry(&owned).unwrap().claude.as_ref().unwrap().effort(), None, "the owner's model drops the bot's level");

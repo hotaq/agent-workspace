@@ -22,7 +22,7 @@ import { DRAG } from "./titlebar.ts";
 import { focusWithDeferredRing } from "../ui/focus.ts";
 import { type FolderList, type FolderRow, placeFolderChats } from "../features/folder/folder.ts";
 import { type Api, type ChatRow, type ErrorPayload, chatGroup, titleOf } from "../features/chat/chat.ts";
-import { CLAUDE_MODELS, type ClaudeStatus } from "../features/model-picker/providers.ts";
+import { claudeModelName, type ClaudeStatus } from "../features/model-picker/providers.ts";
 import { type GroupKey, T } from "../copy/strings.ts";
 import { S } from "../copy/settings.ts";
 import { FAILED_NOTE, LOADING_NOTE, type Paging, fieldKey, noMatchNote, searchKey, searchView, wantsPage } from "../features/chats/search.ts";
@@ -133,7 +133,7 @@ export function scopedApi(api: Api, pane: { chat: string | null; folder?: string
           const claude = pane.bot?.engine === "claude";
           if (claude) made(r.chat, null, true);
           else made(r.chat);
-          const model = claude && (CLAUDE_MODELS.some(([id]) => id === pane.bot?.model) ? pane.bot!.model : CLAUDE_DEFAULT);
+          const model = claude && (claudeModelName(pane.bot?.model) ? pane.bot!.model : CLAUDE_DEFAULT);
           return { chat: r.chat, loaded: false, turns: [], lastTurn: 0, folder: r.folder, ...(claude && { engine: "claude", model }), ...(r.folderSkipped !== undefined && { folderSkipped: r.folderSkipped }), ...(r.ownFolder && { ownFolder: true }) } as T;
         });
       }

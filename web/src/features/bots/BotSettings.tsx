@@ -15,7 +15,7 @@ import { Chevron } from "../../ui/icons.tsx";
 import type { Api, ErrorPayload } from "../chat/chat.ts";
 import { refusedWhy, tilde } from "../folder/folder.ts";
 import { effortWord, LIST_CMD, type Model, readModels } from "../model-picker/modelpick.ts";
-import { CLAUDE_MODELS } from "../model-picker/providers.ts";
+import { claudeModels } from "../model-picker/providers.ts";
 import { effectiveLevel, inside, type Level, RANK } from "../notes/level.ts";
 import { BotRules, type RulesGuard } from "../rules/Rules.tsx";
 import { BotAvatar, type BotColour } from "./BotAvatar.tsx";
@@ -210,7 +210,7 @@ export function BotSettings({ api, bot, bots, place, deletion, narrow, toolbar, 
   }, [api, draft.engine, form]);
 
   const listed = draft.engine === "claude" ? claude : codex;
-  const models = listed.length > 0 ? listed : draft.engine === "claude" ? CLAUDE_MODELS.map(([m, name]) => ({ id: m, name })) : [];
+  const models = draft.engine === "claude" ? claudeModels(saved.current.model) : listed;
   const efforts = listed.find((m) => m.id === draft.model)?.efforts.map((e) => e.effort) ?? [];
   const colour = (draft.color >= 1 && draft.color <= 8 ? draft.color : 8) as BotColour;
   const used = chars(draft.instructions);

@@ -4,7 +4,7 @@ import { DRAG } from "../../app/titlebar.ts";
 import { B } from "../../copy/bots.ts";
 import type { Api, ErrorPayload } from "../chat/chat.ts";
 import { LIST_CMD, type Model, readModels } from "../model-picker/modelpick.ts";
-import { CLAUDE_MODELS } from "../model-picker/providers.ts";
+import { claudeModels } from "../model-picker/providers.ts";
 import type { BotColour } from "./BotAvatar.tsx";
 import { BackButton } from "./BotsLook.tsx";
 import { type Bot, MAX_BOTS } from "./listing.ts";
@@ -12,8 +12,8 @@ import { type BotDraft, type BotErrorKind, type BotErrors, chars, INSTRUCTIONS_M
 
 export const NAME_MAX = 40;
 export const ROLE_MAX = 24;
-/** Claude's model when a bot names none (Rust's `MODELS[1]`) */
-export const CLAUDE_DEFAULT = CLAUDE_MODELS[1][0];
+/** Claude's model when a bot names none (Rust's `DEFAULT_MODEL`) */
+export const CLAUDE_DEFAULT = "claude-sonnet-5-6";
 
 export const CLOSE = <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M5 5l8 8M13 5l-8 8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>;
 
@@ -55,7 +55,8 @@ export function BotCreate({ api, used, count, narrow, toolbar, behind, onCreated
   }, [api, draft.engine]);
 
   const listed = draft.engine === "codex" ? codex : claude;
-  const models = listed.length > 0 ? listed : draft.engine === "claude" ? CLAUDE_MODELS.map(([id, name]) => ({ id, name })) : [];
+  // Rust also lists the earlier Claude models, for the chats that are on them; a new bot is not offered those (S37)
+  const models = draft.engine === "claude" ? claudeModels(null) : listed;
   const efforts = listed.find((m) => m.id === draft.model)?.efforts.map((e) => e.effort) ?? [];
   const full = tooMany || count >= MAX_BOTS;
 

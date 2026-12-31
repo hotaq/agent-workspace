@@ -121,7 +121,7 @@ export function RulesSection({ bot, rows, busy, panel, onAdd, onEdit, onUndo, on
 
   const over = panel ? tooMany(panel.text) : 0;
   const error = over ? S.tooLong(over) : panel?.error;
-  const said = panel?.held ?? error;
+  const said = error ?? panel?.held; // why it can't be saved outlasts "Save or cancel…"
   const box = panel && (
     <div className="mem-panel" role="group" aria-label={R.field} onKeyDown={(e) => {
       if (e.key !== "Escape" || e.nativeEvent.isComposing) return;

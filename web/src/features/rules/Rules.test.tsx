@@ -267,15 +267,30 @@ test("typed words keep the page and the other rows: nothing is saved or dropped 
   expect(await leave()).toBe(true);
 });
 
-test("a refused text that keeps the page keeps Save off", async () => {
-  const s = store();
+test.each([
+  ["a password", "rule_secret", "sample", R.settings.refused.secret],
+  ["hidden characters", "rule_hidden", "sample", R.settings.refused.hidden],
+  ["too long", undefined, "x".repeat(201), R.settings.tooLong(1)],
+])("%s: another row or leaving keeps the reason said, focus goes back and Save stays off", async (_, kind, text, why) => {
+  const s = store("one");
   await mount(s);
   await click(button(R.add));
-  await type("sample");
-  s.fail.rule_create = "rule_secret";
-  await click(button(R.settings.save));
+  await type(text);
+  if (kind) {
+    s.fail.rule_create = kind;
+    await click(button(R.settings.save));
+  }
+  (active() as HTMLElement).blur();
+  await click(button("one"));
+  expect([field().value, held(), active(), button(R.settings.save).disabled]).toEqual([text, why, field(), true]);
+  expect($(".mem-panel .rule-err")!.getAttribute("role")).toBe("alert"); // said again for the press that did nothing
+  (active() as HTMLElement).blur();
   expect(await leave()).toBe(false);
-  expect([held(), button(R.settings.save).disabled]).toEqual([T.memoryPage.finishFirst, true]);
+  expect([held(), active()]).toEqual([why, field()]);
+  await type("short");
+  expect(held()).toBeUndefined();
+  await click(button("one"));
+  expect(held()).toBe(T.memoryPage.finishFirst); // with no reason left, the line is back
 });
 
 test("leaving during a save waits for its answer", async () => {

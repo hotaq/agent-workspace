@@ -135,6 +135,7 @@ export const T = {
     missing: "This chat’s file is no longer on this Mac.",
     notOurs: "This chat wasn’t made by this app.",
     unsafe: "Codex refused this app’s safe settings for this chat.",
+    unsafeClaude: "Claude refused this app’s safe settings for this chat.",
     /** S10: a saved folder chat whose folder no longer passes (moved, now a link, …): the folder first, then why (UX/UI) */
     folderRefused: (why: string, path: string) => `This chat’s work folder ${path} can’t be used now. ${why} Fix the folder, then click Try again.`,
     folderGoneTitle: "This chat’s folder can’t be used",
@@ -192,6 +193,8 @@ export const T = {
     badTitle: "Enter a name of up to 512 bytes on one line.",
     unavailable: "This chat is no longer available.",
     wait: "Codex didn’t answer.",
+    /** S37: a Claude chat that could not be renamed, archived, unarchived or deleted: the whole line, it never names Codex */
+    claudeAgain: (action: string) => `Couldn’t ${action} it. Try again.`,
     recordUpdate: "Codex changed the chat, but the app couldn’t save the folder record.",
     /** S18 L4: the chat is gone from the app, but a part of it was archived in Codex or in neither of Codex's lists, so it was left there */
     notListed: "Deleted here. A part of this chat may still be in Codex (archived there, or moved to another folder or account?).",
@@ -633,13 +636,21 @@ export const T = {
     // the model's safeguards declined the message: no button, the same text would be declined again
     refused: { title: "Claude declined this message", body: "Try asking in a different way, or switch to another model." },
     // a send that failed before Claude got the message (it did not start): not an answer that failed (UX/UI)
-    modelFailed: { title: "Claude couldn’t start the new model", body: "This chat stays on its old model. Send again to use it." },
+    modelFailed: { title: "Claude couldn’t start the new model", body: "This chat is still on its old model. Send again to get a reply from it." },
     startFailedCard: { title: "Claude couldn’t start", body: "Claude didn’t get your message. Send again, or start a new chat if this keeps happening." },
     /** The Claude group's one state row in the model picker (§1) */
     row: {
       out: { title: "Sign in to use Claude…", note: "Uses your own Claude account" },
       downloading: { title: "Downloading Claude…", note: "Sign-in comes next. You can keep using Codex." },
       failed: { title: "Couldn’t download Claude", note: "Check the connection, then click to try again" },
+    },
+    /** S37: in the sign-in card's place when a saved chat only lacks the Claude program (an app update pins a new one) */
+    update: {
+      title: "Download Claude",
+      body: "This version of Thoth needs a newer Claude, about 160 MB.",
+      failed: "Couldn’t download Claude.",
+      placeholder: "Download Claude to send",
+      status: "Update needed",
     },
     /** The sign-in card (§2): a button, the browser, back to the app; nothing to paste */
     signIn: {

@@ -1754,7 +1754,9 @@ fn a_claude_folder_chat_whose_init_gate_refuses_is_still_the_chat_that_cannot_go
     // an init that is not the read-only one (the engine's gate) comes after the prompt is written: the closed card, as before
     *t.init_env.lock().unwrap() = vec![("FAKE_PERMISSION_MODE", "bypassPermissions")];
     let made = t.new_chat().unwrap();
-    assert_eq!(send_claude_sync(&t.chats, &made.chat, "hello").unwrap_err().kind, "unsafe");
+    let refused = send_claude_sync(&t.chats, &made.chat, "hello").unwrap_err();
+    assert_eq!(refused.kind, "unsafe");
+    assert!(refused.message.starts_with("stopped for safety: "), "{}", refused.message);
 }
 
 

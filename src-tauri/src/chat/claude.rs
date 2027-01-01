@@ -1179,13 +1179,14 @@ impl Chats {
                         "claude_max_chats",
                         "Three Claude sessions are answering right now. Try again when one finishes.",
                     ),
+                    // S37: not the shared error's own words, which name Codex; this also comes after the message was sent
+                    CodexError::Unsafe(what) => error("unsafe", &format!("stopped for safety: {what}")),
                     CodexError::NotSent
                     | CodexError::Stopped
                     | CodexError::Closed
                     | CodexError::TextTooLong
                     | CodexError::NotOurs
                     | CodexError::Missing
-                    | CodexError::Unsafe(_)
                     | CodexError::IndexFull
                     | CodexError::UnsafeFolder(_)
                     // I93: it is the folder, whether Claude had started or not: the screen says so

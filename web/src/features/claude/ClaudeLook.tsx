@@ -2,6 +2,7 @@
 // props and calls back; no state, no invoke, no timers. Dev wires the logic; the look is app.css (tokens only).
 import { T } from "../../copy/strings.ts";
 import { type Engine, ErrGlyph } from "../../ui/icons.tsx";
+import type { ClaudeStatus } from "../model-picker/providers.ts";
 
 /** The engine's name as the screen says it */
 export const engineName = (e: Engine) => T.engine[e];
@@ -38,6 +39,24 @@ export const SignInCard = ({ phase, onSignIn, onCancel }: { phase: SignInPhase; 
               <button className="act quiet label" type="button" onClick={onCancel}>{S.cancel}</button>
             </>
           : <button className="act label" type="button" onClick={onSignIn}>{bad ? S.retry : S.button}</button>}
+      </div>
+    </div>
+  );
+};
+
+/** S37: the sign-in card's look, in its place when only the Claude program is missing. Cancel closes the card; nothing
+ *  can stop the download itself */
+export const UpdateCard = ({ status, onDownload, onCancel }: { status: ClaudeStatus | null; onDownload: () => void; onCancel: () => void }) => {
+  const S = T.claude.update;
+  const busy = status === "downloading";
+  return (
+    <div className="err calm" role="status" data-sign-in="update">
+      <h2>{S.title}</h2>
+      <p>{S.body}</p>
+      {status === "failed" && <p className="sign-err">{S.failed}</p>}
+      <div className="err-acts">
+        <button className="act label" type="button" aria-disabled={busy || undefined} onClick={busy ? undefined : onDownload}>{busy ? T.claude.row.downloading.title : T.claude.download}</button>
+        {busy && <button className="act quiet label" type="button" onClick={onCancel}>{T.claude.signIn.cancel}</button>}
       </div>
     </div>
   );

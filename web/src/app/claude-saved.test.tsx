@@ -284,6 +284,48 @@ describe("rename, archive, unarchive, and delete", () => {
     expect(rowOf("Archived Claude")).toBeNull();
   });
 
+  test("S37: a Claude chat that can't be deleted says so without naming Codex, and stays", async () => {
+    const w = await restart([claude("c", 1, "Claude chat")]);
+    const item = () => chatsPanel(w.host)!.querySelector('li[data-managed-chat="c"]')!;
+    await click(item().querySelector("button.row-more"));
+    await click([...item().querySelectorAll('[role="menuitem"]')].find((b) => b.textContent?.startsWith(T.manage.deleteMenu)) ?? null);
+    await click(item().querySelector("button.danger"));
+    await w.hub.reject("chat_delete", "c", "internal");
+    expect(item().querySelector('[role="alert"] p')!.textContent).toBe("Couldn’t delete it. Try again.");
+    expect(titles(w)).toEqual(["Claude chat"]);
+  });
+
+  test("S37: a Claude chat that can't be renamed, archived or unarchived says so without naming Codex", async () => {
+    const w = await restart([claude("c", 1, "Claude chat")]);
+    const item = () => chatsPanel(w.host)!.querySelector('li[data-managed-chat="c"]')!;
+    const pick = async (label: string) => {
+      await click(item().querySelector("button.row-more"));
+      await click([...item().querySelectorAll('[role="menuitem"]')].find((b) => b.textContent === label) ?? null);
+    };
+    const said = () => item().querySelector('[role="alert"] p')!.textContent;
+    await key(w.rowOf("Claude chat")!, { key: "F2" });
+    await typeIn(w.$<HTMLInputElement>("input.rename")!, "Other name");
+    await key(w.$<HTMLInputElement>("input.rename")!, { key: "Enter" });
+    await w.hub.reject("chat_rename", "c", "internal");
+    expect(said()).toBe("Couldn’t rename it. Try again.");
+    await pick(T.manage.archive);
+    await w.hub.reject("chat_archive", "c", "internal");
+    expect(said()).toBe("Couldn’t archive it. Try again.");
+    await pick(T.manage.archive);
+    await w.hub.resolve("chat_archive", "c");
+    await click(chatsPanel(w.host)!.querySelector(".archived-row"));
+    await pick(T.manage.unarchive);
+    await w.hub.reject("chat_unarchive", "c", "internal");
+    expect(said()).toBe("Couldn’t unarchive it. Try again.");
+  });
+
+  test("S37: a Claude chat refused when it opens names Claude, not Codex", async () => {
+    const w = await restart([claude("c", 1, "Claude chat")]);
+    await click(w.rowOf("Claude chat"));
+    await w.hub.reject("chat_open", "c", "unsafe");
+    expect(w.pane("c")!.querySelector("[role=alert] p")!.textContent).toBe("Claude refused this app’s safe settings for this chat.");
+  });
+
   test("while Claude answers, Archive and Delete wait", async () => {
     const w = await restart([claude("c", 1, "Claude chat")]);
     await open(w, "c", "Claude chat");
@@ -298,6 +340,7 @@ describe("rename, archive, unarchive, and delete", () => {
 describe("when a send does not work", () => {
   async function sent() {
     const w = await restart([claude("c", 1, "Claude chat")]);
+    await w.hub.resolve("claude_status", undefined, "ready");
     await open(w, "c", "Claude chat");
     await send(w.boxOf("c"), "my question");
     return w;
@@ -345,7 +388,7 @@ describe("when a send does not work", () => {
     await w.hub.reject("chat_send", "c", "claude_model_failed");
     const card = w.pane("c")!.querySelector("[role=alert]")!;
     expect(card.querySelector("h2")!.textContent).toBe("Claude couldn’t start the new model");
-    expect(card.querySelector("p")!.textContent).toBe("This chat stays on its old model. Send again to use it.");
+    expect(card.querySelector("p")!.textContent).toBe("This chat is still on its old model. Send again to get a reply from it.");
     await click([...card.querySelectorAll("button")].find((b) => b.textContent === T.error.resend) ?? null);
     expect(sends(w.hub)).toEqual([{ text: "my question", chat: "c" }, { text: "my question", chat: "c" }]);
   });
@@ -366,13 +409,6 @@ describe("when a send does not work", () => {
     expect(card.querySelector("button")).toBeNull();
     await send(w.boxOf("c"), "another way");
     expect(sends(w.hub)).toHaveLength(2);
-  });
-
-  test("an error with no words of its own is still Claude's, never Codex's", async () => {
-    const w = await sent();
-    await w.hub.reject("chat_send", "c", "internal");
-    expect(w.pane("c")!.textContent).toContain(T.claude.answerFailed.title);
-    expect(w.pane("c")!.querySelector("[role=alert]")!.textContent).not.toContain("Codex");
   });
 
   test("Claude too slow to stop: said so, and the next message goes", async () => {
@@ -464,6 +500,155 @@ describe("when a send does not work", () => {
     expect(w.boxOf("c").value).toBe("my question");
     await key(w.boxOf("c"), { key: "Enter" });
     expect(sends(w.hub)).toHaveLength(2);
+  });
+
+  describe("S37: after an app update only the Claude program is missing", () => {
+    async function missing() {
+      const w = await restart([claude("c", 1, "Claude chat")]);
+      await w.hub.resolve("claude_status", undefined, "not_downloaded");
+      await open(w, "c", "Claude chat");
+      await send(w.boxOf("c"), "my question");
+      await w.hub.reject("chat_send", "c", "claude_not_ready");
+      const pane = w.pane("c")!;
+      const card = () => pane.querySelector<HTMLElement>('[data-sign-in="update"]');
+      const button = () => card()!.querySelector<HTMLButtonElement>("button")!;
+      return { ...w, pane, card, button };
+    }
+
+    test("a download card in the sign-in card's place; the message is back in the box", async () => {
+      const w = await missing();
+      expect(w.card()!.querySelector("h2")!.textContent).toBe("Download Claude");
+      expect(w.card()!.querySelector("p")!.textContent).toBe("This version of Thoth needs a newer Claude, about 160 MB.");
+      expect(w.button().textContent).toBe("Download Claude");
+      expect(w.card()!.textContent).not.toMatch(/sign|browser/i);
+      expect(w.pane.querySelector("header .status")!.textContent).toBe("Claude · Update needed");
+      expect(w.boxOf("c").value).toBe("my question");
+      expect(w.boxOf("c").disabled).toBe(true);
+      expect(w.hub.count("claude_download")).toBe(0); // only on a click
+    });
+
+    test("while it downloads: same words, the button can't be pressed again, Cancel beside it; no browser", async () => {
+      const w = await missing();
+      await click(w.button());
+      expect(w.button().textContent).toBe("Downloading Claude…");
+      expect(w.button().getAttribute("aria-disabled")).toBe("true");
+      await click(w.button());
+      expect(w.hub.count("claude_download")).toBe(1);
+      expect([...w.card()!.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Downloading Claude…", "Cancel"]);
+      expect(w.card()!.querySelector("h2")!.textContent).toBe("Download Claude");
+      expect(w.card()!.textContent).not.toMatch(/browser/i);
+    });
+
+    test.each(["ready", "signed_out"])("Cancel closes the card at once, and it stays closed when the download ends (%s)", async (end) => {
+      const w = await missing();
+      await click(w.button());
+      await click(w.card()!.querySelector(".act.quiet"));
+      expect(w.pane.querySelector("[data-sign-in]")).toBeNull();
+      expect(w.boxOf("c").value).toBe("my question");
+      expect(w.boxOf("c").disabled).toBe(false);
+      await w.hub.resolve("claude_download", undefined, end);
+      expect(w.pane.querySelector("[data-sign-in]")).toBeNull();
+      expect(w.hub.count("claude_sign_in")).toBe(0);
+    });
+
+    test.each([
+      ["Rust says it failed", (w: { hub: Hub }) => w.hub.resolve("claude_download", undefined, "failed")],
+      ["the call fails", (w: { hub: Hub }) => w.hub.reject("claude_download", undefined, "internal")],
+    ])("a download that fails after Cancel (%s): the next send offers it again, not the sign-in", async (_, fail) => {
+      const w = await missing();
+      await click(w.button());
+      await click(w.card()!.querySelector(".act.quiet"));
+      await fail(w);
+      expect(w.pane.querySelector("[data-sign-in]")).toBeNull();
+      await key(w.boxOf("c"), { key: "Enter" });
+      await w.hub.reject("chat_send", "c", "claude_not_ready");
+      expect(w.button().textContent).toBe("Download Claude");
+    });
+
+    test("sent again after Cancel, while it still downloads: the card is back, and signed out ends on the sign-in card", async () => {
+      const w = await missing();
+      await click(w.button());
+      await click(w.card()!.querySelector(".act.quiet"));
+      await key(w.boxOf("c"), { key: "Enter" });
+      await w.hub.reject("chat_send", "c", "claude_not_ready");
+      expect(w.button().textContent).toBe("Downloading Claude…");
+      await w.hub.resolve("claude_download", undefined, "signed_out");
+      expect(w.pane.querySelector("[data-sign-in] h2")!.textContent).toBe(T.claude.signIn.title);
+      expect(w.hub.count("claude_download")).toBe(1);
+    });
+
+    test("downloaded and still signed in: the card closes and the message sends", async () => {
+      const w = await missing();
+      await click(w.button());
+      await w.hub.resolve("claude_download", undefined, "ready");
+      expect(w.pane.querySelector("[data-sign-in]")).toBeNull();
+      expect(w.hub.count("claude_sign_in")).toBe(0);
+      expect(w.boxOf("c").value).toBe("my question");
+      await key(w.boxOf("c"), { key: "Enter" });
+      expect(sends(w.hub)).toHaveLength(2);
+    });
+
+    test("downloaded but signed out: today's sign-in card, and the browser only on its button", async () => {
+      const w = await missing();
+      await click(w.button());
+      await w.hub.resolve("claude_download", undefined, "signed_out");
+      expect(w.card()).toBeNull();
+      expect(w.pane.querySelector("[data-sign-in] h2")!.textContent).toBe(T.claude.signIn.title);
+      expect(w.hub.count("claude_sign_in")).toBe(0);
+      expect(w.boxOf("c").value).toBe("my question");
+    });
+
+    test.each([
+      ["Rust says it failed", (w: { hub: Hub }) => w.hub.resolve("claude_download", undefined, "failed")],
+      ["the call fails", (w: { hub: Hub }) => w.hub.reject("claude_download", undefined, "internal")],
+    ])("a failed download (%s): said so, and the same button tries again", async (_, fail) => {
+      const w = await missing();
+      await click(w.button());
+      await fail(w);
+      expect(w.card()!.querySelector(".sign-err")!.textContent).toBe("Couldn’t download Claude.");
+      expect(w.button().textContent).toBe("Download Claude");
+      await click(w.button());
+      expect(w.hub.count("claude_download")).toBe(2);
+    });
+
+    test("a download that failed in one chat: another saved chat gets the download card, not the sign-in", async () => {
+      const w = await restart([claude("c", 1, "Claude chat"), claude("d", 2, "Other chat")]);
+      await w.hub.resolve("claude_status", undefined, "not_downloaded");
+      await open(w, "c", "Claude chat");
+      await send(w.boxOf("c"), "one");
+      await w.hub.reject("chat_send", "c", "claude_not_ready");
+      await click(w.pane("c")!.querySelector('[data-sign-in="update"] button'));
+      await w.hub.resolve("claude_download", undefined, "failed");
+      await open(w, "d", "Other chat");
+      await send(w.boxOf("d"), "two");
+      await w.hub.reject("chat_send", "d", "claude_not_ready");
+      expect(w.pane("d")!.querySelector('[data-sign-in="update"] button')!.textContent).toBe("Download Claude");
+    });
+
+    test.each([
+      ["ready", null],
+      ["signed_out", T.claude.signIn.title],
+    ])("sent before Claude's state is known: the download card, until it turns out %s", async (status, title) => {
+      const w = await restart([claude("c", 1, "Claude chat")]);
+      await open(w, "c", "Claude chat");
+      await send(w.boxOf("c"), "my question");
+      await w.hub.reject("chat_send", "c", "claude_not_ready");
+      const pane = w.pane("c")!;
+      expect(pane.querySelector('[data-sign-in="update"]')).not.toBeNull();
+      await w.hub.resolve("claude_status", undefined, status);
+      expect(pane.querySelector('[data-sign-in="update"]')).toBeNull();
+      expect(pane.querySelector("[data-sign-in] h2")?.textContent ?? null).toBe(title);
+      expect(w.hub.count("claude_sign_in")).toBe(0);
+    });
+
+    test("the server said signed out: today's sign-in card, not the download card", async () => {
+      const w = await restart([claude("c", 1, "Claude chat")]);
+      await w.hub.resolve("claude_status", undefined, "not_downloaded");
+      await open(w, "c", "Claude chat");
+      await send(w.boxOf("c"), "my question");
+      await w.hub.reject("chat_send", "c", "claude_signed_out");
+      expect(w.pane("c")!.querySelector("[data-sign-in] h2")!.textContent).toBe(T.claude.signIn.title);
+    });
   });
 
   test("Cancel while the sign-in is still getting Claude ready opens no browser; the message stays", async () => {

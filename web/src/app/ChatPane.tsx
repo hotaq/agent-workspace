@@ -5,7 +5,7 @@ import { Fragment, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo
 import { T } from "../copy/strings.ts";
 import { DRAG, NO_DRAG } from "./titlebar.ts";
 import { type Answer, type Api, type ErrorPayload, type PiecePayload, type BoxState, type QueuePart, type Seg, type HistoryTurn, type Opened, type DefaultFolder, type FolderSkipped, type SwitchOptions, type Switched, type Handoff, type SteerModes, STEER_DEFAULT, steerModes, NOT_SAVED, RESTARTED, MAX_TEXT_BYTES, QUEUE_SEQ, edited, emptyBox, putBack, queueLines, addPiece, answerParts, answerText, applyParts, endPart, joinBack, PIECE, COMPACTED, RULES_UNREAD, byteLength, errorCopy, restartingText, startingText, waitingText, STOPPING_HINT, STOPPING_LONG_MS, stoppingLongText } from "../features/chat/chat.ts";
-import { ClaudeEmpty, ClosedCard, SignInCard, type SignInPhase } from "../features/claude/ClaudeLook.tsx";
+import { ClaudeEmpty, ClosedCard, SignInCard, type SignInPhase, UpdateCard } from "../features/claude/ClaudeLook.tsx";
 import { Mark } from "../ui/Brand.tsx";
 import { EngineIcon, ErrGlyph } from "../ui/icons.tsx";
 import { ReplyActions } from "../ui/Copy.tsx";
@@ -219,6 +219,9 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
     if (onClaudeStatus) onClaudeStatus(s);
     else setLocalClaudeStatus(s);
   };
+  /** For a reply that comes after the render that sent it */
+  const claudeStatusNow = useRef(claudeStatus);
+  claudeStatusNow.current = claudeStatus;
   const [claudeStartError, setClaudeStartError] = useState<ClaudeStartError>(null);
   /** Going back to Codex failed (the empty Claude chat stays): what to say */
   const [backError, setBackError] = useState<string | null>(null);
@@ -238,7 +241,8 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
   const STOP_ONLY = [T.hint.working[0], ""]; // until Rust has said what this engine can do: only Esc is promised
   /** A move to Claude picked while Codex answers: it runs when the reply ends */
   const switchWait = useRef<{ id: string; name: string } | null>(null);
-  const [signIn, setSignInPhase] = useState<SignInPhase | null>(null);
+  /** The card in an unready Claude chat: the sign-in card, or (S37, "update") the download card in its place */
+  const [signIn, setSignInPhase] = useState<SignInPhase | "update" | null>(null);
   const claudeSetup = useRef<ClaudeSetupCommand | "canceling" | null>(null);
   const cancelClaudeSignIn = () => {
     if (claudeSetup.current !== "claude_sign_in") return;
@@ -648,7 +652,10 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
         if (kind === "claude_max_chats") setClaudeStartError("full");
         else {
           signedOutByServer.current = kind === "claude_signed_out";
-          showSignIn("ready");
+          // S37: an app update pins a new Claude, so a saved chat may lack only the program: download it, no sign-in
+          // not known yet (null) or a failed download count as missing: "ready" or "signed_out" moves the card on by itself
+          const missing = [null, "not_downloaded", "downloading", "failed"].includes(claudeStatusNow.current);
+          showSignIn(kind === "claude_not_ready" && opening !== undefined && missing ? "update" : "ready");
         }
         // the sign-in stopped being good while the app said Ready: Rust now says signed out too, so the picker agrees, and the box says why
         if (kind === "claude_signed_out") {
@@ -1386,10 +1393,19 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
   };
 
   const signedOutByServer = useRef(false);
-  const showSignIn = (state: SignInPhase | null) => {
+  const showSignIn = (state: SignInPhase | "update" | null) => {
     setSignInPhase(state);
     hooksRef.current?.onClaudeSetup?.(state !== null);
   };
+  // S37: Rust can't stop a download: Cancel closes the card now, and the download goes on
+  const cancelClaudeDownload = () => {
+    if (claudeSetup.current === "claude_download") claudeSetup.current = "canceling";
+    showSignIn(null);
+  };
+  // S37: the download card goes once Claude is there (from here or another pane); signed out, the sign-in card takes over
+  useEffect(() => {
+    if (signIn === "update" && (claudeStatus === "ready" || claudeStatus === "signed_out")) showSignIn(claudeStatus === "ready" ? null : "ready");
+  }, [signIn, claudeStatus]);
 
   const setupClaude = async (command: ClaudeSetupCommand) => {
     if (claudeSetup.current) return;
@@ -1407,10 +1423,12 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
       // only Claude itself was missing and the sign-in is still good: no browser
       const status = got === "ready" && !signedOutByServer.current ? got : await api.invoke<ClaudeStatus>(command);
       if (unmounted.current) return;
+      // Cancel pressed on the download: it still ends here, and opens no card
+      const dropped = !login && (claudeSetup.current as string) === "canceling";
       setClaudeStatus(status);
       if (login && status === "ready") setNotice((n) => (n === "claude_signed_out" ? null : n)); // signed in again: "sign in" is done
       if (login) showSignIn(status === "ready" || status === "signed_out" ? null : "failed");
-      else if (status === "signed_out") showSignIn("ready");
+      else if (status === "signed_out" && !dropped) showSignIn("ready");
     } catch (e) {
       if (unmounted.current) return;
       if (login) showSignIn((e as ErrorPayload)?.kind === "claude_keychain" ? "notKept" : "failed");
@@ -1604,6 +1622,9 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
   /** Stop was asked; until Codex confirms, nothing is sent, steered or queued in this chat (S8, Security #53) */
   const halting = working && stopAt !== null;
   const canType = !claudeClosed && !signIn && (phase === "ready" || phase === "starting" || working);
+  const setupCard = signIn === "update"
+    ? <UpdateCard status={claudeStatus} onDownload={() => void setupClaude("claude_download")} onCancel={cancelClaudeDownload} />
+    : signIn && <SignInCard phase={signIn} onSignIn={() => void setupClaude("claude_sign_in")} onCancel={cancelClaudeSignIn} />;
   const tooLong = byteLength(text) > MAX_TEXT_BYTES;
   // while Codex starts one message may wait (`pending`); not while moving folders or restarting to resend
   const canSend = canType && !refolding && compactState === null && (phase === "ready" || (phase === "starting" && pending === null && resendAfterStart.current === null)) && text.trim() !== "" && !tooLong;
@@ -1737,7 +1758,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
   };
 
   const startError = phase === "start_error" && (
-    <ErrorBox kind={startKind} path={startPath} why={startWhy} canAct start opening={opening !== undefined} onAct={() => latest.current.start()} onStop={startKind === "still_answering" ? stopThenOpen : undefined} actionRef={startAction} />
+    <ErrorBox kind={startKind} path={startPath} why={startWhy} claude={claude} canAct start opening={opening !== undefined} onAct={() => latest.current.start()} onStop={startKind === "still_answering" ? stopThenOpen : undefined} actionRef={startAction} />
   );
   const engineOf = (t: Turn): "codex" | "claude" => t.engine ?? (claude ? "claude" : "codex");
   const blank = turns.length === 0 && pending === null;
@@ -1764,7 +1785,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
       <header {...DRAG}>
         {toolbar}
         {head ?? <h1><Mark />{T.app}</h1>}
-        <p className="status label" role="status" data-phase={asking ? "needs" : phase}>{claude || signIn ? "Claude" : "Codex"} · {signIn ? T.claude.signIn.status : halting ? T.status.stopping : asking ? T.ask.status : STATUS[phase]}{said && <span className="sr"> · {said}</span>}</p>
+        <p className="status label" role="status" data-phase={asking ? "needs" : phase}>{claude || signIn ? "Claude" : "Codex"} · {signIn === "update" ? T.claude.update.status : signIn ? T.claude.signIn.status : halting ? T.status.stopping : asking ? T.ask.status : STATUS[phase]}{said && <span className="sr"> · {said}</span>}</p>
         {asked && <div className="ask" aria-hidden="true" {...NO_DRAG}><p>{asked.you}</p></div>}
       </header>
       {/* the second click of a double click presses nothing on a card that took the first one's place */}
@@ -1778,7 +1799,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
               </>
             )}
             {phase === "starting" && opening !== undefined && slowOpen && <h2 className="opening" role="status">{T.openingChat(opening)}</h2>}
-            {signIn && <SignInCard phase={signIn} onSignIn={() => void setupClaude("claude_sign_in")} onCancel={cancelClaudeSignIn} />}
+            {setupCard}
             {claudeStartError === "full" && <ClosedCard why="full" />}
             {claudeStartError === "failed" && <p role="alert">{T.claude.startFailed}</p>}
             {backError !== null && <p role="alert">{backError}</p>}
@@ -1810,7 +1831,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
             {switchError !== null && <p role="alert">{switchError}</p>}
             {phase === "starting" && turns.length > 0 && <p className="after starting">{restartingText(now - startedAt)}</p>}
             {startError}
-            {signIn && <SignInCard phase={signIn} onSignIn={() => void setupClaude("claude_sign_in")} onCancel={cancelClaudeSignIn} />}
+            {setupCard}
             {claudeStartError === "full" && <ClosedCard why="full" />}
           </div>
         )}
@@ -1848,7 +1869,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
             value={text}
             disabled={!canType}
             aria-describedby={`hint${uid}`}
-            placeholder={halting ? T.placeholder.stopping : signIn ? T.claude.signIn.placeholder : claude ? T.claude.placeholder : asking ? T.ask.placeholder(claude ? T.engine.claude : T.engine.codex) : phase === "start_error" ? (opening !== undefined ? T.placeholder.openFailed : T.placeholder.startFailed) : working ? T.placeholder.working : T.placeholder.ready}
+            placeholder={halting ? T.placeholder.stopping : signIn === "update" ? T.claude.update.placeholder : signIn ? T.claude.signIn.placeholder : claude ? T.claude.placeholder : asking ? T.ask.placeholder(claude ? T.engine.claude : T.engine.codex) : phase === "start_error" ? (opening !== undefined ? T.placeholder.openFailed : T.placeholder.startFailed) : working ? T.placeholder.working : T.placeholder.ready}
             aria-activedescendant={slashActive ? slashId(uid, slashActive) : undefined}
             aria-controls={slashShown ? slashListId(uid) : undefined}
             onChange={(e) => {
@@ -2063,8 +2084,8 @@ function groups(segs: Seg[], stops: number[] = []) {
   return out;
 }
 
-function ErrorBox({ kind, path, why, used, canAct, start, opening, onAct, onStop, actionRef }: { kind: string; path?: string; why?: string; used?: boolean; canAct: boolean; start?: boolean; opening?: boolean; onAct: () => void; onStop?: () => void; actionRef?: React.Ref<HTMLButtonElement> }) {
-  const copy = errorCopy(kind, opening, why, path);
+function ErrorBox({ kind, path, why, claude, used, canAct, start, opening, onAct, onStop, actionRef }: { kind: string; path?: string; why?: string; claude?: boolean; used?: boolean; canAct: boolean; start?: boolean; opening?: boolean; onAct: () => void; onStop?: () => void; actionRef?: React.Ref<HTMLButtonElement> }) {
+  const copy = errorCopy(kind, opening, why, path, claude);
   // starting Codex that failed can be tried again (process_died has no button inside a chat: the next send restarts)
   // a saved chat that cannot be opened for good (missing, not ours, unsafe) keeps no button
   const c = start && !opening && copy.action === "none" ? { ...copy, action: "start" as const, label: T.error.retry } : copy;

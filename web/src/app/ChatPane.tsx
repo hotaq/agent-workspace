@@ -1396,6 +1396,11 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
     setSignInPhase(state);
     hooksRef.current?.onClaudeSetup?.(state !== null);
   };
+  // S37: Rust can't stop a download: Cancel closes the card now, and the download goes on
+  const cancelClaudeDownload = () => {
+    if (claudeSetup.current === "claude_download") claudeSetup.current = "canceling";
+    showSignIn(null);
+  };
   // S37: the download card goes once Claude is there (from here or another pane); signed out, the sign-in card takes over
   useEffect(() => {
     if (signIn === "update" && (claudeStatus === "ready" || claudeStatus === "signed_out")) showSignIn(claudeStatus === "ready" ? null : "ready");
@@ -1417,14 +1422,16 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
       // only Claude itself was missing and the sign-in is still good: no browser
       const status = got === "ready" && !signedOutByServer.current ? got : await api.invoke<ClaudeStatus>(command);
       if (unmounted.current) return;
-      setClaudeStatus(status);
+      // a download that fails after Cancel is still only "not downloaded": the next send offers it, not the sign-in
+      const dropped = !login && (claudeSetup.current as string) === "canceling";
+      setClaudeStatus(dropped && status === "failed" ? "not_downloaded" : status);
       if (login && status === "ready") setNotice((n) => (n === "claude_signed_out" ? null : n)); // signed in again: "sign in" is done
       if (login) showSignIn(status === "ready" || status === "signed_out" ? null : "failed");
-      else if (status === "signed_out") showSignIn("ready");
+      else if (status === "signed_out" && !dropped) showSignIn("ready");
     } catch (e) {
       if (unmounted.current) return;
       if (login) showSignIn((e as ErrorPayload)?.kind === "claude_keychain" ? "notKept" : "failed");
-      else setClaudeStatus("failed");
+      else setClaudeStatus((claudeSetup.current as string) === "canceling" ? "not_downloaded" : "failed");
     } finally {
       claudeSetup.current = null;
     }
@@ -1615,7 +1622,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
   const halting = working && stopAt !== null;
   const canType = !claudeClosed && !signIn && (phase === "ready" || phase === "starting" || working);
   const setupCard = signIn === "update"
-    ? <UpdateCard status={claudeStatus} onDownload={() => void setupClaude("claude_download")} />
+    ? <UpdateCard status={claudeStatus} onDownload={() => void setupClaude("claude_download")} onCancel={cancelClaudeDownload} />
     : signIn && <SignInCard phase={signIn} onSignIn={() => void setupClaude("claude_sign_in")} onCancel={cancelClaudeSignIn} />;
   const tooLong = byteLength(text) > MAX_TEXT_BYTES;
   // while Codex starts one message may wait (`pending`); not while moving folders or restarting to resend

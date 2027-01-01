@@ -635,7 +635,7 @@ export const T = {
     // the model's safeguards declined the message: no button, the same text would be declined again
     refused: { title: "Claude declined this message", body: "Try asking in a different way, or switch to another model." },
     // a send that failed before Claude got the message (it did not start): not an answer that failed (UX/UI)
-    modelFailed: { title: "Claude couldn’t start the new model", body: "This chat stays on its old model. Send again to use it." },
+    modelFailed: { title: "Claude couldn’t start the new model", body: "This chat is still on its old model. Send again to get a reply from it." },
     startFailedCard: { title: "Claude couldn’t start", body: "Claude didn’t get your message. Send again, or start a new chat if this keeps happening." },
     /** The Claude group's one state row in the model picker (§1) */
     row: {
@@ -645,8 +645,8 @@ export const T = {
     },
     /** S37: in the sign-in card's place when a saved chat only lacks the Claude program (an app update pins a new one) */
     update: {
-      title: "Claude needs an update",
-      body: "Download the new version once to go on with this chat. It’s about 160 MB.",
+      title: "Download Claude",
+      body: "This version of Thoth needs a newer Claude, about 160 MB.",
       failed: "Couldn’t download Claude.",
       placeholder: "Download Claude to send",
       status: "Update needed",

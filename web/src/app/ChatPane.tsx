@@ -653,7 +653,8 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
         else {
           signedOutByServer.current = kind === "claude_signed_out";
           // S37: an app update pins a new Claude, so a saved chat may lack only the program: download it, no sign-in
-          const missing = claudeStatusNow.current === "not_downloaded" || claudeStatusNow.current === "downloading";
+          // not known yet (null) or a failed download count as missing: "ready" or "signed_out" moves the card on by itself
+          const missing = [null, "not_downloaded", "downloading", "failed"].includes(claudeStatusNow.current);
           showSignIn(kind === "claude_not_ready" && opening !== undefined && missing ? "update" : "ready");
         }
         // the sign-in stopped being good while the app said Ready: Rust now says signed out too, so the picker agrees, and the box says why
@@ -1422,16 +1423,16 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
       // only Claude itself was missing and the sign-in is still good: no browser
       const status = got === "ready" && !signedOutByServer.current ? got : await api.invoke<ClaudeStatus>(command);
       if (unmounted.current) return;
-      // a download that fails after Cancel is still only "not downloaded": the next send offers it, not the sign-in
+      // Cancel pressed on the download: it still ends here, and opens no card
       const dropped = !login && (claudeSetup.current as string) === "canceling";
-      setClaudeStatus(dropped && status === "failed" ? "not_downloaded" : status);
+      setClaudeStatus(status);
       if (login && status === "ready") setNotice((n) => (n === "claude_signed_out" ? null : n)); // signed in again: "sign in" is done
       if (login) showSignIn(status === "ready" || status === "signed_out" ? null : "failed");
       else if (status === "signed_out" && !dropped) showSignIn("ready");
     } catch (e) {
       if (unmounted.current) return;
       if (login) showSignIn((e as ErrorPayload)?.kind === "claude_keychain" ? "notKept" : "failed");
-      else setClaudeStatus((claudeSetup.current as string) === "canceling" ? "not_downloaded" : "failed");
+      else setClaudeStatus("failed");
     } finally {
       claudeSetup.current = null;
     }
@@ -1757,7 +1758,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
   };
 
   const startError = phase === "start_error" && (
-    <ErrorBox kind={startKind} path={startPath} why={startWhy} canAct start opening={opening !== undefined} onAct={() => latest.current.start()} onStop={startKind === "still_answering" ? stopThenOpen : undefined} actionRef={startAction} />
+    <ErrorBox kind={startKind} path={startPath} why={startWhy} claude={claude} canAct start opening={opening !== undefined} onAct={() => latest.current.start()} onStop={startKind === "still_answering" ? stopThenOpen : undefined} actionRef={startAction} />
   );
   const engineOf = (t: Turn): "codex" | "claude" => t.engine ?? (claude ? "claude" : "codex");
   const blank = turns.length === 0 && pending === null;
@@ -2082,8 +2083,8 @@ function groups(segs: Seg[], stops: number[] = []) {
   return out;
 }
 
-function ErrorBox({ kind, path, why, used, canAct, start, opening, onAct, onStop, actionRef }: { kind: string; path?: string; why?: string; used?: boolean; canAct: boolean; start?: boolean; opening?: boolean; onAct: () => void; onStop?: () => void; actionRef?: React.Ref<HTMLButtonElement> }) {
-  const copy = errorCopy(kind, opening, why, path);
+function ErrorBox({ kind, path, why, claude, used, canAct, start, opening, onAct, onStop, actionRef }: { kind: string; path?: string; why?: string; claude?: boolean; used?: boolean; canAct: boolean; start?: boolean; opening?: boolean; onAct: () => void; onStop?: () => void; actionRef?: React.Ref<HTMLButtonElement> }) {
+  const copy = errorCopy(kind, opening, why, path, claude);
   // starting Codex that failed can be tried again (process_died has no button inside a chat: the next send restarts)
   // a saved chat that cannot be opened for good (missing, not ours, unsafe) keeps no button
   const c = start && !opening && copy.action === "none" ? { ...copy, action: "start" as const, label: T.error.retry } : copy;

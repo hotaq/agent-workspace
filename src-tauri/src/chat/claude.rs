@@ -1179,8 +1179,8 @@ impl Chats {
                         "claude_max_chats",
                         "Three Claude sessions are answering right now. Try again when one finishes.",
                     ),
-                    // S37: a stopped Claude chat names Claude, not the engine the shared error type is named for
-                    CodexError::Unsafe(what) => error("unsafe", &format!("stopped before asking Claude: {what}")),
+                    // S37: not the shared error's own words, which name Codex; this also comes after the message was sent
+                    CodexError::Unsafe(what) => error("unsafe", &format!("stopped for safety: {what}")),
                     CodexError::NotSent
                     | CodexError::Stopped
                     | CodexError::Closed

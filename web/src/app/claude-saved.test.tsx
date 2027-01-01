@@ -295,6 +295,37 @@ describe("rename, archive, unarchive, and delete", () => {
     expect(titles(w)).toEqual(["Claude chat"]);
   });
 
+  test("S37: a Claude chat that can't be renamed, archived or unarchived says so without naming Codex", async () => {
+    const w = await restart([claude("c", 1, "Claude chat")]);
+    const item = () => chatsPanel(w.host)!.querySelector('li[data-managed-chat="c"]')!;
+    const pick = async (label: string) => {
+      await click(item().querySelector("button.row-more"));
+      await click([...item().querySelectorAll('[role="menuitem"]')].find((b) => b.textContent === label) ?? null);
+    };
+    const said = () => item().querySelector('[role="alert"] p')!.textContent;
+    await key(w.rowOf("Claude chat")!, { key: "F2" });
+    await typeIn(w.$<HTMLInputElement>("input.rename")!, "Other name");
+    await key(w.$<HTMLInputElement>("input.rename")!, { key: "Enter" });
+    await w.hub.reject("chat_rename", "c", "internal");
+    expect(said()).toBe("Couldn’t rename it. Try again.");
+    await pick(T.manage.archive);
+    await w.hub.reject("chat_archive", "c", "internal");
+    expect(said()).toBe("Couldn’t archive it. Try again.");
+    await pick(T.manage.archive);
+    await w.hub.resolve("chat_archive", "c");
+    await click(chatsPanel(w.host)!.querySelector(".archived-row"));
+    await pick(T.manage.unarchive);
+    await w.hub.reject("chat_unarchive", "c", "internal");
+    expect(said()).toBe("Couldn’t unarchive it. Try again.");
+  });
+
+  test("S37: a Claude chat refused when it opens names Claude, not Codex", async () => {
+    const w = await restart([claude("c", 1, "Claude chat")]);
+    await click(w.rowOf("Claude chat"));
+    await w.hub.reject("chat_open", "c", "unsafe");
+    expect(w.pane("c")!.querySelector("[role=alert] p")!.textContent).toBe("Claude refused this app’s safe settings for this chat.");
+  });
+
   test("while Claude answers, Archive and Delete wait", async () => {
     const w = await restart([claude("c", 1, "Claude chat")]);
     await open(w, "c", "Claude chat");
@@ -309,6 +340,7 @@ describe("rename, archive, unarchive, and delete", () => {
 describe("when a send does not work", () => {
   async function sent() {
     const w = await restart([claude("c", 1, "Claude chat")]);
+    await w.hub.resolve("claude_status", undefined, "ready");
     await open(w, "c", "Claude chat");
     await send(w.boxOf("c"), "my question");
     return w;
@@ -577,6 +609,36 @@ describe("when a send does not work", () => {
       expect(w.button().textContent).toBe("Download Claude");
       await click(w.button());
       expect(w.hub.count("claude_download")).toBe(2);
+    });
+
+    test("a download that failed in one chat: another saved chat gets the download card, not the sign-in", async () => {
+      const w = await restart([claude("c", 1, "Claude chat"), claude("d", 2, "Other chat")]);
+      await w.hub.resolve("claude_status", undefined, "not_downloaded");
+      await open(w, "c", "Claude chat");
+      await send(w.boxOf("c"), "one");
+      await w.hub.reject("chat_send", "c", "claude_not_ready");
+      await click(w.pane("c")!.querySelector('[data-sign-in="update"] button'));
+      await w.hub.resolve("claude_download", undefined, "failed");
+      await open(w, "d", "Other chat");
+      await send(w.boxOf("d"), "two");
+      await w.hub.reject("chat_send", "d", "claude_not_ready");
+      expect(w.pane("d")!.querySelector('[data-sign-in="update"] button')!.textContent).toBe("Download Claude");
+    });
+
+    test.each([
+      ["ready", null],
+      ["signed_out", T.claude.signIn.title],
+    ])("sent before Claude's state is known: the download card, until it turns out %s", async (status, title) => {
+      const w = await restart([claude("c", 1, "Claude chat")]);
+      await open(w, "c", "Claude chat");
+      await send(w.boxOf("c"), "my question");
+      await w.hub.reject("chat_send", "c", "claude_not_ready");
+      const pane = w.pane("c")!;
+      expect(pane.querySelector('[data-sign-in="update"]')).not.toBeNull();
+      await w.hub.resolve("claude_status", undefined, status);
+      expect(pane.querySelector('[data-sign-in="update"]')).toBeNull();
+      expect(pane.querySelector("[data-sign-in] h2")?.textContent ?? null).toBe(title);
+      expect(w.hub.count("claude_sign_in")).toBe(0);
     });
 
     test("the server said signed out: today's sign-in card, not the download card", async () => {

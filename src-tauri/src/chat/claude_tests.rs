@@ -1756,7 +1756,7 @@ fn a_claude_folder_chat_whose_init_gate_refuses_is_still_the_chat_that_cannot_go
     let made = t.new_chat().unwrap();
     let refused = send_claude_sync(&t.chats, &made.chat, "hello").unwrap_err();
     assert_eq!(refused.kind, "unsafe");
-    assert!(refused.message.starts_with("stopped before asking Claude: "), "{}", refused.message);
+    assert!(refused.message.starts_with("stopped for safety: "), "{}", refused.message);
 }
 
 

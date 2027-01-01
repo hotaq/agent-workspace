@@ -124,7 +124,7 @@ export function ManagedChatRow({ row, claude = false, now = false, archived, sel
       const reason = kind === "busy" ? words.busy : kind === "bad_title" ? words.badTitle
         : kind === "not_ours" || kind === "missing" ? words.unavailable
         : kind === "record_update" ? words.recordUpdate
-        : claude && action.kind === "delete" ? words.claudeDelete : words.wait;
+        : claude ? words.claudeAgain(action.kind) : words.wait;
       setFailure({ action, reason });
     } finally {
       applying.current = false;
@@ -236,7 +236,7 @@ export function ManagedChatRow({ row, claude = false, now = false, archived, sel
       )}
       {failure && (
         <div className="row-err" role="alert">
-          <p>{failure.reason === words.recordUpdate || failure.reason === words.claudeDelete ? failure.reason : words.couldNot(failure.action.kind, failure.reason)}</p>
+          <p>{failure.reason === words.recordUpdate || failure.reason === words.claudeAgain(failure.action.kind) ? failure.reason : words.couldNot(failure.action.kind, failure.reason)}</p>
           {failure.reason !== words.recordUpdate && <button type="button" className="act" onClick={() => {
             if (failure.action.kind === "rename") rename(failure.action.name);
             else if (failure.action.kind === "delete") setMode("confirm");

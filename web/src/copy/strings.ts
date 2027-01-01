@@ -135,6 +135,7 @@ export const T = {
     missing: "This chat’s file is no longer on this Mac.",
     notOurs: "This chat wasn’t made by this app.",
     unsafe: "Codex refused this app’s safe settings for this chat.",
+    unsafeClaude: "Claude refused this app’s safe settings for this chat.",
     /** S10: a saved folder chat whose folder no longer passes (moved, now a link, …): the folder first, then why (UX/UI) */
     folderRefused: (why: string, path: string) => `This chat’s work folder ${path} can’t be used now. ${why} Fix the folder, then click Try again.`,
     folderGoneTitle: "This chat’s folder can’t be used",
@@ -192,8 +193,8 @@ export const T = {
     badTitle: "Enter a name of up to 512 bytes on one line.",
     unavailable: "This chat is no longer available.",
     wait: "Codex didn’t answer.",
-    /** S37: a Claude chat that could not be deleted: the whole line, it never names Codex */
-    claudeDelete: "Couldn’t delete it. Try again.",
+    /** S37: a Claude chat that could not be renamed, archived, unarchived or deleted: the whole line, it never names Codex */
+    claudeAgain: (action: string) => `Couldn’t ${action} it. Try again.`,
     recordUpdate: "Codex changed the chat, but the app couldn’t save the folder record.",
     /** S18 L4: the chat is gone from the app, but a part of it was archived in Codex or in neither of Codex's lists, so it was left there */
     notListed: "Deleted here. A part of this chat may still be in Codex (archived there, or moved to another folder or account?).",

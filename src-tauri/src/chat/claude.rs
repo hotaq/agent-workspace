@@ -1179,13 +1179,14 @@ impl Chats {
                         "claude_max_chats",
                         "Three Claude sessions are answering right now. Try again when one finishes.",
                     ),
+                    // S37: a stopped Claude chat names Claude, not the engine the shared error type is named for
+                    CodexError::Unsafe(what) => error("unsafe", &format!("stopped before asking Claude: {what}")),
                     CodexError::NotSent
                     | CodexError::Stopped
                     | CodexError::Closed
                     | CodexError::TextTooLong
                     | CodexError::NotOurs
                     | CodexError::Missing
-                    | CodexError::Unsafe(_)
                     | CodexError::IndexFull
                     | CodexError::UnsafeFolder(_)
                     // I93: it is the folder, whether Claude had started or not: the screen says so

@@ -26,8 +26,12 @@ FOLDER_TOOLS = 'Read,Edit,Write,Glob,Grep'
 # the same file as `TEXT_SETTINGS` in engine/claude/protocol.rs (no deny rules: they do not touch MCP)
 SETTINGS = json.dumps({
     'autoMemoryEnabled': False, 'cleanupPeriodDays': 36500, 'disableClaudeAiConnectors': True,
-    'syncClaudeAiPlugins': False, 'syncClaudeAiSkills': False,
-    'enabledPlugins': {'cc-plugin-agents-md@builtin': False, 'cc-plugin-plugin-authoring@builtin': False},
+    'syncClaudeAiPlugins': False, 'syncClaudeAiSkills': False, 'switchModelsOnFlag': False,
+    'enabledPlugins': {'cc-plugin-agents-md@builtin': False, 'cc-plugin-plugin-authoring@builtin': False,
+                       'cc-plugin-privacy@builtin': False,
+                       'cc-plugin-flag-gate@builtin': False,
+                       'cc-plugin-flag@builtin': False,
+                       'cc-plugin-verbs@builtin': False},
 })
 
 # words put in the fake folder's files; the fake API reports which of them reached a model request

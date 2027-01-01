@@ -35,10 +35,10 @@ pub use login::{LoginControl, LoginError, login};
 #[cfg(test)]
 mod tests;
 
-pub const VERSION: &str = "0.3.309";
-pub const URL: &str = "https://registry.npmjs.org/@anthropic-ai/claude-agent-sdk-darwin-arm64/-/claude-agent-sdk-darwin-arm64-0.3.309.tgz";
-pub const ARCHIVE_SHA: &str = "f9617f96503f735c5d6172648d0829aff391bf8d6b6fe3ad4cc3144e7acedbbe";
-pub const BINARY_SHA: &str = "5eadc0009cdcdbc0d06e58110d7b2baf88ced6088b1c33a60a21217fe410619c";
+pub const VERSION: &str = "0.3.358";
+pub const URL: &str = "https://registry.npmjs.org/@anthropic-ai/claude-agent-sdk-darwin-arm64/-/claude-agent-sdk-darwin-arm64-0.3.358.tgz";
+pub const ARCHIVE_SHA: &str = "06375a25979831f5f7e7c55174856a2370bbc6d8a830302b94e0e3cc64f3c511";
+pub const BINARY_SHA: &str = "82c0947e258f28cc8531d6d37fb367f06f2731c9bc06368a54038250c34b8d89";
 #[cfg(any(target_os = "macos", test))]
 static TEMP: AtomicU64 = AtomicU64::new(0);
 #[cfg(any(target_os = "macos", test))]
@@ -1300,6 +1300,7 @@ fn spawn_text_with_cache(
             .env("CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS", "1")
             .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
             .env("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1") // S26 Q5: with `autoMemoryEnabled: false`, the CLI never keeps its own memory
+            .env("CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK", "1") // S37: a refused message never goes to another model by itself
             .current_dir(&cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

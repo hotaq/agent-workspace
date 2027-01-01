@@ -327,6 +327,17 @@ describe("when a send does not work", () => {
     expect(pane.textContent).toContain("now it works");
   });
 
+  test("Claude declined the message: its own card with no button, and the next message goes", async () => {
+    const w = await sent();
+    await w.hub.reject("chat_send", "c", "claude_refused");
+    const card = w.pane("c")!.querySelector("[role=alert]")!;
+    expect(card.querySelector("h2")!.textContent).toBe(T.claude.refused.title);
+    expect(card.querySelector("p")!.textContent).toBe(T.claude.refused.body);
+    expect(card.querySelector("button")).toBeNull();
+    await send(w.boxOf("c"), "another way");
+    expect(sends(w.hub)).toHaveLength(2);
+  });
+
   test("an error with no words of its own is still Claude's, never Codex's", async () => {
     const w = await sent();
     await w.hub.reject("chat_send", "c", "internal");

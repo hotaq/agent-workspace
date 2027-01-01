@@ -1,6 +1,6 @@
 # S37: Claude's new models, and changing model in a started chat
 
-Status: in progress · Owner: Dev · PR: #400 (pinned CLI), #398, #399 · Plan step: after S36
+Status: in progress (merged; the criteria are ticked against their tests in the follow-up PR) · Owner: Dev · PR: #400 (pinned CLI), #398, #399, #401 (cards) · Plan step: after S36
 
 ## Goal
 The owner picks Fable 5.2, Opus 5.6, Sonnet 5.6 or Haiku 5.5 for a Claude chat or bot, and (PR 2) can change the Claude model of a chat that has started, keeping the talk.
@@ -50,10 +50,12 @@ PR 2, change model in a started chat:
 - The CLI's own auto-compact window.
 
 ## Tasks
-- [ ] Pinned CLI 2.1.358 and what it needs (#400)
-- [ ] PR 1: list, named defaults, earlier models kept
-- [ ] PR 2: change model in a started chat (look and words: UX/UI)
+- [x] Pinned CLI 2.1.358 and what it needs (#400)
+- [x] PR 1: list, named defaults, earlier models kept
+- [x] PR 2: change model in a started chat (look and words: UX/UI), and the cards (#401)
+- [ ] Follow-up PR: Hide on the download card, the header while the new CLI is missing, missing tests
 - [ ] Real-app try (Tester, at most 3 real calls for the whole story): the API accepts these models and the owner's plan takes no charge the screen did not warn of
+  - Done on 2027-01-02 with 3 calls: Haiku 5.5, Opus 5.6 and Sonnet 5.6 answered. Still open: Fable 5.2 was not tried, and no charge or limit message was recorded.
 
 ## Numbers
 0-token probe `docs/probes/s37-claude-models-probe.py`, pinned CLI 2.1.358, fake loopback API.
@@ -71,6 +73,22 @@ PR 2, change model in a started chat:
 ## Reviews
 | Reviewer | Result | Commit | Link |
 |---|---|---|---|
+| Tester | passed | f73a6e65 | [#400](https://github.com/hotaq/agent-workspace/pull/400#issuecomment-8284447316) |
+| Security | passed | f73a6e65 | [#400](https://github.com/hotaq/agent-workspace/pull/400#issuecomment-8284456658) |
+| UX/UI | passed | f73a6e65 | [#400](https://github.com/hotaq/agent-workspace/pull/400#issuecomment-8284365419) |
+| Real app | passed | f73a6e65 | [#400](https://github.com/hotaq/agent-workspace/pull/400#issuecomment-8286271243) |
+| Tester | passed | feb7ab3b | [#398](https://github.com/hotaq/agent-workspace/pull/398#issuecomment-8284447870) |
+| Security | passed | feb7ab3b | [#398](https://github.com/hotaq/agent-workspace/pull/398#issuecomment-8284457498) |
+| UX/UI | passed | feb7ab3b | [#398](https://github.com/hotaq/agent-workspace/pull/398#issuecomment-8284366076) |
+| Real app | passed | feb7ab3b | [#398](https://github.com/hotaq/agent-workspace/pull/398#issuecomment-8286272133) |
+| Tester | passed | 008b7932 | [#399](https://github.com/hotaq/agent-workspace/pull/399#issuecomment-8284448404) |
+| Security | passed | 008b7932 | [#399](https://github.com/hotaq/agent-workspace/pull/399#issuecomment-8284458252) |
+| UX/UI | passed | 008b7932 | [#399](https://github.com/hotaq/agent-workspace/pull/399#issuecomment-8284366795) |
+| Real app | passed | 008b7932 | [#399](https://github.com/hotaq/agent-workspace/pull/399#issuecomment-8286272875) |
+| Tester | passed | 4627a271 | [#401](https://github.com/hotaq/agent-workspace/pull/401#issuecomment-8285136290) |
+| Security | passed | 4627a271 | [#401](https://github.com/hotaq/agent-workspace/pull/401#issuecomment-8285151915) |
+| UX/UI | passed | 4627a271 | [#401](https://github.com/hotaq/agent-workspace/pull/401#issuecomment-8285090135) |
+| Real app | passed | 4627a271 | [#401](https://github.com/hotaq/agent-workspace/pull/401#issuecomment-8286273854) |
 
 ## Log
 - 2027-01-01: created (draft); PR 1 started
@@ -78,3 +96,5 @@ PR 2, change model in a started chat:
 - 2027-01-01: PR 2 built: the next message restarts the CLI with `--resume --model`; menu words and layout as approved
 - 2027-01-01 01:32: the owner changed the line under Fable to "May cost extra on some Claude plans"; this differs from the approved pictures in these words only.
 - 2027-01-01: the pin bump to CLI 2.1.358 (#400) replaces the `[1m]` names; probe rerun on it.
+- 2027-01-01 23:43: the owner approved the card pictures (download, declined message, new model that did not start).
+- 2027-01-02: the real-app try passed on a build of #397, #400, #398, #399 and #401 together. All five merged (`c0107fd3`); main has the same files as that build. Retro: `docs/retro/2027-01-02-s37-claude-models.md`.

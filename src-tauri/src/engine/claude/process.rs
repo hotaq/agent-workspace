@@ -482,6 +482,10 @@ impl Transport {
     ) -> Result<String, CodexError> {
         self.turn_asking(prompt, false, timeout, before_send, on_event, &mut |_| None)
     }
+    /// S37: the process passed its init gate (it started as it was told to, its model among the rest)
+    pub(super) fn initialized(&self) -> bool {
+        self.initialized
+    }
     pub(super) fn taken(&self) -> bool {
         self.taken
     }

@@ -7,7 +7,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { T } from "../../copy/strings.ts";
 import { Chevron, EngineIcon, Glyph } from "../../ui/icons.tsx";
 import { type Model, type PickView, effortFor, effortWord } from "./modelpick.ts";
-import { type ProviderId, type ProviderView, type Providers } from "./providers.ts";
+import { isOlderClaudeModel, type ProviderId, type ProviderView, type Providers } from "./providers.ts";
 import { ClaudeStateRow } from "../claude/ClaudeLook.tsx";
 import { Thinking } from "./Thinking.tsx";
 
@@ -23,13 +23,15 @@ function LockNote({ lock, provider }: { lock: NonNullable<Providers["lock"]>; pr
   return <p className={lock.why === "folder" ? "eng-note why" : "eng-note"}>{lock.why === "folder" ? L.folder : L.started(provider)}</p>;
 }
 
-export function ModelPicker({ view, onChoose, onDone, providers }: {
+export function ModelPicker({ view, onChoose, onDone, providers, running }: {
   view: PickView;
   /** A model with its effort: Rust saves it per chat and sends it with the next message */
   onChoose: (model: Model, effort: string | null) => void;
   /** Enter on the slider: the menu closes and the text box takes focus (letting go of a press on it only picks) */
   onDone: () => void;
   providers: Providers;
+  /** A reply runs: a model picked now starts after it */
+  running?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   /** The provider whose models the list shows (the chat's own one when the menu opens) */
@@ -63,7 +65,7 @@ export function ModelPicker({ view, onChoose, onDone, providers }: {
   }, [open]);
   useEffect(() => {
     if (!open) return;
-    // a started Claude chat has its model rows locked: focus goes to the slider (S23)
+    // no row to land on (locked, or no list): focus goes to the slider (S23)
     (menu.current?.querySelector<HTMLElement>("[aria-checked=true]:not(:disabled)") ?? menu.current?.querySelector<HTMLElement>(rows) ?? menu.current?.querySelector<HTMLElement>("[role=slider]"))?.focus();
     const away = (e: PointerEvent) => {
       if (!menu.current?.contains(e.target as Node) && !btn.current?.contains(e.target as Node)) setOpen(false);
@@ -190,14 +192,17 @@ export function ModelPicker({ view, onChoose, onDone, providers }: {
     onChoose(m, effortFor(m, effort));
   };
 
-  const codexRows = models.length > 0
+  /** S37: a Claude chat that has started picks from its own list, as a Codex chat does */
+  const started = pv.id === "claude" && providers.current === "claude" && providers.lock?.why === "started" && (pv.models !== null || pv.setup?.kind === "checking") && models.length > 0;
+  const note = (m: Model) => (started && isOlderClaudeModel(m.id) ? M.older : m.description ?? (started ? M.note[m.id] ?? null : null));
+  const ownRows = models.length > 0
     ? models.map((m) => (
-      <button key={m.id} className="mi two" type="button" role="menuitemradio" aria-checked={providers.current === "codex" && m.id === model?.id} tabIndex={-1} disabled={pv.locked || pv.disabled} onClick={() => pickModel(m)}>
+      <button key={m.id} className="mi two" type="button" role="menuitemradio" aria-checked={pv.id === providers.current && m.id === model?.id} tabIndex={-1} disabled={pv.locked && !started || pv.disabled} onClick={() => pickModel(m)}>
         <span className="txt">
           {m.name}
-          {m.description !== null && <small>{m.description}</small>}
+          {note(m) !== null && <small>{note(m)}</small>}
         </span>
-        {providers.current === "codex" && m.id === model?.id && <span className="ck"><Glyph name="ok" /></span>}
+        {pv.id === providers.current && m.id === model?.id && <span className="ck"><Glyph name="ok" /></span>}
       </button>
     ))
     : many && (
@@ -238,16 +243,16 @@ export function ModelPicker({ view, onChoose, onDone, providers }: {
     }
   };
 
-  /** A Claude chat that has started keeps its model: the rows are locked, the Thinking slider is not (S23) */
-  const stays = pv.id === "claude" && providers.current === "claude" && pv.models !== null && !pv.choose;
+  /** A started Claude chat with no list to pick from: its rows are locked, the Thinking slider is not (S23) */
+  const stays = pv.id === "claude" && providers.current === "claude" && pv.models !== null && !pv.choose && !started;
   const list = (
     // only the list scrolls: Thinking stays in view under it, however long the list is
     <div className="pick-list" id={many ? panel : undefined} role={many ? "tabpanel" : undefined} aria-label={many ? pv.name : undefined}>
       <div className="menu-label" aria-hidden="true">{many ? pv.name : M.label}</div>
-      {pv.id === "codex"
-        ? codexRows
+      {pv.id === "codex" || started
+        ? ownRows
         : <div className="pick-rows" onClick={(e) => { if ((e.target as Element).closest("button:not(:disabled)")) setOpen(false); }}>{otherRows(pv)}</div>}
-      {stays ? <p className="eng-note">{M.stays(name)}</p> : many && providers.lock && <LockNote lock={providers.lock} provider={nameOf(providers.lock.provider)} />}
+      {started && running ? <p className="eng-note">{M.afterReply}</p> : stays ? <p className="eng-note">{M.stays(name)}</p> : many && providers.lock && <LockNote lock={providers.lock} provider={nameOf(providers.lock.provider)} />}
       {many && pv.id === "claude" && providers.switching !== null && <p className="eng-note">{providers.switching === "wait" ? M.switchWait : M.switchNow}</p>}
     </div>
   );

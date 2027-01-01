@@ -22,8 +22,8 @@ PR 1, the list:
 
 PR 2, change model in a started chat:
 - [ ] The owner picks another Claude model in the same menu; it applies from the next message, also when picked while a reply runs. The talk is kept.
-- [ ] The init gate and every model check expect the new model, also after a reopen and after a crash. A pick with no message sent yet is saved.
-- [ ] A chat on Opus 5.5 or Sonnet 5.5 keeps that row, and can pick it again, until a message has been sent with the new model; then the row is gone. If the restart with the new model fails, the chat stays on the old model and the row stays.
+- [ ] The init gate and every model check expect the new model, also after a reopen and after a crash. A pick with no message sent yet is kept in the chat's index row, so it is there after the app is closed.
+- [ ] A chat on Opus 5.5 or Sonnet 5.5 keeps that row, and can pick it again, until the first reply of the new model has ended; then the row is gone. If the restart with the new model fails, the chat stays on the old model and the row stays, and the card says so.
 - [ ] No line in the chat about a change of model.
 - [ ] A Thinking level the new model does not have becomes that model's default. The context ring shows the window the CLI reports for the chat.
 
@@ -31,7 +31,9 @@ PR 2, change model in a started chat:
 - **The newer models and the pinned CLI (bumped).** The pin moves from CLI 2.1.309 to 2.1.358 (SDK 0.3.358, #400), under this story's other PRs. 2.1.309 counts Fable 5.2, Opus 5.6 and Sonnet 5.6 as 200k-window models with 32,000 output tokens, and Claude Code's model page asks for a newer CLI for all three. 2.1.358 takes the plain ids with a 1M window and 128,000 output tokens, so the app passes and reads plain ids only. (An earlier choice here, `<id>[1m]` on 2.1.309 with no bump, was never merged.)
 - **Change of model (PR 2): restart with `--resume --model` on the next message**, not the `set_model` control request. Reopen and crash already start the process that way, so there is one path; `set_model` also answers `success` to a model that does not exist.
 - **The line under Fable** is "May cost extra on some Claude plans" (the owner's choice, 2027-01-01 01:32, over "Uses your Claude limits faster"): Claude's docs say some plans bill Fable usage extra.
-- **A declined message** has its own card, "Claude declined this message" (CLI's switch to another model is off). No button; a sent message cannot be edited, so the card says to ask in a different way.
+- **A pick not sent with yet is kept in the chat index** (`picked`, written only while it waits), so it survives a restart of the app. The index refuses a file with a field it does not know, so an older build refuses it while a pick waits.
+- **A new model that does not start** (its process never passes the init gate) puts the chat back on its old model, keeps the talk and shows "Claude couldn’t start the new model / This chat stays on its old model. Send again to use it." (words beyond the approved pictures; the owner sees them before PR 2 merges). A Stop, a full pool, a sign-in or folder refusal keeps the pick.
+- **A declined message** has its own card, "Claude declined this message" (CLI's switch to another model is off). No button; a sent message cannot be edited, so the card says to ask in a different way, or switch to another model. A refusal after a switch is not a failed start: the pick stays.
 - **After an app update** a saved chat needs the new Claude first: the sign-in card downloads it, and opens no browser when the sign-in is still good.
 - **Not hardcoding the list (option, not built):** ask the CLI's `initialize` answer for its models. CLI 2.1.358 answers with its own short menu (default, Opus, Fable, Sonnet, Haiku); it does not list Opus 5.5 or Sonnet 5.5, so the app would still keep those itself, and the list only moves when the pin does. The app never reads `~/.claude`.
 
@@ -62,6 +64,7 @@ PR 2, change model in a started chat:
 | Output limit sent to the API, all six models | 128,000 | probe `models` |
 | Window and auto-compact point in `get_context_usage`, all six models | 400,000 / 367,000 | probe `models` |
 | Thinking levels accepted and sent to the API, all six models | low, medium, high, xhigh, max | probe `models` |
+| CLI SIGKILLed the moment `result` is read, 20 runs after a full reply and 20 after a Stop: talk still sent on `--resume` | 20 / 20 and 20 / 20 | probe `kill` |
 | `rate_limit_event` with a made-up claude.ai token / made-up API key | sent / not sent | probe `limits` |
 | The same three new ids on CLI 2.1.309: window / output | 200,000 / 32,000 | probe, before the bump |
 
@@ -72,5 +75,6 @@ PR 2, change model in a started chat:
 ## Log
 - 2027-01-01: created (draft); PR 1 started
 - 2027-01-01 00:59: the owner approved UX/UI's model menu pictures ("ผ่านภาพโมเดล", `Shared/uj-claude-models/`), shown with Engineering Lead's decisions: new chats and bots start on Sonnet 5.6; an older model can be picked again until the next message is sent. Words and layout are fixed.
+- 2027-01-01: PR 2 built: the next message restarts the CLI with `--resume --model`; menu words and layout as approved
 - 2027-01-01 01:32: the owner changed the line under Fable to "May cost extra on some Claude plans"; this differs from the approved pictures in these words only.
 - 2027-01-01: the pin bump to CLI 2.1.358 (#400) replaces the `[1m]` names; probe rerun on it.

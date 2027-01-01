@@ -777,11 +777,11 @@ describe("Claude's Thinking (S23)", () => {
     await tauri.resolveAll("chat_model", own);
   }
   /** The chat has a turn: its model is the one it started with */
-  async function started() {
+  async function started(own: unknown = HAIKU) {
     await type("go");
     await key(box(), "Enter");
     await tauri.resolve("chat_send", "done");
-    await tauri.resolveAll("chat_model", HAIKU);
+    await tauri.resolveAll("chat_model", own);
   }
 
   test("S37: a chat on a model its list lacks shows its own model, never the list's first or default one", async () => {
@@ -828,29 +828,57 @@ describe("Claude's Thinking (S23)", () => {
     expect(tauri.count("chat_new_claude")).toBe(1); // the chat is the same one
   });
 
-  test("a chat that has started: the pill is a button, the model rows are locked with the line why, the slider works, and Enter hands the focus to the box", async () => {
-    await claudeChat();
+  const ALL = [
+    claudeModel("claude-fable-5-2", "Claude Fable 5.2", "high"),
+    claudeModel("claude-opus-5-6", "Claude Opus 5.6", "medium"),
+    claudeModel("claude-sonnet-5-6", "Claude Sonnet 5.6", "high"),
+    claudeModel("claude-haiku-5-5", "Claude Haiku 5.5", "medium"),
+    claudeModel("claude-opus-5-5", "Claude Opus 5.5", "medium"),
+    claudeModel("claude-sonnet-5-5", "Claude Sonnet 5.5", "high"),
+  ];
+  const shown = () => rows().map((r) => [r.textContent, r.hasAttribute("disabled"), r.getAttribute("aria-checked")]);
+
+  test("S37: a chat that has started picks another Claude model in the same menu: the menu stays open, focus goes to Thinking", async () => {
+    await claudeChat(ALL);
     await started();
-    expect(picker()!.getAttribute("aria-haspopup")).toBe("menu");
-    expect(picker()!.hasAttribute("data-locked")).toBe(false);
     await click(picker());
-    expect(rows().map((r) => [r.textContent, r.hasAttribute("disabled"), r.getAttribute("aria-checked")])).toEqual([
-      ["Claude Fable 5.2May cost extra on some Claude plans", true, "false"],
-      ["Claude Opus 5.6", true, "false"],
-      ["Claude Sonnet 5.6", true, "false"],
-      ["Claude Haiku 5.5", true, "true"],
+    expect(shown()).toEqual([
+      ["Claude Fable 5.2May cost extra on some Claude plans", false, "false"],
+      ["Claude Opus 5.6", false, "false"],
+      ["Claude Sonnet 5.6", false, "false"],
+      ["Claude Haiku 5.5", false, "true"],
     ]);
-    expect($(".pick-menu .eng-note")!.textContent).toBe("This chat stays on Claude Haiku 5.5. Start a new chat to use another.");
-    expect(document.activeElement).toBe(slider()); // no model row to land on
+    expect(document.activeElement).toBe(rowOf("Haiku"));
+    expect($(".pick-menu .eng-note")!.textContent).toBe("To use Codex, start a new chat.");
     await click(rowOf("Sonnet"));
-    expect(tauri.count("chat_new_claude")).toBe(1);
-    await key(slider()!, "ArrowLeft");
-    expect(setCall()).toEqual({ model: "claude-haiku-5-5", effort: "low" });
-    await tauri.resolve("chat_model_set", { model: "claude-haiku-5-5", effort: "low" });
-    expect(label()).toBe("Claude Haiku 5.5Low");
+    expect(setCall()).toEqual({ model: "claude-sonnet-5-6", effort: "medium" });
+    expect(tauri.count("chat_new_claude")).toBe(1); // the one that made the chat: a pick makes no new chat
+    await tauri.resolve("chat_model_set", { model: "claude-sonnet-5-6", effort: "medium" });
+    expect(label()).toBe("Claude Sonnet 5.6Medium");
+    expect(document.activeElement).toBe(slider());
     await key(slider()!, "Enter");
     expect(menu()).toBeNull();
     expect(document.activeElement).toBe(box());
+  });
+
+  test("S37: an older model keeps its row, and can be picked again, until a message has gone out on the new one", async () => {
+    const older = { pick: null, inUse: { model: "claude-opus-5-5", effort: null } };
+    await claudeChat(ALL, older);
+    await started(older);
+    await click(picker());
+    const olderRow = "Claude Opus 5.5Older model. Once you switch, you can’t go back.";
+    expect(shown()[4]).toEqual([olderRow, false, "true"]);
+    await click(rowOf("Fable"));
+    await tauri.resolve("chat_model_set", { model: "claude-fable-5-2", effort: "medium" });
+    expect(shown()[4]).toEqual([olderRow, false, "false"]); // picked, nothing sent: still there to go back to
+    await key(slider()!, "Enter");
+    await type("again");
+    await key(box(), "Enter");
+    await click(picker());
+    expect($(".pick-menu .eng-note")!.textContent).toBe("Claude is still answering. A new model starts after this reply.");
+    await tauri.resolve("chat_send", "done");
+    await tauri.resolveAll("chat_model", { pick: { model: "claude-fable-5-2", effort: "medium" }, inUse: { model: "claude-fable-5-2", effort: "medium" } });
+    expect(rows().map((r) => r.textContent)).toEqual(["Claude Fable 5.2May cost extra on some Claude plans", "Claude Opus 5.6", "Claude Sonnet 5.6", "Claude Haiku 5.5"]);
   });
 
   test("a level Rust refused (bad_model) goes back to what Rust has", async () => {

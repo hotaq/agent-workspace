@@ -71,6 +71,8 @@ pub struct Entry {
     /// S28: the chat has held outside content (a file, a command's output, a page, a tagged memory): its model memories carry the tag.
     /// Only ever goes from false to true; a row without it (an older app's, or one an engine listed) is read as tainted (fail closed).
     pub(crate) tainted: Option<bool>,
+    /// S37: the Claude model and Thinking level picked and not sent with yet. Written only while it waits.
+    pub(crate) picked: Option<(String, String)>,
 }
 
 impl Entry {
@@ -133,7 +135,7 @@ impl Entry {
 
     /// A Codex text chat
     pub fn codex_text(thread: &str) -> Self {
-        Self { chat: thread.to_owned(), engine: EngineId::Codex, native: thread.to_owned(), folder: None, archived: false, title: None, later: vec![], sent_notes: None, tainted: None }
+        Self { chat: thread.to_owned(), engine: EngineId::Codex, native: thread.to_owned(), folder: None, archived: false, title: None, later: vec![], sent_notes: None, tainted: None, picked: None }
     }
 
     /// A Codex folder chat
@@ -143,7 +145,7 @@ impl Entry {
 
     /// A Claude text chat
     pub fn claude_text(session: &str) -> Self {
-        Self { chat: session.to_owned(), engine: EngineId::Claude, native: session.to_owned(), folder: None, archived: false, title: None, later: vec![], sent_notes: None, tainted: None }
+        Self { chat: session.to_owned(), engine: EngineId::Claude, native: session.to_owned(), folder: None, archived: false, title: None, later: vec![], sent_notes: None, tainted: None, picked: None }
     }
 
     /// A Claude read-only folder chat (`folder` is a real path)
@@ -187,6 +189,9 @@ impl Entry {
         if let Some(tainted) = self.tainted {
             v["tainted"] = json!(tainted);
         }
+        if let Some(picked) = &self.picked {
+            v["picked"] = json!(picked);
+        }
         if !self.later.is_empty() {
             v["later"] = json!(self.later.iter().map(|s| json!({ "engine": s.engine.as_str(), "native": s.native })).collect::<Vec<_>>());
         }
@@ -195,7 +200,7 @@ impl Entry {
 
     /// An entry exactly as the app writes it, or `None`
     fn read(v: &Value) -> Option<Self> {
-        let known = ["chat", "engine", "native", "folder", "archived", "title", "later", "sentNotes", "tainted"];
+        let known = ["chat", "engine", "native", "folder", "archived", "title", "later", "sentNotes", "tainted", "picked"];
         if !v.as_object()?.keys().all(|k| known.contains(&k.as_str())) {
             return None; // a field this version does not know would be lost on the next write
         }
@@ -231,7 +236,14 @@ impl Entry {
             None => None,
             Some(t) => Some(t.as_bool()?),
         };
-        let entry = Self { chat, engine, native, folder, archived, title, later, sent_notes: v.get("sentNotes").cloned(), tainted };
+        let picked = match v.get("picked") {
+            None => None,
+            Some(p) => match p.as_array()?.as_slice() {
+                [model, effort] => Some((model.as_str()?.to_owned(), effort.as_str()?.to_owned())),
+                _ => return None,
+            },
+        };
+        let entry = Self { chat, engine, native, folder, archived, title, later, sent_notes: v.get("sentNotes").cloned(), tainted, picked };
         // the app writes `later` only when it has a session in it, and only ones that are valid
         if v.get("later").is_some() && (entry.later.is_empty() || !entry.valid()) {
             return None;
@@ -709,6 +721,18 @@ impl ChatIndex {
             changed
         })?;
         if found { Ok(()) } else { Err(CodexError::NotOurs) }
+    }
+
+    /// S37: writes what [`Entry::picked`] is to be, read by `picked` inside the lock so the last writer has the newest.
+    /// A chat with no row yet has nothing to keep.
+    pub fn set_picked(&self, chat: &str, picked: impl FnOnce() -> Option<(String, String)>) -> Result<(), CodexError> {
+        self.edit(|all| {
+            let Some(e) = all.iter_mut().find(|e| e.chat == chat) else { return false };
+            let picked = picked();
+            let changed = e.picked != picked;
+            e.picked = picked;
+            changed
+        })
     }
 
     /// Archives or unarchives a saved Claude chat in the index (requiring the opposite prior state).

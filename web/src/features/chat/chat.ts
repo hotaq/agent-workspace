@@ -133,6 +133,7 @@ export function errorCopy(kind: string, opening = false, why?: string, path?: st
   if (kind === "folder_refused") return { title: E.folderGoneTitle, body: E.folderGone(refusedWhy({ kind, why })), action: "resend", label: E.resend };
   if (kind === "context_lost") return { ...T.claude.closed.lost, action: "none" };
   if (kind === "claude_stop_failed") return { ...T.claude.closed.stopfail, action: "none" };
+  if (kind === "claude_model_failed") return { ...T.claude.modelFailed, action: "resend", label: E.resend };
   if (kind === "claude_start_failed") return { ...T.claude.startFailedCard, action: "resend", label: E.resend };
   if (kind === "claude_refused") return { ...T.claude.refused, action: "none" };
   if (kind === "claude_answer_failed") return { ...T.claude.answerFailed, action: "resend", label: E.resend };

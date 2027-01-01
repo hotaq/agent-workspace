@@ -50,7 +50,7 @@ fn the_index_keeps_every_engines_chats_privately_and_in_order() {
     let i = t.index();
     assert_eq!(i.all().unwrap(), vec![], "none yet, and nothing written to say so");
     assert!(!t.file().exists());
-    let claude = Entry { chat: id(3), engine: EngineId::Claude, native: "sess_01-AbC.x".into(), folder: None, archived: false, title: None, later: vec![], sent_notes: None, tainted: None };
+    let claude = Entry { chat: id(3), engine: EngineId::Claude, native: "sess_01-AbC.x".into(), folder: None, archived: false, title: None, later: vec![], sent_notes: None, tainted: None, picked: None };
     i.put(Entry::codex_text(&id(1))).unwrap();
     i.put(Entry::codex_folder(&id(2), Path::new("/work/a"))).unwrap();
     i.put(claude.clone()).unwrap();
@@ -125,7 +125,7 @@ fn an_unsafe_or_odd_index_file_is_refused_whole_and_never_overwritten() {
     }
     // an older index without "title" and one with a Claude custom title both read back cleanly
     write_private(&file, &format!(r#"{{"version": 1, "chats": [{good}, {{"chat": "{0}", "engine": "claude", "native": "s-1", "archived": true, "title": "Saved Claude"}}]}}"#, id(2)));
-    assert_eq!(i.all().unwrap()[1], Entry { chat: id(2), engine: EngineId::Claude, native: "s-1".into(), folder: None, archived: true, title: Some("Saved Claude".into()), later: vec![], sent_notes: None, tainted: None });
+    assert_eq!(i.all().unwrap()[1], Entry { chat: id(2), engine: EngineId::Claude, native: "s-1".into(), folder: None, archived: true, title: Some("Saved Claude".into()), later: vec![], sent_notes: None, tainted: None, picked: None });
 }
 
 #[test]
@@ -369,7 +369,7 @@ fn a_full_file_drops_only_text_chats_a_list_can_bring_back_and_refuses_what_it_c
     assert!(std::fs::metadata(t.file()).unwrap().len() <= MAX_BYTES as u64);
 
     // only chats that cannot be dropped are left (folder chats, and one of another engine): nothing is dropped, ever
-    let claude = Entry { chat: id(900_000), engine: EngineId::Claude, native: "sess-1".into(), folder: None, archived: false, title: None, later: vec![], sent_notes: None, tainted: None };
+    let claude = Entry { chat: id(900_000), engine: EngineId::Claude, native: "sess-1".into(), folder: None, archived: false, title: None, later: vec![], sent_notes: None, tainted: None, picked: None };
     let mut all = vec![claude.clone()];
     all.extend(nearly_full(0, &long));
     ChatIndex::fill_to_the_brim(&mut all); // not even a short one fits any more

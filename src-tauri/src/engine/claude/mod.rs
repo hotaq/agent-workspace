@@ -392,6 +392,8 @@ struct Live {
     #[cfg(target_os = "macos")]
     _runtime: Option<crate::runtime::TextProcess>,
     _permit: Permit,
+    /// S37: the model this process was started with
+    model: String,
 }
 
 /// Whether a Claude folder chat starts with commands on (S21: the owner approved the real-app run on 2026-12-17, so every
@@ -403,7 +405,11 @@ pub(crate) struct ClaudeSession {
     data: PathBuf,
     account: String,
     id: String,
-    model: String,
+    /// S37: the model picked for the next message, and the one the last message went out with. A chat changes model by
+    /// starting its process again (`--resume --model`), so both differ from a pick until a message is sent
+    model: Mutex<(String, String)>,
+    /// S37: the last turn put `model` back: the new model did not start
+    fell_back: AtomicBool,
     /// S23: the Thinking level the owner picked for this chat (nothing is sent until one is picked). A new process starts
     /// with it (`--effort`) and a running one is told before the next message ([`process::Transport::want_effort`])
     effort: Mutex<Option<String>>,
@@ -457,7 +463,8 @@ impl ClaudeSession {
             data,
             account,
             id,
-            model,
+            model: Mutex::new((model.clone(), model)),
+            fell_back: AtomicBool::new(false),
             effort: Mutex::new(effort),
             turns,
             pool,
@@ -484,8 +491,29 @@ impl ClaudeSession {
         &self.id
     }
 
-    pub(crate) fn model(&self) -> &str {
-        &self.model
+    /// The model the chat's next message goes to
+    pub(crate) fn model(&self) -> String {
+        self.model.lock().unwrap().0.clone()
+    }
+
+    /// S37: whether the turn that just failed put the chat back on its old model (asked once)
+    pub(crate) fn take_fell_back(&self) -> bool {
+        self.fell_back.swap(false, Ordering::SeqCst)
+    }
+
+    /// S37: the model the last message went out with
+    pub(crate) fn sent_model(&self) -> String {
+        self.model.lock().unwrap().1.clone()
+    }
+
+    /// S37: picks the model of the chat's next messages (one of [`protocol::MODELS`]). Like [`Self::set_effort`] it only
+    /// keeps the pick: a reply that runs ends on its own model, and the next message starts the process again
+    pub(crate) fn set_model(&self, model: &str) -> Result<(), CodexError> {
+        if !protocol::is_allowed_model(model) {
+            return Err(CodexError::Protocol("unsupported Claude model"));
+        }
+        self.model.lock().unwrap().0 = model.to_owned();
+        Ok(())
     }
 
     /// The Thinking level picked for this chat; none until the owner picks one (nothing is sent before)
@@ -497,7 +525,7 @@ impl ClaudeSession {
     /// It only keeps the pick, so it is allowed while a reply runs and never waits for it: the running process is told
     /// just before the chat's next message, and a process that starts again starts with it.
     pub(crate) fn set_effort(&self, level: &str) -> Result<(), CodexError> {
-        if !protocol::is_allowed_effort(&self.model, level) {
+        if !protocol::is_allowed_effort(&self.model(), level) {
             return Err(CodexError::Protocol("invalid Claude effort"));
         }
         *self.effort.lock().unwrap() = Some(level.to_owned());
@@ -588,7 +616,8 @@ impl ClaudeSession {
             return Err(CodexError::Closed);
         }
         let permit = self.pool.acquire(&self.id)?;
-        let (transport, runtime) = self.spawn_transport(resume)?;
+        let model = self.model();
+        let (transport, runtime) = self.spawn_transport(&model, resume)?;
         let group = transport.group();
         if self.closed.load(Ordering::SeqCst) {
             drop((transport, runtime, permit));
@@ -606,6 +635,7 @@ impl ClaudeSession {
                 #[cfg(target_os = "macos")]
                 _runtime: runtime,
                 _permit: permit,
+                model,
             });
         }
         *self.group.lock().unwrap() = Some(group);
@@ -641,16 +671,17 @@ impl ClaudeSession {
 
     fn spawn_transport(
         &self,
+        model: &str,
         resume: bool,
     ) -> Result<(process::Transport, Option<RuntimeHandle>), CodexError> {
         let effort = self.effort();
         #[cfg(test)]
         if let Some(spawner) = &self.pool.spawner {
-            let (child, cwd) = spawner(&self.data, &self.account, &self.model, &self.id, resume, effort.as_deref())?;
+            let (child, cwd) = spawner(&self.data, &self.account, model, &self.id, resume, effort.as_deref())?;
             let transport = match &self.folder {
                 Some(folder) => process::Transport::new_folder(
                     child,
-                    &self.model,
+                    model,
                     cwd,
                     &self.id,
                     Arc::clone(&self.stopped),
@@ -660,7 +691,7 @@ impl ClaudeSession {
                 )?,
                 None => process::Transport::new_with_stop(
                     child,
-                    &self.model,
+                    model,
                     cwd,
                     &self.id,
                     Arc::clone(&self.stopped),
@@ -673,8 +704,8 @@ impl ClaudeSession {
         {
             let told = self.instructions.lock().unwrap().clone();
             let started = match &self.folder {
-                Some(folder) => crate::runtime::spawn_folder(&self.data, &self.account, &self.model, &self.id, resume, folder, effort.as_deref(), told.as_deref()),
-                None => crate::runtime::spawn_text(&self.data, &self.account, &self.model, &self.id, resume, effort.as_deref(), told.as_deref(), self.memory.is_some()),
+                Some(folder) => crate::runtime::spawn_folder(&self.data, &self.account, model, &self.id, resume, folder, effort.as_deref(), told.as_deref()),
+                None => crate::runtime::spawn_text(&self.data, &self.account, model, &self.id, resume, effort.as_deref(), told.as_deref(), self.memory.is_some()),
             };
             let mut runtime = started.map_err(|_| CodexError::Unsafe("Claude sandbox could not start"))?;
             let cwd = runtime
@@ -686,7 +717,7 @@ impl ClaudeSession {
             let transport = match &self.folder {
                 Some(folder) => process::Transport::new_folder(
                     child,
-                    &self.model,
+                    model,
                     cwd,
                     &self.id,
                     Arc::clone(&self.stopped),
@@ -696,7 +727,7 @@ impl ClaudeSession {
                 )?,
                 None => process::Transport::new_with_stop(
                     child,
-                    &self.model,
+                    model,
                     cwd,
                     &self.id,
                     Arc::clone(&self.stopped),
@@ -805,6 +836,10 @@ impl ClaudeSession {
                 return Err(CodexError::Busy);
             }
         }
+        let picked = self.model();
+        // S37: the CLI has this turn's line (a message, or `/compact`), and its process passed the init gate
+        let mut handed = false;
+        let mut started = false;
         let result = (|| {
             if self.stopped.swap(false, Ordering::SeqCst) {
                 return Err(CodexError::NotSent);
@@ -815,6 +850,12 @@ impl ClaudeSession {
                 if let Some(live) = slot.as_mut()
                     && !live.transport.alive()
                 {
+                    slot.take();
+                    self.group.lock().unwrap().take();
+                }
+                // S37: another model was picked: the running process ends and the chat resumes on the new one
+                if slot.as_ref().is_some_and(|live| live.model != picked) {
+                    self.kill_group();
                     slot.take();
                     self.group.lock().unwrap().take();
                 }
@@ -833,7 +874,7 @@ impl ClaudeSession {
                     return Err(CodexError::NotSent);
                 }
                 let permit = self.pool.acquire(&self.id)?;
-                let (transport, runtime) = self.spawn_transport(resume)?;
+                let (transport, runtime) = self.spawn_transport(&picked, resume)?;
                 let group = transport.group();
                 if self.closed.load(Ordering::SeqCst) {
                     drop((transport, runtime, permit));
@@ -855,6 +896,7 @@ impl ClaudeSession {
                         #[cfg(target_os = "macos")]
                         _runtime: runtime,
                         _permit: permit,
+                        model: picked.clone(),
                     });
                 }
                 *self.group.lock().unwrap() = Some(group);
@@ -962,6 +1004,8 @@ impl ClaudeSession {
             );
             let transport_dead = !live.transport.alive();
             let taken = live.transport.taken();
+            handed = taken;
+            started = live.transport.initialized();
             if transport_dead {
                 slot.take();
                 self.group.lock().unwrap().take();
@@ -978,6 +1022,20 @@ impl ClaudeSession {
                 result.map(|s| vec![s])
             }
         })();
+        {
+            // S37: a message that was answered, or stopped by the owner, has moved the chat to its model. A new model whose
+            // process never passed the init gate puts the chat back on the old one. A turn that failed after it started keeps
+            // the pick and the old row; a Stop, a full pool, a sign-in or a folder refusal says nothing about the model
+            let failed = matches!(&result, Err(CodexError::Unsafe(_) | CodexError::Protocol(_) | CodexError::ProcessDied | CodexError::ContextLost | CodexError::Timeout))
+                || matches!(&result, Err(CodexError::TurnFailed { reason }) if reason != protocol::SIGNED_OUT);
+            let mut model = self.model.lock().unwrap();
+            if !compaction && handed && matches!(result, Ok(_) | Err(CodexError::Stopped)) {
+                model.1 = picked;
+            } else if !compaction && !started && failed && model.0 == picked && model.1 != picked {
+                model.0 = model.1.clone();
+                self.fell_back.store(true, Ordering::SeqCst);
+            }
+        }
         {
             let mut last = self.last.lock().unwrap();
             *last = Instant::now();

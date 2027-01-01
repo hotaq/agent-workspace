@@ -665,7 +665,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
         const over = CLAUDE_OVER.includes(kind);
         if (over) setClaudeClosed(true);
         hooksRef.current?.onSaved?.();
-        update((t) => ({ ...t, state: "error", kind: over ? "context_lost" : stopAsked ? "claude_stop_failed" : ["claude_start_failed", "claude_refused"].includes(kind) ? kind : "claude_answer_failed", used: false }));
+        update((t) => ({ ...t, state: "error", kind: over ? "context_lost" : stopAsked ? "claude_stop_failed" : ["claude_start_failed", "claude_model_failed", "claude_refused"].includes(kind) ? kind : "claude_answer_failed", used: false }));
         setPhase("ready");
         return;
       }
@@ -1597,6 +1597,10 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
     onOpenClaude: refreshClaude,
   });
   const working = phase === "working";
+  /** S37: an older model is a row of a started chat only while the chat is on it: picked, or the last message went out on it */
+  const picking = modelPick.view?.kind === "live" ? modelPick.view : null;
+  const claudeView = picking && { ...picking, models: picking.models.filter((m) => !isOlderClaudeModel(m.id) || m.id === picking.model.id || m.id === modelPick.inUse?.model) };
+  const claudeShown = claudeModelName(modelPick.inUse?.model) ?? claudeModel;
   /** Stop was asked; until Codex confirms, nothing is sent, steered or queued in this chat (S8, Security #53) */
   const halting = working && stopAt !== null;
   const canType = !claudeClosed && !signIn && (phase === "ready" || phase === "starting" || working);
@@ -1856,10 +1860,10 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
           />
           {slashShown && slash.typed !== null && <SlashMenu uid={uid} typed={slash.typed} matches={slash.matches} active={slashIndex} row={rowOf(slashWhere)} onPick={pickSlash} />}
           {claude
-            ? claudeModel && (modelPick.view?.kind === "live" || providers.canSwitch
-              // S23: a Claude chat has the Thinking slider when Rust gave its list; the model rows stay as they were
-              ? <ModelPicker view={modelPick.view?.kind === "live" ? modelPick.view : { kind: "locked", name: claudeModel, effort: null, loading: false }} onChoose={modelPick.choose} onDone={() => box.current?.focus()} providers={providers} />
-              : <span className="pick-in" data-locked="" data-solo=""><EngineIcon engine="claude" /><span className="pm">{claudeModel}</span></span>)
+            ? claudeModel && (claudeView || providers.canSwitch
+              // S23: a Claude chat has the Thinking slider when Rust gave its list; S37: and picks its model there once it has started
+              ? <ModelPicker view={claudeView ?? { kind: "locked", name: claudeShown!, effort: null, loading: false }} running={working} onChoose={modelPick.choose} onDone={() => box.current?.focus()} providers={providers} />
+              : <span className="pick-in" data-locked="" data-solo=""><EngineIcon engine="claude" /><span className="pm">{claudeShown}</span></span>)
             : <ModelPicker view={modelPick.view} onChoose={modelPick.choose} onDone={() => box.current?.focus()} providers={providers} />}
           {context && <ContextRing use={context} />}
           {halting ? (

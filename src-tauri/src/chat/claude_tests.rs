@@ -1346,6 +1346,68 @@ fn s37_a_new_model_that_cannot_start_leaves_the_chat_on_the_old_one_and_a_failed
     assert_eq!(picked(&chats), Some(("claude-fable-5-2".to_owned(), "high".to_owned())), "not sent with yet: it still waits");
 }
 
+#[test]
+fn s37_a_model_picked_while_a_reply_runs_goes_with_the_next_message_and_stays_after_a_refusal_and_a_crash() {
+    let (data, log, chats, ctl) = effort_setup("s37-running");
+    let _clean = DirCleanup(data.clone());
+    let hold = data.join("hold");
+    std::fs::write(&hold, b"").unwrap();
+    *log.hold_file.lock().unwrap() = Some(hold.clone());
+    let chat = chats.new_claude_chat(chats.epoch(), Some("claude-opus-5-5")).unwrap().chat;
+    let (c1, c2) = (Arc::clone(&chats), chat.clone());
+    let worker = std::thread::spawn(move || send_claude_sync(&c1, &c2, "slow"));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !ctl_events(&ctl).contains(&"TURN".to_owned()) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    pick(&chats, &chat, "claude-sonnet-5-6", Some("medium")).unwrap();
+    std::fs::remove_file(&hold).unwrap();
+    assert_eq!(worker.join().unwrap().unwrap().text, "new:slow");
+    assert_eq!((log.count(), models_of(&chats, &chat)), (1, pair("claude-sonnet-5-6", "claude-opus-5-5")));
+
+    // declined right after the change: not a failed start, so the pick stays, and the old row until a reply has ended
+    assert_eq!(send_claude_sync(&chats, &chat, "<refuse>").unwrap_err().kind, "claude_refused");
+    assert_eq!(log.last(), Some((chat.clone(), "claude-sonnet-5-6".to_owned(), true)));
+    assert_eq!(models_of(&chats, &chat), pair("claude-sonnet-5-6", "claude-opus-5-5"));
+    assert_eq!(send_claude_sync(&chats, &chat, "another way").unwrap().text, "resumed:another way");
+    assert_eq!(models_of(&chats, &chat), pair("claude-sonnet-5-6", "claude-sonnet-5-6"));
+
+    // the process dies in the middle of a reply: the next one starts on the new model too
+    send_claude_sync(&chats, &chat, "gone<die>").unwrap_err();
+    let started = log.count();
+    send_claude_sync(&chats, &chat, "back").unwrap();
+    assert_eq!((log.count(), log.last()), (started + 1, Some((chat.clone(), "claude-sonnet-5-6".to_owned(), true))));
+    chats.close();
+}
+
+#[test]
+fn s37_a_chat_on_an_earlier_model_opens_and_answers_on_it_after_a_restart() {
+    let (data, log, chats, _ctl) = effort_setup("s37-earlier");
+    let _clean = DirCleanup(data.clone());
+    let made = ["claude-opus-5-5", "claude-sonnet-5-5"].map(|model| {
+        let chat = chats.new_claude_chat(chats.epoch(), Some(model)).unwrap().chat;
+        send_claude_sync(&chats, &chat, "one").unwrap();
+        (model, chat)
+    });
+    chats.close();
+
+    let again = make_chats("/nonexistent-codex", &data, ClaudeStatus::Ready, Duration::from_secs(60), &log);
+    for (model, chat) in made {
+        assert_eq!(again.open_claude(&chat, again.epoch(), |_| {}).unwrap().model.as_deref(), Some(model));
+        assert_eq!(send_claude_sync(&again, &chat, "two").unwrap().text, "resumed:two");
+        assert_eq!(log.last(), Some((chat, model.to_owned(), true)));
+    }
+    again.close();
+}
+
+#[test]
+fn s37_a_failed_sign_in_check_after_a_good_download_is_not_a_failed_download() {
+    use crate::chat::claude::after_download;
+    assert_eq!(after_download(true, ClaudeStatus::Failed), ClaudeStatus::SignedOut);
+    assert_eq!(after_download(false, ClaudeStatus::Failed), ClaudeStatus::Failed);
+    assert_eq!(after_download(true, ClaudeStatus::Ready), ClaudeStatus::Ready);
+}
+
 /// Security round 2 of the Codex swap, for a Claude target: a send while the new Claude chat is being made is busy and
 /// writes nothing; no process is left behind.
 #[test]

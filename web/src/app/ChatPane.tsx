@@ -1397,8 +1397,8 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
     setSignInPhase(state);
     hooksRef.current?.onClaudeSetup?.(state !== null);
   };
-  // S37: Rust can't stop a download: Cancel closes the card now, and the download goes on
-  const cancelClaudeDownload = () => {
+  // S37: Rust can't stop a download: Hide closes the card now, and the download goes on
+  const hideClaudeDownload = () => {
     if (claudeSetup.current === "claude_download") claudeSetup.current = "canceling";
     showSignIn(null);
   };
@@ -1418,12 +1418,12 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
       // downloading it again is a no-op when it is there
       const got = login && opening !== undefined ? await api.invoke<ClaudeStatus>("claude_download") : undefined;
       if (unmounted.current) return;
-      // Cancel pressed while it downloaded (Rust had no sign-in to cancel yet): no browser
+      // Hide or Cancel pressed while it downloaded (Rust had no sign-in to cancel yet): no browser
       if ((claudeSetup.current as string) === "canceling") return showSignIn(null);
       // only Claude itself was missing and the sign-in is still good: no browser
       const status = got === "ready" && !signedOutByServer.current ? got : await api.invoke<ClaudeStatus>(command);
       if (unmounted.current) return;
-      // Cancel pressed on the download: it still ends here, and opens no card
+      // Hide pressed on the download: it still ends here, and opens no card
       const dropped = !login && (claudeSetup.current as string) === "canceling";
       setClaudeStatus(status);
       if (login && status === "ready") setNotice((n) => (n === "claude_signed_out" ? null : n)); // signed in again: "sign in" is done
@@ -1623,8 +1623,11 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
   const halting = working && stopAt !== null;
   const canType = !claudeClosed && !signIn && (phase === "ready" || phase === "starting" || working);
   const setupCard = signIn === "update"
-    ? <UpdateCard status={claudeStatus} onDownload={() => void setupClaude("claude_download")} onCancel={cancelClaudeDownload} />
+    ? <UpdateCard status={claudeStatus} onDownload={() => void setupClaude("claude_download")} onHide={hideClaudeDownload} />
     : signIn && <SignInCard phase={signIn} onSignIn={() => void setupClaude("claude_sign_in")} onCancel={cancelClaudeSignIn} />;
+  // S37: an app update pins a new Claude, so a saved chat says so in its header until it is here, card or no card
+  // not `failed` without a card: a status check that did not answer says that too, while Claude may well work
+  const updateNeeded = signIn === "update" || (!signIn && claude && opening !== undefined && phase === "ready" && (claudeStatus === "not_downloaded" || claudeStatus === "downloading"));
   const tooLong = byteLength(text) > MAX_TEXT_BYTES;
   // while Codex starts one message may wait (`pending`); not while moving folders or restarting to resend
   const canSend = canType && !refolding && compactState === null && (phase === "ready" || (phase === "starting" && pending === null && resendAfterStart.current === null)) && text.trim() !== "" && !tooLong;
@@ -1785,7 +1788,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
       <header {...DRAG}>
         {toolbar}
         {head ?? <h1><Mark />{T.app}</h1>}
-        <p className="status label" role="status" data-phase={asking ? "needs" : phase}>{claude || signIn ? "Claude" : "Codex"} · {signIn === "update" ? T.claude.update.status : signIn ? T.claude.signIn.status : halting ? T.status.stopping : asking ? T.ask.status : STATUS[phase]}{said && <span className="sr"> · {said}</span>}</p>
+        <p className="status label" role="status" data-phase={updateNeeded ? "update" : asking ? "needs" : phase}>{claude || signIn ? "Claude" : "Codex"} · {updateNeeded ? T.claude.update.status : signIn ? T.claude.signIn.status : halting ? T.status.stopping : asking ? T.ask.status : STATUS[phase]}{said && <span className="sr"> · {said}</span>}</p>
         {asked && <div className="ask" aria-hidden="true" {...NO_DRAG}><p>{asked.you}</p></div>}
       </header>
       {/* the second click of a double click presses nothing on a card that took the first one's place */}

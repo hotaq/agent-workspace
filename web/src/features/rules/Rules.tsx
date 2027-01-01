@@ -224,7 +224,7 @@ export function BotRules({ api, bot, name, guard, land = false }: { api: Api; bo
   if (!rows && !broken) return null;
   return (
     // as on the Memory page: a key still held, or a second click, presses nothing that the first press put under it
-    <div ref={root} onPointerDownCapture={() => (keys.current = false)} onKeyDownCapture={(e) => {
+    <div ref={root} className="bot-rules" onPointerDownCapture={() => (keys.current = false)} onKeyDownCapture={(e) => {
       keys.current = true;
       if (e.key === "Enter" && e.repeat) { e.preventDefault(); e.stopPropagation(); }
     }} onClickCapture={(e) => {

@@ -295,6 +295,17 @@ describe("rename, archive, unarchive, and delete", () => {
     expect(titles(w)).toEqual(["Claude chat"]);
   });
 
+  test("S37: a Codex chat that can't be deleted keeps Codex's words", async () => {
+    const w = await restart([row("a", 1, "Codex chat")]);
+    const item = () => chatsPanel(w.host)!.querySelector('li[data-managed-chat="a"]')!;
+    await click(item().querySelector("button.row-more"));
+    await click([...item().querySelectorAll('[role="menuitem"]')].find((b) => b.textContent?.startsWith(T.manage.deleteMenu)) ?? null);
+    await click(item().querySelector("button.danger"));
+    await w.hub.reject("chat_delete", "a", "internal");
+    expect(item().querySelector('[role="alert"] p')!.textContent).toBe(T.manage.couldNot("delete", T.manage.wait));
+    expect(T.manage.wait).toContain("Codex");
+  });
+
   test("S37: a Claude chat that can't be renamed, archived or unarchived says so without naming Codex", async () => {
     const w = await restart([claude("c", 1, "Claude chat")]);
     const item = () => chatsPanel(w.host)!.querySelector('li[data-managed-chat="c"]')!;
@@ -324,6 +335,15 @@ describe("rename, archive, unarchive, and delete", () => {
     await click(w.rowOf("Claude chat"));
     await w.hub.reject("chat_open", "c", "unsafe");
     expect(w.pane("c")!.querySelector("[role=alert] p")!.textContent).toBe("Claude refused this app’s safe settings for this chat.");
+  });
+
+  test("S37: a Codex chat refused when it opens keeps Codex's words", async () => {
+    const w = await restart([row("a", 1, "Codex chat")]);
+    await click(w.rowOf("Codex chat"));
+    await w.hub.reject("chat_open", "a", "unsafe");
+    const said = w.pane("a")!.querySelector("[role=alert] p")!.textContent;
+    expect(said).toContain("Codex");
+    expect(said).not.toContain("Claude");
   });
 
   test("while Claude answers, Archive and Delete wait", async () => {
@@ -518,7 +538,7 @@ describe("when a send does not work", () => {
     test("a download card in the sign-in card's place; the message is back in the box", async () => {
       const w = await missing();
       expect(w.card()!.querySelector("h2")!.textContent).toBe("Download Claude");
-      expect(w.card()!.querySelector("p")!.textContent).toBe("This version of Thoth needs a newer Claude, about 160 MB.");
+      expect(w.card()!.querySelector("p")!.textContent).toBe("This version of Thoth needs a newer Claude, about 160\u00a0MB."); // the size stays on one line
       expect(w.button().textContent).toBe("Download Claude");
       expect(w.card()!.textContent).not.toMatch(/sign|browser/i);
       expect(w.pane.querySelector("header .status")!.textContent).toBe("Claude · Update needed");
@@ -527,19 +547,19 @@ describe("when a send does not work", () => {
       expect(w.hub.count("claude_download")).toBe(0); // only on a click
     });
 
-    test("while it downloads: same words, the button can't be pressed again, Cancel beside it; no browser", async () => {
+    test("while it downloads: same words, the button can't be pressed again, Hide beside it; no browser", async () => {
       const w = await missing();
       await click(w.button());
       expect(w.button().textContent).toBe("Downloading Claude…");
       expect(w.button().getAttribute("aria-disabled")).toBe("true");
       await click(w.button());
       expect(w.hub.count("claude_download")).toBe(1);
-      expect([...w.card()!.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Downloading Claude…", "Cancel"]);
+      expect([...w.card()!.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Downloading Claude…", "Hide"]);
       expect(w.card()!.querySelector("h2")!.textContent).toBe("Download Claude");
       expect(w.card()!.textContent).not.toMatch(/browser/i);
     });
 
-    test.each(["ready", "signed_out"])("Cancel closes the card at once, and it stays closed when the download ends (%s)", async (end) => {
+    test.each(["ready", "signed_out"])("Hide closes the card at once, and it stays closed when the download ends (%s)", async (end) => {
       const w = await missing();
       await click(w.button());
       await click(w.card()!.querySelector(".act.quiet"));
@@ -554,7 +574,7 @@ describe("when a send does not work", () => {
     test.each([
       ["Rust says it failed", (w: { hub: Hub }) => w.hub.resolve("claude_download", undefined, "failed")],
       ["the call fails", (w: { hub: Hub }) => w.hub.reject("claude_download", undefined, "internal")],
-    ])("a download that fails after Cancel (%s): the next send offers it again, not the sign-in", async (_, fail) => {
+    ])("a download that fails after Hide (%s): the next send offers it again, not the sign-in", async (_, fail) => {
       const w = await missing();
       await click(w.button());
       await click(w.card()!.querySelector(".act.quiet"));
@@ -565,7 +585,7 @@ describe("when a send does not work", () => {
       expect(w.button().textContent).toBe("Download Claude");
     });
 
-    test("sent again after Cancel, while it still downloads: the card is back, and signed out ends on the sign-in card", async () => {
+    test("sent again after Hide, while it still downloads: the card is back, and signed out ends on the sign-in card", async () => {
       const w = await missing();
       await click(w.button());
       await click(w.card()!.querySelector(".act.quiet"));
@@ -594,6 +614,7 @@ describe("when a send does not work", () => {
       await w.hub.resolve("claude_download", undefined, "signed_out");
       expect(w.card()).toBeNull();
       expect(w.pane.querySelector("[data-sign-in] h2")!.textContent).toBe(T.claude.signIn.title);
+      expect(w.pane.textContent).not.toContain("Couldn’t download"); // also what Rust answers when only the sign-in check failed
       expect(w.hub.count("claude_sign_in")).toBe(0);
       expect(w.boxOf("c").value).toBe("my question");
     });
@@ -603,12 +624,68 @@ describe("when a send does not work", () => {
       ["the call fails", (w: { hub: Hub }) => w.hub.reject("claude_download", undefined, "internal")],
     ])("a failed download (%s): said so, and the same button tries again", async (_, fail) => {
       const w = await missing();
+      const buttons = () => [...w.card()!.querySelectorAll("button")].map((b) => b.textContent);
+      expect(buttons()).toEqual(["Download Claude"]); // nothing to hide yet
       await click(w.button());
       await fail(w);
+      expect(buttons()).toEqual(["Download Claude"]);
       expect(w.card()!.querySelector(".sign-err")!.textContent).toBe("Couldn’t download Claude.");
       expect(w.button().textContent).toBe("Download Claude");
       await click(w.button());
       expect(w.hub.count("claude_download")).toBe(2);
+    });
+
+    test("the header says Update needed before the first send and after Hide, Ready once it is there; a Codex chat is left alone", async () => {
+      const w = await restart([claude("c", 1, "Claude chat"), row("a", 2, "Codex chat")]);
+      await w.hub.resolve("claude_status", undefined, "not_downloaded");
+      await open(w, "c", "Claude chat");
+      const status = (chat: string) => w.pane(chat)!.querySelector("header .status")!.textContent;
+      const phase = () => w.pane("c")!.querySelector("header .status")!.getAttribute("data-phase");
+      expect(status("c")).toBe("Claude · Update needed");
+      expect(phase()).toBe("update"); // in sight: app.css hides a "ready" header
+      await send(w.boxOf("c"), "my question");
+      await w.hub.reject("chat_send", "c", "claude_not_ready");
+      await click(w.pane("c")!.querySelector('[data-sign-in="update"] button'));
+      await click(w.pane("c")!.querySelector('[data-sign-in="update"] .act.quiet'));
+      expect(status("c")).toBe("Claude · Update needed");
+      expect(phase()).toBe("update");
+      await click(w.rowOf("Codex chat")); // opened while Claude is still missing
+      await w.hub.resolve("chat_open", "a", { chat: "a", loaded: false, turns: [], lastTurn: 0 });
+      expect(status("a")).toBe("Codex · Ready");
+      await w.hub.resolve("claude_download", undefined, "ready");
+      expect(status("c")).toBe("Claude · Ready");
+      expect(phase()).toBe("ready");
+    });
+
+    test("a status check that did not answer (failed) leaves the header quiet, before and after Claude answers", async () => {
+      const w = await restart([claude("c", 1, "Claude chat")]);
+      await w.hub.resolve("claude_status", undefined, "failed");
+      await open(w, "c", "Claude chat");
+      const status = () => w.pane("c")!.querySelector("header .status")!.textContent;
+      expect(status()).toBe("Claude · Ready");
+      await send(w.boxOf("c"), "my question");
+      await w.hub.resolve("chat_send", "c", "claude says");
+      expect(w.pane("c")!.textContent).toContain("claude says");
+      expect(status()).toBe("Claude · Ready");
+    });
+
+    test("sent from a second chat while it downloads: its card says so too, one download, and both close when it ends", async () => {
+      const w = await restart([claude("c", 1, "Claude chat"), claude("d", 2, "Other chat")]);
+      await w.hub.resolve("claude_status", undefined, "not_downloaded");
+      const button = (chat: string) => w.pane(chat)!.querySelector<HTMLButtonElement>('[data-sign-in="update"] button');
+      await open(w, "c", "Claude chat");
+      await send(w.boxOf("c"), "one");
+      await w.hub.reject("chat_send", "c", "claude_not_ready");
+      await click(button("c"));
+      await open(w, "d", "Other chat");
+      await send(w.boxOf("d"), "two");
+      await w.hub.reject("chat_send", "d", "claude_not_ready");
+      expect(button("d")!.textContent).toBe("Downloading Claude…");
+      await click(button("d"));
+      expect(w.hub.count("claude_download")).toBe(1);
+      await w.hub.resolve("claude_download", undefined, "ready");
+      expect([button("c"), button("d")]).toEqual([null, null]);
+      expect([w.boxOf("c").value, w.boxOf("d").value]).toEqual(["one", "two"]);
     });
 
     test("a download that failed in one chat: another saved chat gets the download card, not the sign-in", async () => {

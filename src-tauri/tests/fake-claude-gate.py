@@ -158,6 +158,10 @@ if mode == "saved-session":
             # the message is in the CLI's record, and the turn ends without an answer
             emit({"type": "result", "subtype": "error_during_execution", "is_error": True, "errors": ["x"]})
             continue
+        if "<refuse>" in text:
+            # S37: a declined message, as the CLI ends that turn
+            emit({"type": "result", "subtype": "success", "is_error": True, "stop_reason": "refusal", "result": "x"})
+            continue
         reply = f"{'resumed' if resumed else 'new'}:{text}"
         if "<die>" in text:
             # the process ends in the middle of its answer (S26 PR 2: what the stream gate still holds must come out)

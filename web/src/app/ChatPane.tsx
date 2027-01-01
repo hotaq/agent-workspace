@@ -206,8 +206,6 @@ const CLAUDE_OVER = ["context_lost", "closed", "missing", "not_ours", "bad_model
 const REOPEN_STEP_MS = 250;
 const REOPEN_MS = 10_000;
 type ClaudeSetupCommand = "claude_download" | "claude_sign_in";
-/** S37: Claude's program may not be on this Mac (`failed`: a download that did not finish, or Rust could not tell) */
-const NO_CLAUDE: (ClaudeStatus | null)[] = ["not_downloaded", "downloading", "failed"];
 const asHome = (a: unknown) => (a && typeof a === "object" ? (a as DefaultFolder) : null);
 
 export function ChatPane({ api, claude: claudePane = false, active = true, opening, draft = "", toolbar, hooks, onMemory, keepListFocus = false, released = false, allowClaude = false, claudeStatus: propClaudeStatus, onClaudeStatus, onRefreshClaude, head, bot, defaultHome, onOpenRules }: { /** S35: this is a Default chat; `path`: Default's own folder, when the bot list has it */ defaultHome?: { path?: string }; /** S33: a bot chat's title row, in the app name's place */ head?: React.ReactNode; /** S33: the chat's bot, when it is not Default */ bot?: { name: string; folder?: string; ownFolder?: string }; allowClaude?: boolean; claudeStatus?: ClaudeStatus | null; onClaudeStatus?: (s: ClaudeStatus) => void; onRefreshClaude?: (force?: boolean) => void; claude?: boolean; api: Api; active?: boolean; opening?: string; draft?: string; toolbar?: React.ReactNode; hooks?: PaneHooks; onMemory?: (folder: string | null) => void; /** S36: the bot's rules (its settings page) */ onOpenRules?: () => void; keepListFocus?: boolean; released?: boolean }) {
@@ -656,7 +654,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
           signedOutByServer.current = kind === "claude_signed_out";
           // S37: an app update pins a new Claude, so a saved chat may lack only the program: download it, no sign-in
           // not known yet (null) or a failed download count as missing: "ready" or "signed_out" moves the card on by itself
-          const missing = claudeStatusNow.current === null || NO_CLAUDE.includes(claudeStatusNow.current);
+          const missing = [null, "not_downloaded", "downloading", "failed"].includes(claudeStatusNow.current);
           showSignIn(kind === "claude_not_ready" && opening !== undefined && missing ? "update" : "ready");
         }
         // the sign-in stopped being good while the app said Ready: Rust now says signed out too, so the picker agrees, and the box says why
@@ -1628,7 +1626,8 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
     ? <UpdateCard status={claudeStatus} onDownload={() => void setupClaude("claude_download")} onHide={hideClaudeDownload} />
     : signIn && <SignInCard phase={signIn} onSignIn={() => void setupClaude("claude_sign_in")} onCancel={cancelClaudeSignIn} />;
   // S37: an app update pins a new Claude, so a saved chat says so in its header until it is here, card or no card
-  const updateNeeded = signIn === "update" || (!signIn && claude && opening !== undefined && phase === "ready" && NO_CLAUDE.includes(claudeStatus));
+  // not `failed` without a card: a status check that did not answer says that too, while Claude may well work
+  const updateNeeded = signIn === "update" || (!signIn && claude && opening !== undefined && phase === "ready" && (claudeStatus === "not_downloaded" || claudeStatus === "downloading"));
   const tooLong = byteLength(text) > MAX_TEXT_BYTES;
   // while Codex starts one message may wait (`pending`); not while moving folders or restarting to resend
   const canSend = canType && !refolding && compactState === null && (phase === "ready" || (phase === "starting" && pending === null && resendAfterStart.current === null)) && text.trim() !== "" && !tooLong;

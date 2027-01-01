@@ -649,12 +649,24 @@ describe("when a send does not work", () => {
       await click(w.pane("c")!.querySelector('[data-sign-in="update"] .act.quiet'));
       expect(status("c")).toBe("Claude · Update needed");
       expect(phase()).toBe("update");
+      await click(w.rowOf("Codex chat")); // opened while Claude is still missing
+      await w.hub.resolve("chat_open", "a", { chat: "a", loaded: false, turns: [], lastTurn: 0 });
+      expect(status("a")).toBe("Codex · Ready");
       await w.hub.resolve("claude_download", undefined, "ready");
       expect(status("c")).toBe("Claude · Ready");
       expect(phase()).toBe("ready");
-      await click(w.rowOf("Codex chat"));
-      await w.hub.resolve("chat_open", "a", { chat: "a", loaded: false, turns: [], lastTurn: 0 });
-      expect(status("a")).not.toContain("Update needed");
+    });
+
+    test("a status check that did not answer (failed) leaves the header quiet, before and after Claude answers", async () => {
+      const w = await restart([claude("c", 1, "Claude chat")]);
+      await w.hub.resolve("claude_status", undefined, "failed");
+      await open(w, "c", "Claude chat");
+      const status = () => w.pane("c")!.querySelector("header .status")!.textContent;
+      expect(status()).toBe("Claude · Ready");
+      await send(w.boxOf("c"), "my question");
+      await w.hub.resolve("chat_send", "c", "claude says");
+      expect(w.pane("c")!.textContent).toContain("claude says");
+      expect(status()).toBe("Claude · Ready");
     });
 
     test("sent from a second chat while it downloads: its card says so too, one download, and both close when it ends", async () => {

@@ -489,7 +489,7 @@ describe("when a send does not work", () => {
       expect(w.card()!.querySelector("p")!.textContent).toBe("Download the new version once to go on with this chat. It’s about 160 MB.");
       expect(w.button().textContent).toBe("Download Claude");
       expect(w.card()!.textContent).not.toMatch(/sign|browser/i);
-      expect(w.pane.querySelector("header .status")!.textContent).toBe("Claude · Needs an update");
+      expect(w.pane.querySelector("header .status")!.textContent).toBe("Claude · Update needed");
       expect(w.boxOf("c").value).toBe("my question");
       expect(w.boxOf("c").disabled).toBe(true);
       expect(w.hub.count("claude_download")).toBe(0); // only on a click

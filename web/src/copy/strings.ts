@@ -649,7 +649,7 @@ export const T = {
       body: "Download the new version once to go on with this chat. It’s about 160 MB.",
       failed: "Couldn’t download Claude.",
       placeholder: "Download Claude to send",
-      status: "Needs an update",
+      status: "Update needed",
     },
     /** The sign-in card (§2): a button, the browser, back to the app; nothing to paste */
     signIn: {

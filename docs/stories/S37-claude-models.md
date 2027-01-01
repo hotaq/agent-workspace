@@ -31,6 +31,8 @@ PR 2, change model in a started chat:
 - **The newer models and the pinned CLI (bumped).** The pin moves from CLI 2.1.309 to 2.1.358 (SDK 0.3.358, #400), under this story's other PRs. 2.1.309 counts Fable 5.2, Opus 5.6 and Sonnet 5.6 as 200k-window models with 32,000 output tokens, and Claude Code's model page asks for a newer CLI for all three. 2.1.358 takes the plain ids with a 1M window and 128,000 output tokens, so the app passes and reads plain ids only. (An earlier choice here, `<id>[1m]` on 2.1.309 with no bump, was never merged.)
 - **Change of model (PR 2): restart with `--resume --model` on the next message**, not the `set_model` control request. Reopen and crash already start the process that way, so there is one path; `set_model` also answers `success` to a model that does not exist.
 - **The line under Fable** is "May cost extra on some Claude plans" (the owner's choice, 2027-01-01 01:32, over "Uses your Claude limits faster"): Claude's docs say some plans bill Fable usage extra.
+- **A declined message** has its own card, "Claude declined this message" (CLI's switch to another model is off). No button; a sent message cannot be edited, so the card says to ask in a different way.
+- **After an app update** a saved chat needs the new Claude first: the sign-in card downloads it, and opens no browser when the sign-in is still good.
 - **Not hardcoding the list (option, not built):** ask the CLI's `initialize` answer for its models. CLI 2.1.358 answers with its own short menu (default, Opus, Fable, Sonnet, Haiku); it does not list Opus 5.5 or Sonnet 5.5, so the app would still keep those itself, and the list only moves when the pin does. The app never reads `~/.claude`.
 
 ## Known limits

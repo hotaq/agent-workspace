@@ -390,6 +390,27 @@ describe("when a send does not work", () => {
     expect(sends(w.hub)).toEqual([{ text: "my question", chat: "c" }, { text: "my question", chat: "c" }]);
   });
 
+  test("only Claude was missing and the sign-in is still good: the download ends it, no browser, and it sends", async () => {
+    const w = await sent();
+    await w.hub.reject("chat_send", "c", "claude_not_ready");
+    const pane = w.pane("c")!;
+    await click(pane.querySelector("[data-sign-in] .act"));
+    await w.hub.resolve("claude_download", undefined, "ready");
+    expect(w.hub.count("claude_sign_in")).toBe(0);
+    expect(pane.querySelector("[data-sign-in]")).toBeNull();
+    expect(pane.querySelector("header .status")!.textContent).toContain("Claude · Ready");
+    await key(w.boxOf("c"), { key: "Enter" });
+    expect(sends(w.hub)).toEqual([{ text: "my question", chat: "c" }, { text: "my question", chat: "c" }]);
+  });
+
+  test("the server said signed out: the browser sign-in opens even when the download answers ready", async () => {
+    const w = await sent();
+    await w.hub.reject("chat_send", "c", "claude_signed_out");
+    await click(w.pane("c")!.querySelector("[data-sign-in] .act"));
+    await w.hub.resolve("claude_download", undefined, "ready");
+    expect(w.hub.count("claude_sign_in")).toBe(1);
+  });
+
   test("the sign-in was revoked while the app said Ready: the turn ends as claude_signed_out, the card opens, the message is back in the box with the line; signing in clears the line and it sends", async () => {
     const w = await sent();
     await w.hub.reject("chat_send", "c", "claude_signed_out");

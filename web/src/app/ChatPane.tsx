@@ -646,7 +646,10 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
         update(() => null);
         backToBox(you, id, 0);
         if (kind === "claude_max_chats") setClaudeStartError("full");
-        else showSignIn("ready");
+        else {
+          signedOutByServer.current = kind === "claude_signed_out";
+          showSignIn("ready");
+        }
         // the sign-in stopped being good while the app said Ready: Rust now says signed out too, so the picker agrees, and the box says why
         if (kind === "claude_signed_out") {
           setClaudeStatus("signed_out");
@@ -1382,6 +1385,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
     );
   };
 
+  const signedOutByServer = useRef(false);
   const showSignIn = (state: SignInPhase | null) => {
     setSignInPhase(state);
     hooksRef.current?.onClaudeSetup?.(state !== null);
@@ -1396,11 +1400,12 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
     try {
       // a saved chat's `claude_not_ready` can also mean Claude isn't downloaded (a new app version pins a new one);
       // downloading it again is a no-op when it is there
-      if (login && opening !== undefined) await api.invoke("claude_download");
+      const got = login && opening !== undefined ? await api.invoke<ClaudeStatus>("claude_download") : undefined;
       if (unmounted.current) return;
       // Cancel pressed while it downloaded (Rust had no sign-in to cancel yet): no browser
       if ((claudeSetup.current as string) === "canceling") return showSignIn(null);
-      const status = await api.invoke<ClaudeStatus>(command);
+      // only Claude itself was missing and the sign-in is still good: no browser
+      const status = got === "ready" && !signedOutByServer.current ? got : await api.invoke<ClaudeStatus>(command);
       if (unmounted.current) return;
       setClaudeStatus(status);
       if (login && status === "ready") setNotice((n) => (n === "claude_signed_out" ? null : n)); // signed in again: "sign in" is done

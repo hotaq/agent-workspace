@@ -1358,8 +1358,13 @@ pub async fn claude_download(state: State<'_, Arc<Chats>>) -> Result<ClaudeStatu
             setup.download_failed = !installed;
         }
         chats.invalidate_claude_status();
-        Ok(chats.claude_status())
+        Ok(after_download(installed, chats.claude_status()))
     }).await
+}
+
+/// S37: once Claude is downloaded, a sign-in check that fails is not a failed download: the sign-in card takes over
+pub(super) fn after_download(installed: bool, status: ClaudeStatus) -> ClaudeStatus {
+    if installed && status == ClaudeStatus::Failed { ClaudeStatus::SignedOut } else { status }
 }
 
 #[tauri::command]

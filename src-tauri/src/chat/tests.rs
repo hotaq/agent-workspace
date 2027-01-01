@@ -4492,6 +4492,10 @@ fn s33_a_claude_bot_starts_its_chat_with_its_engine_level_and_instructions() {
     assert_eq!(claude.instructions(), Some(format!("{INSTRUCTIONS_HEADER}\n\nalways end with HERON")));
     let owned = t.call("chat_new", json!({ "bot": a, "model": "claude-sonnet-5-5" })).unwrap()["chat"].as_str().unwrap().to_owned();
     assert_eq!(chats.entry(&owned).unwrap().claude.as_ref().unwrap().effort(), None, "the owner's model drops the bot's level");
+    // S37: a bot on an earlier model still starts its chats on it
+    let old = Bots::at(&t.data).add(&Bot { name: "Old".into(), role: "Writer".into(), color: 3, engine: Some("claude".into()), model: Some("claude-opus-5-5".into()), ..Bot::default_bot() }).unwrap().id;
+    let on_old = t.call("chat_new", json!({ "bot": old })).unwrap()["chat"].as_str().unwrap().to_owned();
+    assert_eq!(chats.entry(&on_old).unwrap().claude.as_ref().unwrap().model(), "claude-opus-5-5");
     let codex = t.call("chat_new", json!({ "bot": a, "engine": "codex" })).unwrap()["chat"].as_str().unwrap().to_owned();
     let entry = chats.entry(&codex).unwrap();
     assert!(entry.claude.is_none() && entry.pick.lock().unwrap().is_none());

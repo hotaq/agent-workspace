@@ -41,6 +41,8 @@
 }
 
 /* Bot settings */
+/* "Open rules" scrolls the section to the top: its heading stays clear of the bar's line */
+.bot-rules { scroll-margin-top: var(--s4); }
 .settings .bot-settings .mem-panel .field { min-height: 0; background: var(--soft); box-shadow: inset 0 0 0 1px var(--field-focus); field-sizing: content; }
 .settings .bot-settings .mem-panel .field[aria-invalid="true"] { box-shadow: inset 0 0 0 1px var(--err); }
 .bot-settings .mem-panel .act:disabled, .rule-full .act { opacity: .5; cursor: default; }

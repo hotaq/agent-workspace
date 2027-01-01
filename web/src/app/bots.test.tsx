@@ -153,6 +153,15 @@ describe("New bot (S33)", () => {
     expect(w.hub.calls.filter(([c]) => c === "chat_new").at(-1)![1]).toMatchObject({ bot: "rev" });
   });
 
+  test("S37: on Claude the form offers the four newer models and starts on Sonnet 5.6", async () => {
+    const w = await start(listing([]));
+    await click(w.$(`button[aria-label="${B.newBot}"]`));
+    await click([...w.host.querySelectorAll(".new-bot button[aria-pressed]")].find((b) => b.textContent === "Claude") ?? null);
+    const select = w.$<HTMLSelectElement>(".new-bot select")!;
+    expect([...select.options].map((o) => o.textContent)).toEqual(["Claude Fable 5.2", "Claude Opus 5.6", "Claude Sonnet 5.6", "Claude Haiku 5.5"]);
+    expect(select.value).toBe("claude-sonnet-5-6");
+  });
+
   test("Esc closes the page and focus goes back to +", async () => {
     const w = await start(listing([]));
     const plus = () => w.$(`button[aria-label="${B.newBot}"]`)!;

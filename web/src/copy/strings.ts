@@ -647,10 +647,12 @@ export const T = {
     /** S37: in the sign-in card's place when a saved chat only lacks the Claude program (an app update pins a new one) */
     update: {
       title: "Download Claude",
-      body: "This version of Thoth needs a newer Claude, about 160 MB.",
+      body: "This version of Thoth needs a newer Claude, about 160\u00a0MB.",
       failed: "Couldn’t download Claude.",
       placeholder: "Download Claude to send",
       status: "Update needed",
+      /** closes the card; the download goes on */
+      hide: "Hide",
     },
     /** The sign-in card (§2): a button, the browser, back to the app; nothing to paste */
     signIn: {

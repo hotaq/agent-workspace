@@ -197,7 +197,7 @@ export function ModelPicker({ view, onChoose, onDone, providers, running }: {
   const note = (m: Model) => (started && isOlderClaudeModel(m.id) ? M.older : m.description ?? (started ? M.note[m.id] ?? null : null));
   const ownRows = models.length > 0
     ? models.map((m) => (
-      <button key={m.id} className="mi two" type="button" role="menuitemradio" aria-checked={pv.id === providers.current && m.id === model?.id} tabIndex={-1} disabled={pv.locked && !started || pv.disabled} onClick={() => pickModel(m)}>
+      <button key={m.id} className="mi two" type="button" role="menuitemradio" aria-checked={pv.id === providers.current && m.id === model?.id} tabIndex={-1} disabled={pv.locked || pv.disabled} onClick={() => pickModel(m)}>
         <span className="txt">
           {m.name}
           {note(m) !== null && <small>{note(m)}</small>}

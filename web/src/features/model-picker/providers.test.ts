@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { type ClaudeStatus, CLAUDE_MODELS, type ProvidersInput, canMoveToClaude, claudeModelName, claudeSetup, lockReason, providersFor } from "./providers.ts";
+import { claudeModels, type ClaudeStatus, CLAUDE_MODELS, type ProvidersInput, canMoveToClaude, claudeModelName, claudeSetup, lockReason, providersFor } from "./providers.ts";
 import { CLAUDE_DEFAULT } from "../bots/BotCreate.tsx";
 
 const names = { codex: "Codex", claude: "Claude" };
@@ -230,6 +230,8 @@ describe("providersFor", () => {
       expect(old.models?.map((m) => m.name)).toEqual(["Claude Fable 5.2", "Claude Opus 5.6", "Claude Sonnet 5.6", "Claude Haiku 5.5", "Claude Opus 5.5"]);
       expect(rows("Claude Sonnet 5.6").models).toHaveLength(CLAUDE_MODELS.length);
       expect(rows(null).models).toHaveLength(CLAUDE_MODELS.length);
+      // Bot settings draws the same rows, so a bot on an earlier model shows it by name
+      expect(claudeModels("claude-sonnet-5-5").at(-1)).toEqual({ id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5" });
     });
     it("a new Codex chat marks no Claude model", () => {
       expect(providersFor(base({ claudeModel: "Claude Sonnet 5.5" })).list[1]!.selected).toBeNull();

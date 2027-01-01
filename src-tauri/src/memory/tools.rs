@@ -70,7 +70,8 @@ pub fn names(rules: bool) -> &'static [&'static str] {
     if rules { &WITH_RULE } else { &NAMES }
 }
 
-/// What a `rule_add` asks the owner: the new rule, and the rule it would replace
+/// What a `rule_add` asks the owner: the new rule's text, the rule it would replace, and whether the chat may hold text
+/// its owner did not type (the card then warns)
 pub(crate) type Asked = (String, Option<crate::bots::Rule>, bool);
 
 /// What `rule_add` needs beside the memory tools: the rules' store, and the chat index (whether the chat may hold text its

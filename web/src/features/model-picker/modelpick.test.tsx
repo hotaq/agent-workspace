@@ -879,6 +879,23 @@ describe("Claude's Thinking (S23)", () => {
     await tauri.resolve("chat_send", "done");
     await tauri.resolveAll("chat_model", { pick: { model: "claude-fable-5-2", effort: "medium" }, inUse: { model: "claude-fable-5-2", effort: "medium" } });
     expect(rows().map((r) => r.textContent)).toEqual(["Claude Fable 5.2May cost extra on some Claude plans", "Claude Opus 5.6", "Claude Sonnet 5.6", "Claude Haiku 5.5"]);
+    // the two messages and their replies: no line about the change of model
+    expect([...host.querySelectorAll(".col > *")].map((e) => e.className)).toEqual(["you", "reply", "you", "reply latest"]);
+  });
+
+  test("S37: declined right after a change of model: the declined card, and the new model stays picked", async () => {
+    await claudeChat(ALL);
+    await started();
+    await click(picker());
+    await click(rowOf("Sonnet"));
+    await tauri.resolve("chat_model_set", { model: "claude-sonnet-5-6", effort: "medium" });
+    await key(slider()!, "Enter");
+    await type("again");
+    await key(box(), "Enter");
+    await tauri.reject("chat_send", "claude_refused");
+    await tauri.resolveAll("chat_model", { pick: { model: "claude-sonnet-5-6", effort: "medium" }, inUse: { model: "claude-haiku-5-5", effort: null } });
+    expect($("[role=alert] h2")!.textContent).toBe(T.claude.refused.title);
+    expect(label()).toBe("Claude Sonnet 5.6Medium");
   });
 
   test("a level Rust refused (bad_model) goes back to what Rust has", async () => {

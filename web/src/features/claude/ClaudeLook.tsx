@@ -44,9 +44,9 @@ export const SignInCard = ({ phase, onSignIn, onCancel }: { phase: SignInPhase; 
   );
 };
 
-/** S37: the sign-in card's look, in its place when only the Claude program is missing. Cancel closes the card; nothing
+/** S37: the sign-in card's look, in its place when only the Claude program is missing. Hide closes the card; nothing
  *  can stop the download itself */
-export const UpdateCard = ({ status, onDownload, onCancel }: { status: ClaudeStatus | null; onDownload: () => void; onCancel: () => void }) => {
+export const UpdateCard = ({ status, onDownload, onHide }: { status: ClaudeStatus | null; onDownload: () => void; onHide: () => void }) => {
   const S = T.claude.update;
   const busy = status === "downloading";
   return (
@@ -56,7 +56,7 @@ export const UpdateCard = ({ status, onDownload, onCancel }: { status: ClaudeSta
       {status === "failed" && <p className="sign-err">{S.failed}</p>}
       <div className="err-acts">
         <button className="act label" type="button" aria-disabled={busy || undefined} onClick={busy ? undefined : onDownload}>{busy ? T.claude.row.downloading.title : T.claude.download}</button>
-        {busy && <button className="act quiet label" type="button" onClick={onCancel}>{T.claude.signIn.cancel}</button>}
+        {busy && <button className="act quiet label" type="button" onClick={onHide}>{S.hide}</button>}
       </div>
     </div>
   );

@@ -626,6 +626,8 @@ export const T = {
     boxLabel: "Message Claude",
     placeholder: "Ask Claude",
     answerFailed: { title: "Claude couldn’t answer", body: "Send again to try once more." },
+    // the model's safeguards declined the message: no button, the same text would be declined again
+    refused: { title: "Claude declined this message", body: "Try asking in a different way." },
     // a send that failed before Claude got the message (it did not start): not an answer that failed (UX/UI)
     startFailedCard: { title: "Claude couldn’t start", body: "Claude didn’t get your message. Send again, or start a new chat if this keeps happening." },
     /** The Claude group's one state row in the model picker (§1) */

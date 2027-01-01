@@ -359,6 +359,9 @@ pub(super) enum Message {
 /// error (it can name the token) is never kept or shown
 pub(crate) const SIGNED_OUT: &str = "authentication_failed";
 
+/// The reason of a turn whose message the model's safeguards declined. The switch to another model is off, so the turn ends
+pub(crate) const REFUSED: &str = "refusal";
+
 /// Claude says `authentication_failed` in three places: `system/api_retry` (`error`), `assistant` (`error`) and a failed
 /// `result` (the same `error`, an `api_error_status` of 401, or the CLI's own "Failed to authenticate" text)
 fn auth_failed(value: &Value) -> bool {
@@ -922,6 +925,9 @@ impl Decoder {
                     if auth_failed(&value) || value["api_error_status"].as_u64() == Some(401) {
                         return Ok(Message::Failure(SIGNED_OUT));
                     }
+                    if value["stop_reason"] == REFUSED {
+                        return Ok(Message::Failure(REFUSED));
+                    }
                     let reason = match value.get("subtype").and_then(Value::as_str) {
                         Some("error_during_execution") => "execution",
                         Some("error_max_turns") => "turn_limit",
@@ -1296,6 +1302,11 @@ mod tests {
             d.read(&init()).unwrap();
             assert!(matches!(d.read(line).unwrap(), Message::Failure(r) if r != SIGNED_OUT), "{line}");
         }
+        // a declined message ends as its own reason: the card says so, not that Claude could not answer
+        let mut d = decoder();
+        d.read(&init()).unwrap();
+        let line = r#"{"type":"result","subtype":"success","is_error":true,"stop_reason":"refusal","result":"x"}"#;
+        assert_eq!(d.read(line).unwrap(), Message::Failure(REFUSED));
         // before init nothing counts: the init gate still comes first
         let mut d = decoder();
         assert!(d.read(REVOKED[0]).is_err());

@@ -671,6 +671,12 @@ pub(crate) fn delete_session_for(data: &Path, account: &str, folder: Option<&Pat
     let Some(proj_dir) = open_project_dir_for(data, account, folder)? else {
         return Ok(());
     };
+    // S37: CLI 2.1.358 also keeps a folder of the session's name (after a compaction). It goes first: when it cannot, the
+    // session file is still there and the chat is not half deleted
+    if let Some(session) = open_subdir(&proj_dir, id, None)? {
+        empty_dir(&session)?;
+        remove_entry(&proj_dir, id, libc::AT_REMOVEDIR)?;
+    }
     let prefix = format!("{id}.");
     let names = matching_entries(&proj_dir, &prefix)?;
     for name in names {
@@ -701,11 +707,6 @@ pub(crate) fn delete_session_for(data: &Path, account: &str, folder: Option<&Pat
         if urc != 0 && io::Error::last_os_error().raw_os_error() != Some(libc::ENOENT) {
             return Err(CodexError::Unsafe("could not delete Claude session file"));
         }
-    }
-    // S37: CLI 2.1.358 also keeps a folder of the session's name (after a compaction)
-    if let Some(session) = open_subdir(&proj_dir, id, None)? {
-        empty_dir(&session)?;
-        remove_entry(&proj_dir, id, libc::AT_REMOVEDIR)?;
     }
     Ok(())
 }
@@ -1192,6 +1193,17 @@ mod tests {
         write_private(&outside.join("kept"), "e");
         std::os::unix::fs::symlink(&outside, folder.join("to-dir")).unwrap();
         std::os::unix::fs::symlink(outside.join("kept"), calls.join("to-file")).unwrap();
+
+        // a file or a link where the folder should be: refused, and the session file stays
+        let kept = folder.with_extension("kept");
+        fs::rename(&folder, &kept).unwrap();
+        for link in [false, true] {
+            if link { std::os::unix::fs::symlink(&outside, &folder).unwrap() } else { write_private(&folder, "x") }
+            assert!(matches!(delete_session(&root, "default", id1), Err(CodexError::Unsafe(_))));
+            assert!(p1.exists() && p1_sidecar.exists() && outside.join("kept").exists());
+            fs::remove_file(&folder).unwrap();
+        }
+        fs::rename(&kept, &folder).unwrap();
 
         delete_session(&root, "default", id1).unwrap();
         assert!(!p1.exists());

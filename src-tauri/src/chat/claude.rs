@@ -1146,6 +1146,9 @@ impl Chats {
                         self.claude.signed_out.store(true, std::sync::atomic::Ordering::SeqCst);
                         error("claude_signed_out", "Claude is signed out. Sign in again")
                     }
+                    CodexError::TurnFailed { reason } if reason == protocol::REFUSED => {
+                        error("claude_refused", "Claude declined this message")
+                    }
                     CodexError::Busy => error(
                         "claude_max_chats",
                         "Three Claude sessions are answering right now. Try again when one finishes.",

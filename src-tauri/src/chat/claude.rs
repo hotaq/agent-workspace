@@ -173,14 +173,14 @@ impl Chats {
             Arc::new(ClaudeEngine::new(
                 self.claude_data().to_owned(),
                 ACCOUNT.into(),
-                protocol::MODELS[2].into(),
+                protocol::ENGINE_MODEL.into(),
             ))
         };
         #[cfg(not(test))]
         let engine = Arc::new(ClaudeEngine::new(
             self.claude_data().to_owned(),
             ACCOUNT.into(),
-            protocol::MODELS[2].into(),
+            protocol::ENGINE_MODEL.into(),
         ));
         if let Some(bots) = &self.bots {
             engine.set_bots(Arc::clone(bots));

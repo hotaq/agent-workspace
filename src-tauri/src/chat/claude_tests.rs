@@ -3823,15 +3823,16 @@ fn a_pick_made_while_a_reply_runs_does_not_wait_for_it_and_applies_from_the_next
 }
 
 #[test]
-fn the_claude_model_list_has_the_codex_shape_three_models_five_levels_and_no_screen_text() {
+fn the_claude_model_list_has_the_codex_shape_five_levels_and_no_screen_text() {
     let v = serde_json::to_value(super::commands::claude_models_list()).unwrap();
     let models = v["models"].as_array().unwrap();
-    assert_eq!(models.len(), 3);
-    let want = [("claude-opus-5-5", "medium"), ("claude-sonnet-5-5", "medium"), ("claude-haiku-5-5", "medium")];
+    assert_eq!(models.len(), 6);
+    let want = [("claude-fable-5-2", "medium"), ("claude-opus-5-6", "medium"), ("claude-sonnet-5-6", "medium"), ("claude-haiku-5-5", "medium"),
+        ("claude-opus-5-5", "medium"), ("claude-sonnet-5-5", "medium")];
     for (m, (id, default)) in models.iter().zip(want) {
         assert_eq!(m["id"], id);
         assert_eq!(m["defaultEffort"], default);
-        assert_eq!(m["isDefault"], false);
+        assert_eq!(m["isDefault"], id == "claude-sonnet-5-6");
         assert!(m["description"].is_null());
         let efforts: Vec<_> = m["efforts"].as_array().unwrap().iter().map(|e| e["effort"].as_str().unwrap()).collect();
         assert_eq!(efforts, ["low", "medium", "high", "xhigh", "max"], "{id}");
@@ -3973,7 +3974,7 @@ fn the_commands_route_a_claude_chat_to_its_own_pick_and_list() {
     let (t, log, ctl) = claude_app("routing");
     // the list is fixed and needs no chat, no sign-in and no process
     let list = t.call("claude_models_list", json!({})).unwrap();
-    assert_eq!(list["models"].as_array().unwrap().len(), 3);
+    assert_eq!(list["models"].as_array().unwrap().len(), 6);
     assert_eq!(log.count(), 0);
 
     let made = t.call("chat_new", json!({ "engine": "claude", "model": "claude-sonnet-5-5" })).unwrap();

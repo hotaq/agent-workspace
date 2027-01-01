@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { type ClaudeStatus, CLAUDE_MODELS, type ProvidersInput, canMoveToClaude, claudeModelName, claudeSetup, lockReason, providersFor } from "./providers.ts";
+import { CLAUDE_DEFAULT } from "../bots/BotCreate.tsx";
 
 const names = { codex: "Codex", claude: "Claude" };
 /** A new, empty Codex chat that is ready, Claude allowed and signed in */
@@ -83,6 +84,8 @@ describe("providersFor", () => {
     expect(codex).toMatchObject({ id: "codex", name: "Codex", status: "ready", locked: false, models: null, choose: null, setup: null });
   });
   it("a new chat with Claude ready: Claude lists its models and picking one passes id and name", () => {
+    expect(CLAUDE_DEFAULT).toBe("claude-sonnet-5-6"); // by name: the order of the list does not say the default
+    expect(CLAUDE_MODELS.map(([id]) => id)).toContain(CLAUDE_DEFAULT);
     const onChooseClaude = vi.fn();
     const p = providersFor(base({ onChooseClaude }));
     const c = p.list[1]!;
@@ -219,6 +222,14 @@ describe("providersFor", () => {
       expect(claude.selected).toBe("claude-sonnet-5-5");
       claude.choose!("claude-haiku-5-5");
       expect(onChooseClaude).toHaveBeenCalledWith("claude-haiku-5-5", "Claude Haiku 5.5");
+    });
+    it("S37: a chat on an earlier model has that model's row, marked and named; no other list offers one", () => {
+      const rows = (claudeModel: string | null) => providersFor(base({ claude: true, claudeModel })).list[1]!;
+      const old = rows("Claude Opus 5.5");
+      expect(old.selected).toBe("claude-opus-5-5");
+      expect(old.models?.map((m) => m.name)).toEqual(["Claude Fable 5.2", "Claude Opus 5.6", "Claude Sonnet 5.6", "Claude Haiku 5.5", "Claude Opus 5.5"]);
+      expect(rows("Claude Sonnet 5.6").models).toHaveLength(CLAUDE_MODELS.length);
+      expect(rows(null).models).toHaveLength(CLAUDE_MODELS.length);
     });
     it("a new Codex chat marks no Claude model", () => {
       expect(providersFor(base({ claudeModel: "Claude Sonnet 5.5" })).list[1]!.selected).toBeNull();

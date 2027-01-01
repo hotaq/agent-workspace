@@ -2473,6 +2473,29 @@ describe("Claude text chat", () => {
 
   const chooseModel = (word: string) => [...host.querySelectorAll('[role="menuitemradio"]')].find((row) => row.textContent?.includes(word)) ?? null;
 
+  test("S37: an empty chat on an earlier model keeps that row, to go back to, until a message goes out on another one", async () => {
+    await mount(true);
+    await tauri.resolve("chat_start", { chat: "claude-0", engine: "claude", model: "claude-opus-5-5", loaded: false, turns: [], lastTurn: 0 });
+    const rows = () => [...host.querySelectorAll('[role="menuitemradio"]')].map((r) => [r.querySelector(".txt")!.firstChild!.textContent, r.getAttribute("aria-checked")]);
+    await click(modelButton() ?? $(".pick-in"));
+    await tauri.resolve("claude_status", "ready");
+    expect(rows()).toEqual([["Claude Fable 5.2", "false"], ["Claude Opus 5.6", "false"], ["Claude Sonnet 5.6", "false"], ["Claude Haiku 5.5", "false"], ["Claude Opus 5.5", "true"]]);
+    expect(chooseModel("Fable")!.querySelector("small")!.textContent).toBe("May cost extra on some Claude plans");
+    await click(chooseModel("Sonnet 5.6"));
+    await tauri.resolve("chat_new_claude", { chat: "claude-1" });
+    await click(modelButton());
+    await click(chooseModel("Opus 5.5")); // nothing was sent on the new model: the old one can be taken again
+    expect(tauri.calls.at(-1)).toEqual(["chat_new_claude", { model: "claude-opus-5-5", swap: true }]);
+    await tauri.resolve("chat_new_claude", { chat: "claude-2" });
+    await click(modelButton());
+    await click(chooseModel("Sonnet 5.6"));
+    await tauri.resolve("chat_new_claude", { chat: "claude-3" });
+    await sendText("Hello");
+    await tauri.resolve("chat_send", "done");
+    await click(modelButton() ?? $(".pick-in"));
+    expect(rows().map(([name]) => name)).not.toContain("Claude Opus 5.5");
+  });
+
   test("an empty Claude chat takes another Claude model in the same pane: the menu marks the model in use, and the box keeps its text", async () => {
     await ready(true);
     await type("Keep this");
@@ -2486,10 +2509,10 @@ describe("Claude text chat", () => {
     expect(tauri.count("chat_new_claude")).toBe(1);
     await click(modelButton());
     await click(chooseModel("Sonnet"));
-    expect(tauri.calls.at(-1)).toEqual(["chat_new_claude", { model: "claude-sonnet-5-5", swap: true }]);
+    expect(tauri.calls.at(-1)).toEqual(["chat_new_claude", { model: "claude-sonnet-5-6", swap: true }]);
     expect($('[role="menu"]')).toBeNull(); // the menu closed
     await tauri.resolve("chat_new_claude", { chat: "claude-2" });
-    expect(modelButton()!.textContent).toContain("Claude Sonnet 5.5");
+    expect(modelButton()!.textContent).toContain("Claude Sonnet 5.6");
     expect(box().value).toBe("Keep this");
     await click(modelButton());
     expect(chooseModel("Sonnet")!.getAttribute("aria-checked")).toBe("true");

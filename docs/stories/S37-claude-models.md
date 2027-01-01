@@ -1,0 +1,76 @@
+# S37: Claude's new models, and changing model in a started chat
+
+Status: in progress · Owner: Dev · PR: #400 (pinned CLI), #398, #399 · Plan step: after S36
+
+## Goal
+The owner picks Fable 5.2, Opus 5.6, Sonnet 5.6 or Haiku 5.5 for a Claude chat or bot, and (PR 2) can change the Claude model of a chat that has started, keeping the talk.
+
+The owner asked on 2027-01-01: "claude has new models, and I still can't switch the model in the agent".
+
+## Today (main 38bb45fc)
+- The list is fixed (`protocol.rs`, `providers.ts`): Opus 5.5, Sonnet 5.5, Haiku 5.5.
+- Defaults are taken by position (`MODELS[1]`, `MODELS[2]`, `CLAUDE_MODELS[1]`).
+- A Claude chat that has a message keeps its model (S15, S23).
+
+## Acceptance criteria
+PR 1, the list:
+- [ ] The menus of a new chat and a new bot offer Fable 5.2, Opus 5.6, Sonnet 5.6, Haiku 5.5; the default is Sonnet 5.6, by name: a test fails if the order of the list changes the default.
+- [ ] A chat or bot on Opus 5.5 or Sonnet 5.5 still opens and answers on that model, with its name. Nothing moves it.
+- [ ] A chat whose model is not in the list shows its own model as checked, never another one; an id the app does not know shows as itself and nothing else is checked. Both are tested.
+- [ ] A started chat's model rows stay locked until PR 2 makes the change work.
+- [ ] Each new model has its 1M model window, 128,000 output tokens and its five Thinking levels in the pinned CLI (0-token probe).
+
+PR 2, change model in a started chat:
+- [ ] The owner picks another Claude model in the same menu; it applies from the next message, also when picked while a reply runs. The talk is kept.
+- [ ] The init gate and every model check expect the new model, also after a reopen and after a crash. A pick with no message sent yet is saved.
+- [ ] A chat on Opus 5.5 or Sonnet 5.5 keeps that row, and can pick it again, until a message has been sent with the new model; then the row is gone. If the restart with the new model fails, the chat stays on the old model and the row stays.
+- [ ] No line in the chat about a change of model.
+- [ ] A Thinking level the new model does not have becomes that model's default. The context ring shows the window the CLI reports for the chat.
+
+## Choices
+- **The newer models and the pinned CLI (bumped).** The pin moves from CLI 2.1.309 to 2.1.358 (SDK 0.3.358, #400), under this story's other PRs. 2.1.309 counts Fable 5.2, Opus 5.6 and Sonnet 5.6 as 200k-window models with 32,000 output tokens, and Claude Code's model page asks for a newer CLI for all three. 2.1.358 takes the plain ids with a 1M window and 128,000 output tokens, so the app passes and reads plain ids only. (An earlier choice here, `<id>[1m]` on 2.1.309 with no bump, was never merged.)
+- **Change of model (PR 2): restart with `--resume --model` on the next message**, not the `set_model` control request. Reopen and crash already start the process that way, so there is one path; `set_model` also answers `success` to a model that does not exist.
+- **The line under Fable** is "May cost extra on some Claude plans" (the owner's choice, 2027-01-01 01:32, over "Uses your Claude limits faster"): Claude's docs say some plans bill Fable usage extra.
+- **A declined message** has its own card, "Claude declined this message" (CLI's switch to another model is off). No button; a sent message cannot be edited, so the card says to ask in a different way.
+- **After an app update** a saved chat needs the new Claude first: the sign-in card downloads it, and opens no browser when the sign-in is still good.
+- **Not hardcoding the list (option, not built):** ask the CLI's `initialize` answer for its models. CLI 2.1.358 answers with its own short menu (default, Opus, Fable, Sonnet, Haiku); it does not list Opus 5.5 or Sonnet 5.5, so the app would still keep those itself, and the list only moves when the pin does. The app never reads `~/.claude`.
+
+## Known limits
+- **The CLI compacts a chat earlier than before.** On 2.1.358 `get_context_usage` answers a 400,000 window and compacts near 367,000 for every model (2.1.309: 1,000,000 and 967,000), though the model window is 1M. The context ring shows what the CLI answers. Not changed here.
+
+## Limits and extra charges (the real-app try)
+- The CLI says it in the stdout event `rate_limit_event`, field `rate_limit_info`: `isUsingOverage` (the plan is used up and extra usage pays), `overageInUse`, `overageStatus`, `status`. It comes with a claude.ai sign-in only, on the first reply of a CLI process and on a change. The CLI writes it to no file and the app shows it nowhere; a debug build (`npm run tauri dev`) prints `Claude rate_limit_event: {…}` in the terminal.
+- **Not proven:** that the real service marks a charge for Fable in those fields. The sure check is the extra-usage balance on the owner's Claude usage page, before and after.
+- Claude Code's model page (read 2027-01-01) says Fable 5 and later, Opus 4.7 and later and Sonnet 5 and later run with the 1M window by default. It also says Fable usage can bill to usage credits on some plans, and that `-p` (which the app uses) bills it without asking.
+
+## Out of scope
+- Codex to Claude stays as it is; Claude to Codex in a started chat stays out.
+- The CLI's own auto-compact window.
+
+## Tasks
+- [ ] Pinned CLI 2.1.358 and what it needs (#400)
+- [ ] PR 1: list, named defaults, earlier models kept
+- [ ] PR 2: change model in a started chat (look and words: UX/UI)
+- [ ] Real-app try (Tester, at most 3 real calls for the whole story): the API accepts these models and the owner's plan takes no charge the screen did not warn of
+
+## Numbers
+0-token probe `docs/probes/s37-claude-models-probe.py`, pinned CLI 2.1.358, fake loopback API.
+
+| Measure | Value | Source |
+|---|---|---|
+| Model window, all six models, plain id | 1,000,000 | probe `models` |
+| Output limit sent to the API, all six models | 128,000 | probe `models` |
+| Window and auto-compact point in `get_context_usage`, all six models | 400,000 / 367,000 | probe `models` |
+| Thinking levels accepted and sent to the API, all six models | low, medium, high, xhigh, max | probe `models` |
+| `rate_limit_event` with a made-up claude.ai token / made-up API key | sent / not sent | probe `limits` |
+| The same three new ids on CLI 2.1.309: window / output | 200,000 / 32,000 | probe, before the bump |
+
+## Reviews
+| Reviewer | Result | Commit | Link |
+|---|---|---|---|
+
+## Log
+- 2027-01-01: created (draft); PR 1 started
+- 2027-01-01 00:59: the owner approved UX/UI's model menu pictures ("ผ่านภาพโมเดล", `Shared/uj-claude-models/`), shown with Engineering Lead's decisions: new chats and bots start on Sonnet 5.6; an older model can be picked again until the next message is sent. Words and layout are fixed.
+- 2027-01-01 01:32: the owner changed the line under Fable to "May cost extra on some Claude plans"; this differs from the approved pictures in these words only.
+- 2027-01-01: the pin bump to CLI 2.1.358 (#400) replaces the `[1m]` names; probe rerun on it.

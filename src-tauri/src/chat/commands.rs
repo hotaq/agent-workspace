@@ -150,7 +150,7 @@ pub async fn chat_new<R: Runtime>(app: AppHandle<R>, state: State<'_, Arc<Chats>
     let own_model = own.model.clone().filter(|m| same && (!claude || crate::engine::claude::protocol::MODELS.contains(&m.as_str())));
     let own_effort = own.effort.clone().filter(|_| same && model.is_none()); // a model the owner names drops the bot's level
     // a Claude chat must name its model: Sonnet when neither the owner nor the bot does
-    let model = model.or_else(|| own_model.clone()).or_else(|| (claude && fresh).then(|| crate::engine::claude::protocol::MODELS[1].to_owned()));
+    let model = model.or_else(|| own_model.clone()).or_else(|| (claude && fresh).then(|| crate::engine::claude::protocol::DEFAULT_MODEL.to_owned()));
     // F1: the owner's folder, else the bot's project folder, else (S35) the bot's own, made now (same guard; refused or held
     // elsewhere: none, and why). A bot chat never takes `last`, which is the newest folder of any chat
     // (`own_folder`: the empty chat that is replaced by another engine's had the bot's own, and asks for it again)

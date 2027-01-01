@@ -632,7 +632,7 @@ describe("the engine groups in the menu (S16, #139)", () => {
     expect(claudeMark()!.getAttribute("aria-selected")).toBe("true");
     expect(labels(list)).toEqual(["Claude"]);
     const claudeRows = [...list.querySelectorAll("[role=menuitemradio]")];
-    expect(claudeRows.map((r) => r.textContent)).toEqual(["Claude Opus 5.5", "Claude Sonnet 5.5", "Claude Haiku 5.5"]);
+    expect(claudeRows.map((r) => r.textContent)).toEqual(["Claude Fable 5.2May cost extra on some Claude plans", "Claude Opus 5.6", "Claude Sonnet 5.6", "Claude Haiku 5.5"]);
     expect(rows().every((r) => r.closest(".pick-list") === list)).toBe(true);
   });
 
@@ -784,6 +784,18 @@ describe("Claude's Thinking (S23)", () => {
     await tauri.resolveAll("chat_model", HAIKU);
   }
 
+  test("S37: a chat on a model its list lacks shows its own model, never the list's first or default one", async () => {
+    await claudeChat(CLAUDE.slice(0, 2)); // Haiku is not in the list
+    expect(label()).toBe("Claude Haiku 5.5");
+    await click(picker());
+    expect(rows().filter((r) => r.getAttribute("aria-checked") === "true").map((r) => r.textContent)).toEqual(["Claude Haiku 5.5"]);
+    // an id the app doesn't know is named as itself; a Codex chat keeps its rule (the list's default)
+    const list = readModels(CLAUDE, "claude");
+    const inUse = { model: "claude-other-9", effort: null };
+    expect(pickView(list, null, inUse, "claude")).toEqual({ kind: "locked", name: "claude-other-9", effort: null, loading: false });
+    expect(pickView(list, null, inUse)!.kind).toBe("live");
+  });
+
   test("an empty Claude chat: the pill reads <model> · <level> (the model's default), and nothing is sent until a pick", async () => {
     await claudeChat();
     expect(tauri.count("claude_models_list")).toBe(1);
@@ -823,8 +835,9 @@ describe("Claude's Thinking (S23)", () => {
     expect(picker()!.hasAttribute("data-locked")).toBe(false);
     await click(picker());
     expect(rows().map((r) => [r.textContent, r.hasAttribute("disabled"), r.getAttribute("aria-checked")])).toEqual([
-      ["Claude Opus 5.5", true, "false"],
-      ["Claude Sonnet 5.5", true, "false"],
+      ["Claude Fable 5.2May cost extra on some Claude plans", true, "false"],
+      ["Claude Opus 5.6", true, "false"],
+      ["Claude Sonnet 5.6", true, "false"],
       ["Claude Haiku 5.5", true, "true"],
     ]);
     expect($(".pick-menu .eng-note")!.textContent).toBe("This chat stays on Claude Haiku 5.5. Start a new chat to use another.");

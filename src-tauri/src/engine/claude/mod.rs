@@ -220,7 +220,7 @@ impl ClaudeEngine {
         Self {
             data,
             account,
-            default_model: protocol::MODELS[2].into(),
+            default_model: protocol::ENGINE_MODEL.into(),
             closed: AtomicBool::new(false),
             pool: Pool::with_spawner(idle, spawner),
             memory: Mutex::new(None),

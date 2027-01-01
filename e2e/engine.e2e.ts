@@ -113,33 +113,33 @@ for (const width of [1200, 420]) {
     await fits(page, width, 700);
     await page.mouse.move(0, 699);
     await shot(page, "claude-list", width);
-    await menu(page).getByText("Claude Opus 5.5").click();
-    expect(await argsOf(page, "chat_new")).toEqual({ engine: "claude", model: "claude-opus-5-5" });
+    await menu(page).getByText("Claude Opus 5.6").click();
+    expect(await argsOf(page, "chat_new")).toEqual({ engine: "claude", model: "claude-opus-5-6" });
     await settle(page, "chat_new", true, { chat: "new-claude" });
     await expect(page.locator(`${pane} textarea`)).toHaveAttribute("placeholder", "Ask Claude");
     // an empty Claude chat can still go back: its button opens the menu, with the Claude mark and its model name
     const own = page.locator(`${pane} .box .pick-in[aria-haspopup=menu]`);
     await expect(own.locator("svg.eng[data-engine=claude]")).toHaveCount(1);
-    await expect(own.locator(".pm")).toHaveText("Claude Opus 5.5");
+    await expect(own.locator(".pm")).toHaveText("Claude Opus 5.6");
     await expect(own.locator(".pm")).toBeVisible(); // the name shows at 420 too (no effort to shorten to)
     await expect(page.locator(`${pane} .box .pick-in[data-locked]`)).toHaveCount(0);
     await shot(page, "claude-chosen", width);
     // another Claude model in the same pane: the menu marks the one in use, a click on another one asks Rust to replace the empty chat
     await openMenu(page);
-    await expect(menu(page).getByRole("menuitemradio", { name: "Claude Opus 5.5" })).toHaveAttribute("aria-checked", "true");
-    await expect(menu(page).getByRole("menuitemradio", { name: "Claude Sonnet 5.5" })).toHaveAttribute("aria-checked", "false");
+    await expect(menu(page).getByRole("menuitemradio", { name: "Claude Opus 5.6" })).toHaveAttribute("aria-checked", "true");
+    await expect(menu(page).getByRole("menuitemradio", { name: "Claude Sonnet 5.6" })).toHaveAttribute("aria-checked", "false");
     await fits(page, width, 700);
     await page.mouse.move(0, 699);
     await shot(page, "claude-model-menu", width);
-    await menu(page).getByText("Claude Sonnet 5.5").click();
-    expect(await argsOf(page, "chat_new")).toEqual({ engine: "claude", model: "claude-sonnet-5-5", replace: "new-claude" });
+    await menu(page).getByText("Claude Sonnet 5.6").click();
+    expect(await argsOf(page, "chat_new")).toEqual({ engine: "claude", model: "claude-sonnet-5-6", replace: "new-claude" });
     await settle(page, "chat_new", true, { chat: "new-claude-2" });
     await expect(menu(page)).toHaveCount(0);
-    await expect(own.locator(".pm")).toHaveText("Claude Sonnet 5.5");
+    await expect(own.locator(".pm")).toHaveText("Claude Sonnet 5.6");
     await expect(page.locator(`${pane} textarea`)).toHaveAttribute("placeholder", "Ask Claude");
     await openMenu(page);
-    await expect(menu(page).getByRole("menuitemradio", { name: "Claude Sonnet 5.5" })).toHaveAttribute("aria-checked", "true");
-    await expect(menu(page).getByRole("menuitemradio", { name: "Claude Opus 5.5" })).toHaveAttribute("aria-checked", "false");
+    await expect(menu(page).getByRole("menuitemradio", { name: "Claude Sonnet 5.6" })).toHaveAttribute("aria-checked", "true");
+    await expect(menu(page).getByRole("menuitemradio", { name: "Claude Opus 5.6" })).toHaveAttribute("aria-checked", "false");
     await page.mouse.move(0, 699);
     await shot(page, "claude-model-changed", width);
     await page.keyboard.press("Escape");
@@ -192,7 +192,7 @@ for (const width of [1200, 420]) {
     expect(ring).toBe("solid");
     await shot(page, "focus", width);
     await page.keyboard.press("ArrowRight");
-    await expect(menu(page).getByRole("menuitemradio", { name: "Claude Opus 5.5" })).toBeFocused();
+    await expect(menu(page).getByRole("menuitemradio", { name: "Claude Fable 5.2" })).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(menu(page)).toHaveCount(0);
     await expect(picker(page)).toBeFocused();

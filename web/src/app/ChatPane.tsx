@@ -17,7 +17,7 @@ import { Fold } from "../features/folder/Fold.tsx";
 import { Steps } from "../features/folder/Steps.tsx";
 import { AskCard } from "../features/folder/AskCard.tsx";
 import { ModelPicker } from "../features/model-picker/ModelPicker.tsx";
-import { CLAUDE_MODELS, type ClaudeStatus, claudeModelName, providersFor } from "../features/model-picker/providers.ts";
+import { claudeModelId, type ClaudeStatus, claudeModelName, isOlderClaudeModel, providersFor } from "../features/model-picker/providers.ts";
 import { useModelPick } from "../features/model-picker/modelpick.ts";
 import { type CommandName, type Enter, type NoteWhy, type Where, menuOpen, onEnter, parseSlash, rowOf } from "../features/chat/slash.ts";
 import { SlashMenu, slashId, slashListId } from "../features/chat/SlashMenu.tsx";
@@ -411,7 +411,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
   /** S25: the ring is Claude's too (Rust sends `chat://context` for both engines); a chat that moves to the other engine starts with none, so one engine's number never sits on the other's */
   useEffect(() => { setContext(null); }, [claude]);
   /** S14: the model and thinking effort: the list Codex gave, this chat's pick, and what its thread runs on */
-  const modelPick = useModelPick(api, pending === null && (phase === "ready" || phase === "working"), phase === "working", active, folder, claude ? "claude" : "codex", claude ? claudeModel : null);
+  const modelPick = useModelPick(api, pending === null && (phase === "ready" || phase === "working"), phase === "working", active, folder, claude ? "claude" : "codex", claude ? claudeModelId(claudeModel) ?? claudeModel : null);
   /** S11: suggestion ids answered or gone (one-shot: never shown again) */
   const sugsDone = useRef(new Set<string>());
   const releasedRef = useRef(released);
@@ -1052,7 +1052,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
         giveBack();
         return setSkipped(home.skipped);
       }
-      const model = claude ? CLAUDE_MODELS.find(([, n]) => n === claudeModel)?.[0] : undefined;
+      const model = claude ? claudeModelId(claudeModel) : undefined;
       const r = await api.invoke<{ folder: string | null }>("chat_refolder", { own: true, ...(model ? { model } : {}) });
       if (unmounted.current) return;
       ++accountCheck.current;
@@ -1084,7 +1084,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
       const before = phaseRef.current;
       setPhase("starting");
       // S17: a Claude chat moves the same way (Rust lets the empty one go and makes a Claude chat in the folder)
-      const model = claude ? CLAUDE_MODELS.find(([, n]) => n === claudeModel)?.[0] : undefined;
+      const model = claude ? claudeModelId(claudeModel) : undefined;
       api.invoke<{ folder: string | null }>("chat_refolder", { folder: path, ...(model ? { model } : {}) }).then(
         (r) => {
           ++accountCheck.current;
@@ -1569,6 +1569,11 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
   }, [phase, turns.length, allowClaude, claude]); // eslint-disable-line react-hooks/exhaustive-deps -- reads the latest handlers through refs
 
   /** Which engines this chat may use, and why not (providers.ts): the picker only draws it */
+  // S37: an older model keeps its row until a message goes out on another one (a failed change leaves the chat on it)
+  const onModel = claudeModelId(claudeModel);
+  const older = useRef<string | null>(null);
+  if (isOlderClaudeModel(onModel)) older.current = onModel!;
+  else if (claudeModel === null || turns.length > 0) older.current = null;
   const providers = providersFor({
     allowClaude,
     opening: opening !== undefined,
@@ -1576,6 +1581,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
     folder: folder !== null,
     claude,
     claudeModel,
+    claudeOlder: older.current,
     phase,
     pending: pending !== null,
     claudeStatus,

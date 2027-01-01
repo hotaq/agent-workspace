@@ -73,7 +73,7 @@ impl Chats {
                 if self.claude_status() != ClaudeStatus::Ready {
                     return Err(claude::error("claude_not_ready", "Set up and sign in to Claude first"));
                 }
-                let model = crate::engine::claude::protocol::MODELS[1];
+                let model = crate::engine::claude::protocol::DEFAULT_MODEL;
                 self.claude_engine(self.epoch()).and_then(|engine| engine.ask_once(model, self.claude_start_effort(model).as_deref(), LINKS_INSTRUCTIONS, prompt, TIMEOUT, handle))
             }
             #[cfg(not(target_os = "macos"))]

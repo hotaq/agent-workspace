@@ -79,8 +79,9 @@ export type PickView =
   | { kind: "live"; models: Model[]; model: Model; effort: string | null }
   | { kind: "locked"; name: string; effort: string | null; loading: boolean };
 
-export function pickView(list: ModelList, saved: Pick | null, inUse: Pick | null): PickView {
-  if (Array.isArray(list)) {
+export function pickView(list: ModelList, saved: Pick | null, inUse: Pick | null, engine: Engine = "codex"): PickView {
+  // S37: a Claude chat is on one model; when the list lacks it, no other model may show as the chat's
+  if (Array.isArray(list) && !(engine === "claude" && inUse && !find(list, inUse.model))) {
     const s = shownPick(list, saved, inUse);
     if (s) return { kind: "live", models: list, ...s };
   }
@@ -240,5 +241,7 @@ export function useModelPick(api: Api, live: boolean, running: boolean, active: 
     if (!Array.isArray(sh.list)) askList();
   }, [askList, sh]);
 
-  return { view: known ? pickView(fresh ? list : Array.isArray(list) ? null : list, saved, inUse) : null, choose, retry, bot, inUse, models: Array.isArray(list) ? list : null };
+  // S37: a Claude chat knows its own model: it stands in when Rust's answer is missing, never the list's default
+  const used = inUse ?? (engine === "claude" && model ? { model, effort: null } : null);
+  return { view: known ? pickView(fresh ? list : Array.isArray(list) ? null : list, saved, used, engine) : null, choose, retry, bot, inUse, models: Array.isArray(list) ? list : null };
 }

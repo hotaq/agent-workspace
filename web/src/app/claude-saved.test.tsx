@@ -1,9 +1,10 @@
 // Saved Claude chats on screen: in the list after a restart, opened with their messages, continued, deleted. A fake
 // Tauri stands in for Rust (the contract of feat/claude-saved-chats); never real Claude.
-import { describe, expect, test } from "vitest";
+import { describe, expect, onTestFinished, test } from "vitest";
 import { MAX_PANES } from "./Chats.tsx";
 import { T } from "../copy/strings.ts";
 import type { ChatRow } from "../features/chat/chat.ts";
+import { resetModelList } from "../features/model-picker/modelpick.ts";
 import { at, click, dom, fakeHub, type Hub, key, chatsPanel, mountShell, NO_FOLDERS, row, send, type, typeIn, useHarness } from "../lib/test/chat-harness.tsx";
 
 useHarness();
@@ -116,6 +117,18 @@ describe("open and continue", () => {
     expect(pane.textContent).toContain("new answer");
     expect(titles(w)).toEqual(["Claude chat"]);
     expect(w.rowOf("Claude chat")!.closest("section")!.getAttribute("aria-label")).toBe(T.list.group.today);
+  });
+
+  test("S37: a saved chat on a model the app doesn't know shows as itself, and no row is checked", async () => {
+    resetModelList(); // the list is one for the whole window
+    onTestFinished(resetModelList);
+    const w = await restart([claude("c", 1, "Claude chat")]);
+    await click(w.rowOf("Claude chat"));
+    await w.hub.resolve("chat_open", "c", { ...saved("c"), model: "claude-other-9" });
+    await w.hub.resolve("claude_models_list", undefined, { models: [{ id: "claude-sonnet-5-6", name: "Claude Sonnet 5.6", isDefault: true, defaultEffort: "medium", efforts: [{ effort: "medium" }] }] });
+    // this harness answers no `chat_model`: the chat's own model has to hold, not the list's default
+    expect(w.pane("c")!.querySelector(".pick-in")!.textContent).toBe("claude-other-9");
+    expect(w.pane("c")!.querySelector(".pick-in[aria-haspopup=menu]")).toBeNull(); // no menu, so no row is checked
   });
 
   test("sent while it still opens, then you switch away: it goes to the Claude chat only, once, after its history", async () => {

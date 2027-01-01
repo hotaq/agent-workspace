@@ -3,29 +3,42 @@ use crate::codex::{CodexError, ContextUse};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
-/// The fixed set of Claude models accepted by Thoth.
-pub(crate) const MODELS: [&str; 3] = [
+/// Every Claude model Thoth accepts: the four it offers first (S37), then the earlier ones a chat or a bot may already be on.
+/// What the menus offer is the screen's list (`providers.ts`).
+pub(crate) const MODELS: [&str; 6] = [
+    "claude-fable-5-2",
+    "claude-opus-5-6",
+    "claude-sonnet-5-6",
+    "claude-haiku-5-5",
     "claude-opus-5-5",
     "claude-sonnet-5-5",
-    "claude-haiku-5-5",
 ];
+/// A new Claude chat or bot when neither the owner nor the bot says
+pub(crate) const DEFAULT_MODEL: &str = "claude-sonnet-5-6";
+/// What the engine runs where no one picks a model
+pub(crate) const ENGINE_MODEL: &str = "claude-haiku-5-5";
 
 pub(crate) fn is_allowed_model(model: &str) -> bool {
     MODELS.contains(&model)
 }
 
 /// The Thinking levels of a Claude model, in the order the slider shows them, and the model's own default (S23). The
-/// pinned CLI 2.1.309 lists the same five levels for every model alias (0-token probe, `initialize` answer) and reports
+/// CLI 2.1.309 lists the same five levels for every model alias (0-token probe, `initialize` answer) and reports
 /// no default. The defaults are the CLI's own: the model catalog Anthropic serves to Claude Code (cached at
 /// `~/.claude/cache/model-catalog/*-cc.json`, `runtime.default_effort`, read 2026-12-17) says `medium` for all three models.
 /// The catalog is served, so it can change later; CLI 2.1.332 picks the level as: the user's setting, a remote flag, the
-/// catalog's `default_effort`, then `high`. (The API docs' `high` for Sonnet is not what the CLI starts at.) A model of
+/// catalog's `default_effort`, then `high`. (The API docs' `high` for Sonnet is not what the CLI starts at.) The same
+/// cache, read 2027-01-01, says `medium` for Fable 5.2, Opus 5.6 and Sonnet 5.6 too, and the CLI takes all five levels for
+/// them (S37 probe, CLI 2.1.358). A model of
 /// [`MODELS`] without a row here has no level to choose (`levels` empty); a test keeps the two lists together.
 pub(crate) const LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
-pub(crate) const MODEL_EFFORTS: [(&str, &[&str], &str); 3] = [
+pub(crate) const MODEL_EFFORTS: [(&str, &[&str], &str); 6] = [
+    ("claude-fable-5-2", &LEVELS, "medium"),
+    ("claude-opus-5-6", &LEVELS, "medium"),
+    ("claude-sonnet-5-6", &LEVELS, "medium"),
+    ("claude-haiku-5-5", &LEVELS, "medium"),
     ("claude-opus-5-5", &LEVELS, "medium"),
     ("claude-sonnet-5-5", &LEVELS, "medium"),
-    ("claude-haiku-5-5", &LEVELS, "medium"),
 ];
 
 /// The levels `model` takes (none for a model that is not in the table)
@@ -44,6 +57,9 @@ pub(crate) fn is_allowed_effort(model: &str, level: &str) -> bool {
 pub(crate) fn model_list() -> Vec<crate::codex::models::ModelInfo> {
     use crate::codex::models::{EffortInfo, ModelInfo};
     let name = |id: &str| match id {
+        "claude-fable-5-2" => "Claude Fable 5.2",
+        "claude-opus-5-6" => "Claude Opus 5.6",
+        "claude-sonnet-5-6" => "Claude Sonnet 5.6",
         "claude-opus-5-5" => "Claude Opus 5.5",
         "claude-sonnet-5-5" => "Claude Sonnet 5.5",
         _ => "Claude Haiku 5.5",
@@ -55,7 +71,7 @@ pub(crate) fn model_list() -> Vec<crate::codex::models::ModelInfo> {
             name: name(id).to_owned(),
             description: None,
             default_effort: Some((*default).to_owned()),
-            is_default: false,
+            is_default: *id == DEFAULT_MODEL,
             efforts: levels.iter().map(|l| EffortInfo { effort: (*l).to_owned(), description: None }).collect(),
         })
         .collect()
@@ -892,6 +908,14 @@ impl Decoder {
                 }
                 _ => Message::Ignore,
             }),
+            // S37: what the CLI says about the plan's limits and extra usage (times and fixed words, no secret), on the
+            // first reply of a process and on a change. Shown to a developer's terminal only, for the real-app try.
+            "rate_limit_event" => {
+                if cfg!(debug_assertions) {
+                    eprintln!("Claude rate_limit_event: {}", value["rate_limit_info"]);
+                }
+                Ok(Message::Ignore)
+            }
             "result" => {
                 self.compact = Compact::No;
                 let is_error = value["is_error"]
@@ -1360,7 +1384,7 @@ mod tests {
         }
     }
 
-    /// The init line the pinned CLI (2.1.309) wrote in a folder chat started with these arguments (every other key kept as
+    /// The init line CLI 2.1.309 wrote in a folder chat started with these arguments (every other key kept as
     /// it was, text of the long ones cut): the app's own first Claude folder chat never got past it, because without
     /// `--disable-slash-commands` the CLI lists its 15 built-in skills in `skills` and the gate takes no skill
     #[test]
@@ -1802,24 +1826,23 @@ mod tests {
             assert_eq!(seen.len(), row.1.len(), "{model}: a level twice");
         }
         let list = model_list();
-        assert_eq!(list.len(), 3);
         assert_eq!(list.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), MODELS);
         for m in &list {
             assert_eq!(m.efforts.iter().map(|e| e.effort.as_str()).collect::<Vec<_>>(), LEVELS, "{}", m.id);
-            assert!(m.description.is_none() && !m.is_default && m.efforts.iter().all(|e| e.description.is_none()), "{}: no text but the name", m.id);
+            assert!(m.description.is_none() && m.is_default == (m.id == DEFAULT_MODEL) && m.efforts.iter().all(|e| e.description.is_none()), "{}: no text but the name", m.id);
             assert!(!m.name.is_empty());
         }
         let default = |id: &str| list.iter().find(|m| m.id == id).unwrap().default_effort.clone();
-        assert_eq!(default("claude-opus-5-5").as_deref(), Some("medium"));
-        assert_eq!(default("claude-sonnet-5-5").as_deref(), Some("medium"));
-        assert_eq!(default("claude-haiku-5-5").as_deref(), Some("medium"));
+        // the default is this model by name, whatever the order of the list is
+        assert_eq!((DEFAULT_MODEL, ENGINE_MODEL), ("claude-sonnet-5-6", "claude-haiku-5-5"));
+        assert!(MODELS.iter().all(|id| default(id).as_deref() == Some("medium")));
     }
 
     #[test]
     fn every_claude_model_starts_at_medium_like_the_cli_catalog() {
-        // CLI model catalog `runtime.default_effort`, read 2026-12-17: medium for all three. Served data, so a change there
-        // means this table (and the pill word of a fresh chat) must change with it.
-        for model in ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"] {
+        // CLI model catalog `runtime.default_effort`, read 2026-12-17 and 2027-01-01: medium for all six. Served data, so a change
+        // there means this table (and the pill word of a fresh chat) must change with it.
+        for model in MODELS {
             let row = MODEL_EFFORTS.iter().find(|(m, _, _)| *m == model).unwrap();
             assert_eq!(row.2, "medium", "{model}");
         }

@@ -92,6 +92,9 @@ pub struct SuggestionPayload {
     /// S36: the rule this card's one would replace (`rule_card_replace`; `rule_card_accept` keeps both)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub replaces: Option<crate::bots::Rule>,
+    /// S36: on every rule card: may the chat hold text its owner did not type? Read by Rust at the call; the card warns
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outside: Option<bool>,
 }
 
 /// An open suggestion of one chat

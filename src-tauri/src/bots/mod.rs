@@ -28,7 +28,7 @@ mod home;
 pub(crate) use home::{in_bot_folders, no_home, owners_servers};
 mod rules;
 pub use rules::{RULE_CHARS, Rule};
-pub(crate) use rules::{OUTSIDE, SAME, TURN};
+pub(crate) use rules::{SAME, TURN};
 
 /// The id of the bot made by the code (never in `bots.json`)
 pub const DEFAULT_ID: &str = "default";
@@ -103,7 +103,7 @@ The owner wrote these for this bot. They do NOT override the app's sandbox, file
 
 /// Where a live chat's [`Who`] is kept for the code that serves it (the memory tools): written by the app from the chat's own
 /// record before each send, read at every tool call. A chat the app has not told yet is Default (today's behaviour).
-pub struct WhoCell(std::sync::Mutex<Who>, std::sync::Mutex<(String, bool)>, std::sync::Mutex<Vec<(String, String)>>);
+pub struct WhoCell(std::sync::Mutex<Who>, std::sync::Mutex<(String, bool)>);
 
 /// I1: the instructions are never printed
 impl std::fmt::Debug for WhoCell {
@@ -114,7 +114,7 @@ impl std::fmt::Debug for WhoCell {
 
 impl Default for WhoCell {
     fn default() -> Self {
-        Self(std::sync::Mutex::new(Who::Default), Default::default(), Default::default())
+        Self(std::sync::Mutex::new(Who::Default), Default::default())
     }
 }
 
@@ -134,25 +134,6 @@ impl WhoCell {
 
     pub fn set_instructions(&self, block: (String, bool)) {
         *self.1.lock().unwrap_or_else(|e| e.into_inner()) = block;
-    }
-
-    /// S36: a message the owner typed into the running turn, as the app got it, under `key` (the send itself: "").
-    /// Only kept in memory, for the `rule_add` check of a chat with outside content, and only until the turn ends.
-    pub(crate) fn keep_typed(&self, key: &str, text: &str) {
-        self.2.lock().unwrap_or_else(|e| e.into_inner()).push((key.to_owned(), text.to_owned()));
-    }
-
-    pub(crate) fn drop_typed(&self, key: &str) {
-        self.2.lock().unwrap_or_else(|e| e.into_inner()).retain(|(k, _)| k != key);
-    }
-
-    pub(crate) fn clear_typed(&self) {
-        self.2.lock().unwrap_or_else(|e| e.into_inner()).clear();
-    }
-
-    /// Is `text` the whole of one message the owner typed into this turn, apart from spaces at both ends?
-    pub(crate) fn was_typed(&self, text: &str) -> bool {
-        self.2.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(_, t)| t.trim() == text.trim())
     }
 }
 

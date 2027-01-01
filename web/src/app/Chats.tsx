@@ -443,6 +443,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
   };
   /** `show`: the memory the page opens at */
   const openMemory = (folder: string | null, chat?: string, bot?: string, from?: string, show?: string) => {
+    setToRules(false);
     setBotPage(null);
     setNotesOpen(false);
     setLinksOpen(false);
@@ -466,7 +467,10 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
     } else returnToMemoryIcon(showRing);
     setMemory(null);
   };
-  const openBotSettings = (id: string) => {
+  /** S36: "Open rules" opened the settings page: it lands on Rules. Any other way in leaves it as it was */
+  const [toRules, setToRules] = useState(false);
+  const openBotSettings = (id: string, rules = false) => {
+    setToRules(rules);
     setMemory(null);
     setNotesOpen(false);
     setLinksOpen(false);
@@ -1489,7 +1493,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
         </nav>
       )}
       {panes.map((p) => (
-        <PaneHost allowClaude={allowClaude} claudeStatus={claudeStatus} onClaudeStatus={setClaudeStatus} onRefreshClaude={refreshClaudeStatus} key={p.key} api={api} pane={p} active={!page && p.key === open} behind={narrow && listShown} released={letGo(p)} toolbar={!page && p.key === open ? toolbar : null} head={!page && p.key === open ? botHead : undefined} botInfo={ownBots(listing).find((b) => b.id === p.bot)} defaultFolder={listing?.bots.find((b) => b.id === DEFAULT_BOT)?.ownFolder} made={made} hooks={hooksFor(p.key)} onMemory={openMemory} onOpenRules={(id) => leaving(() => openBotSettings(id ?? DEFAULT_BOT))} />
+        <PaneHost allowClaude={allowClaude} claudeStatus={claudeStatus} onClaudeStatus={setClaudeStatus} onRefreshClaude={refreshClaudeStatus} key={p.key} api={api} pane={p} active={!page && p.key === open} behind={narrow && listShown} released={letGo(p)} toolbar={!page && p.key === open ? toolbar : null} head={!page && p.key === open ? botHead : undefined} botInfo={ownBots(listing).find((b) => b.id === p.bot)} defaultFolder={listing?.bots.find((b) => b.id === DEFAULT_BOT)?.ownFolder} made={made} hooks={hooksFor(p.key)} onMemory={openMemory} onOpenRules={(id) => leaving(() => openBotSettings(id ?? DEFAULT_BOT, true))} />
       ))}
       {memory && <MemoryPage key={`${memory.folder ?? ""}\n${memory.bot?.id ?? ""}`} api={memoryApi} folder={memory.folder} chat={memory.chat}
         bot={memory.bot && { id: memory.bot.id, name: ownBots(listing).find((b) => b.id === memory.bot!.id)?.name ?? memory.bot.name }}
@@ -1525,7 +1529,7 @@ export function App({ api, maxPanes = MAX_PANES, allowClaude = false, settings =
               folders: listing!.folders ?? [], in: listing!.folders?.find((f) => f.bots.includes(shownSettings.id))?.id ?? null,
               move: !listing!.broken.includes("layout.json") ? (folder) => editFolders({ do: "move", bot: shownSettings.id, folder }) : undefined,
             }}
-            returnFocus={botReturn} onSaved={onBotSaved} onDelete={() => deleteBot(shownSettings.id)} onClose={closeBotPage}
+            returnFocus={botReturn} toRules={toRules} onSaved={onBotSaved} onDelete={() => deleteBot(shownSettings.id)} onClose={closeBotPage}
             onMemory={() => leaving(() => {
               // Default's page opens what every chat shares, as before; a bot's opens its own tab beside its work folder
               const id = shownSettings.id;

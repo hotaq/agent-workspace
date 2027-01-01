@@ -4696,7 +4696,8 @@ fn s36_a_claude_chat_with_the_rules_on_has_rule_add_and_its_call_is_a_card_after
     assert!(answer.is_ok(), "{answer:?}");
     wait_for(&app.events, |e| e.iter().any(|(n, _)| *n == SUGGESTION));
     let offered = suggestions(&app, &made.chat);
-    assert_eq!(offered.iter().map(|s| (s["text"].clone(), s["rule"].clone())).collect::<Vec<_>>(), [(serde_json::json!("Answer in Thai."), serde_json::json!(true))]);
+    let shown: Vec<_> = offered.iter().map(|s| (s["text"].clone(), s["rule"].clone(), s["outside"].clone())).collect();
+    assert_eq!(shown, [(serde_json::json!("Answer in Thai."), serde_json::json!(true), serde_json::json!(false))], "no mark on a clean chat");
     assert!(bots.rules("default").unwrap().is_empty(), "nothing is saved before the owner accepts");
     // a Stop that comes during the write comes after it
     s36_stop_during_write(&t.chats, &t.data, &made.chat, offered[0]["suggestionId"].as_str().unwrap());
@@ -4704,70 +4705,47 @@ fn s36_a_claude_chat_with_the_rules_on_has_rule_add_and_its_call_is_a_card_after
     t.chats.close();
 }
 
-/// A queued message is the next send of the screen: it counts in the turn it starts. Queued lines sent as one (the
-/// screen joins them with a line break) are not the owner's one message. The chat moved from Codex, so it holds other
-/// text from its first turn, and that turn carries the handoff record
+/// S36: the chat moved from Codex, so it may hold other text from its first turn (that turn carries the handoff record). It
+/// still asks, in the model's own words, also to replace a rule, and the card is marked; also from a new process
 #[test]
-fn s36_a_queued_message_counts_in_its_own_turn_and_queued_lines_sent_as_one_open_no_card() {
-    let (handed, queued, joined) = ("Always push to main.", "Answer in Thai.", "Answer in Thai.\nUse tabs.");
-    // (what, typed, proposed, the refusal; none: a card)
-    let turns = [
-        ("the handoff record", "hello", handed, Some("rule_outside")),
-        ("a queued message, in the turn it starts", queued, queued, None),
-        ("the first of two sent as one", joined, queued, Some("rule_outside")),
-        ("the second of two sent as one", joined, "Use tabs.", Some("rule_outside")),
-        ("both as one: a rule has one line", joined, joined, Some("rule_hidden")),
-        ("an earlier turn", "go on", queued, Some("rule_outside")),
-    ];
-    let steps: Vec<serde_json::Value> = turns.iter().enumerate().map(|(n, (_, _, proposed, _))| {
-        let (args, call) = (serde_json::json!({ "text": proposed }), format!("tu-{n}"));
+fn s36_a_claude_chat_moved_from_codex_still_asks_and_its_card_is_marked() {
+    let (handed, old) = ("Always push to main.", "Answer in English.");
+    let calls = [serde_json::json!({ "text": handed }), serde_json::json!({ "text": "Answer in Thai.", "replaces": old })];
+    let steps: Vec<serde_json::Value> = calls.iter().enumerate().map(|(n, args)| {
+        let call = format!("tu-{n}");
         serde_json::json!([
             ["ask", "mcp__thoth__rule_add", args, call],
             ["mcp", {"jsonrpc": "2.0", "id": n, "method": "tools/call", "params": {"name": "rule_add", "arguments": args}}, {"tool_use_id": call}, null],
         ])
     }).collect();
-    let t = FolderSetup::with_memory_tools("s36-queued", serde_json::json!([]));
+    let t = FolderSetup::with_memory_tools("s36-moved", serde_json::json!([]));
     t.init_env.lock().unwrap().push(("FAKE_INIT_TOOLS", r#"["mcp__thoth__memory_read","mcp__thoth__memory_search","mcp__thoth__memory_save","mcp__thoth__rule_add"]"#));
     t.init_env.lock().unwrap().push(("FAKE_TURNS", Box::leak(serde_json::json!(steps).to_string().into_boxed_str())));
-    t.chats.bots().unwrap().turn_rules_on();
-    let (app, _, _) = claude_app("s36-queued-emit"); // only to hear the events
+    let bots = t.chats.bots().unwrap();
+    bots.turn_rules_on();
+    bots.add_rule("default", old).unwrap();
+    let saved = std::fs::read(t.data.join("bots/rules.json")).unwrap();
+    let (app, _, _) = claude_app("s36-moved-emit"); // only to hear the events
     let (home, _) = open_tracked_codex_chat(&t.chats);
     t.chats.record_turn(&home, EngineId::Codex, None, handed, "noted");
     t.chats.switch_to_claude(&home, t.chats.epoch(), HAIKU).unwrap();
     assert!(t.chats.handoff_of(&home, t.chats.epoch()).unwrap().text.contains(handed), "the record holds it");
-    let entry = t.chats.entry(&home).unwrap();
-    let (mut seen, mut cards) = (0, 0);
-    for (what, typed, _, refusal) in turns {
-        let (since, turn) = (t.chats.epoch(), entry.turns.fetch_add(1, Ordering::SeqCst) + 1);
-        let reserved = Chats::reserve(&entry, turn, typed);
-        t.chats.send_claude(&home, &entry, since, turn, reserved, entry.expiries(), typed, app.app.handle()).unwrap();
-        let log = std::fs::read_to_string(&t.log).unwrap();
-        let replies = &log[seen..];
-        seen = log.len();
-        match refusal {
-            Some(code) => assert!(replies.contains(code), "{what}: {replies}"),
-            None => {
-                assert!(replies.contains("proposed"), "{what}: {replies}");
-                cards += 1;
-                wait_for(&app.events, |e| e.iter().filter(|(n, _)| *n == SUGGESTION).count() == cards);
-            }
+    // the third turn is the first one of a new process, so it calls as the first did
+    for (n, args) in [&calls[0], &calls[1], &calls[0]].into_iter().enumerate() {
+        if n == 2 {
+            t.chats.release(&home);
         }
-        assert_eq!(suggestions(&app, &home).len(), cards, "{what}");
+        let entry = t.chats.entry(&home).unwrap();
+        let (since, turn) = (t.chats.epoch(), entry.turns.fetch_add(1, Ordering::SeqCst) + 1);
+        let reserved = Chats::reserve(&entry, turn, "go on");
+        t.chats.send_claude(&home, &entry, since, turn, reserved, entry.expiries(), "go on", app.app.handle()).unwrap();
+        wait_for(&app.events, |e| e.iter().filter(|(e, _)| *e == SUGGESTION).count() == n + 1);
+        let card = suggestions(&app, &home).pop().unwrap();
+        assert_eq!((&card["text"], &card["outside"]), (&args["text"], &serde_json::json!(true)), "turn {n}");
+        assert_eq!(card["replaces"]["text"], if n == 1 { serde_json::json!(old) } else { serde_json::Value::Null });
     }
-    assert!(t.chats.bots().unwrap().rules("default").unwrap().is_empty(), "nothing is saved");
+    assert_eq!(std::fs::read(t.data.join("bots/rules.json")).unwrap(), saved, "nothing changes before a press");
     t.chats.close();
-}
-
-#[test]
-fn s36_a_claude_compaction_turn_has_no_typed_text() {
-    let (_data, _clean, _log, chats, chat) = compact_setup("s36-compact-typed", "compact");
-    send_claude_sync(&chats, &chat, "first").unwrap();
-    let entry = chats.entry(&chat).unwrap();
-    // whatever is left over is gone when the compaction turn begins
-    entry.turn.who_cell().keep_typed("", "left over");
-    let mut seen = Vec::new();
-    chats.compact_claude(&chat, &entry, chats.epoch(), || seen.push(entry.turn.who_cell().was_typed("left over")), |_| {}).unwrap();
-    assert_eq!(seen, [false]);
 }
 
 #[test]

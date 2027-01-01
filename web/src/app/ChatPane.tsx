@@ -1789,7 +1789,7 @@ export function ChatPane({ api, claude: claudePane = false, active = true, openi
       <header {...DRAG}>
         {toolbar}
         {head ?? <h1><Mark />{T.app}</h1>}
-        <p className="status label" role="status" data-phase={asking ? "needs" : phase}>{claude || signIn ? "Claude" : "Codex"} · {updateNeeded ? T.claude.update.status : signIn ? T.claude.signIn.status : halting ? T.status.stopping : asking ? T.ask.status : STATUS[phase]}{said && <span className="sr"> · {said}</span>}</p>
+        <p className="status label" role="status" data-phase={updateNeeded ? "update" : asking ? "needs" : phase}>{claude || signIn ? "Claude" : "Codex"} · {updateNeeded ? T.claude.update.status : signIn ? T.claude.signIn.status : halting ? T.status.stopping : asking ? T.ask.status : STATUS[phase]}{said && <span className="sr"> · {said}</span>}</p>
         {asked && <div className="ask" aria-hidden="true" {...NO_DRAG}><p>{asked.you}</p></div>}
       </header>
       {/* the second click of a double click presses nothing on a card that took the first one's place */}

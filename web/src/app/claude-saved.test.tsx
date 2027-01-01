@@ -640,14 +640,18 @@ describe("when a send does not work", () => {
       await w.hub.resolve("claude_status", undefined, "not_downloaded");
       await open(w, "c", "Claude chat");
       const status = (chat: string) => w.pane(chat)!.querySelector("header .status")!.textContent;
+      const phase = () => w.pane("c")!.querySelector("header .status")!.getAttribute("data-phase");
       expect(status("c")).toBe("Claude · Update needed");
+      expect(phase()).toBe("update"); // in sight: app.css hides a "ready" header
       await send(w.boxOf("c"), "my question");
       await w.hub.reject("chat_send", "c", "claude_not_ready");
       await click(w.pane("c")!.querySelector('[data-sign-in="update"] button'));
       await click(w.pane("c")!.querySelector('[data-sign-in="update"] .act.quiet'));
       expect(status("c")).toBe("Claude · Update needed");
+      expect(phase()).toBe("update");
       await w.hub.resolve("claude_download", undefined, "ready");
       expect(status("c")).toBe("Claude · Ready");
+      expect(phase()).toBe("ready");
       await click(w.rowOf("Codex chat"));
       await w.hub.resolve("chat_open", "a", { chat: "a", loaded: false, turns: [], lastTurn: 0 });
       expect(status("a")).not.toContain("Update needed");
